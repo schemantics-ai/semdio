@@ -2,7 +2,32 @@
 
 Run these examples from the repository root. For Python, install `python -m pip install ./python` in a virtual environment. For Rust, Cargo builds the local crate. The examples use synthetic data.
 
-## 1. Save a drawing and inspect its connections
+## Revision
+
+A drafter adds an isolation valve, moves the tank and changes the existing valve tag. Which valve should the maintenance team add to its register?
+
+Run [revision.py](revision.py) from a checkout with Python 3.12+ and Semdio installed. Pick a new output directory on each run.
+
+```sh
+python examples/revision.py out/feed-review
+```
+
+| Output | What to check |
+| --- | --- |
+| `before.json` and `after.json` | The original valve keeps ID `valve`. The inserted valve gets its own ID. |
+| [valves.csv](results/valves.csv) | Add HV-103. Update the existing HV-101 row to HV-102. |
+| [connections.csv](results/connections.csv) | Both segments belong to Feed and meet at HV-103. |
+
+The script generates both CSVs from the reopened drawing. It uses the original drawing for previous tags and the post-insertion drawing to check that the later move and rename preserved connectivity.
+
+The arrows below show stored endpoint order. They do not establish process flow.
+
+```text
+Feed   T-101-N1 -> HV-103
+Feed   HV-103 -> HV-102
+```
+
+## Save a drawing and inspect its connections
 
 ```sh
 mkdir -p out
@@ -17,7 +42,9 @@ segment,line,from_id,to_id,to_tag,start_x,start_y
 feed,Feed,outlet,valve,HV-101,140,100
 ```
 
-## 2. Move the tank and change the valve tag in Rust
+## Rust handoff
+
+Use `out/before.json` from the preceding example. This smaller example moves the tank and renames the existing valve without inserting another one.
 
 ```sh
 cargo run --quiet --locked --manifest-path rust/Cargo.toml --example edit_feed < out/before.json > out/after.json
@@ -28,7 +55,7 @@ Compare the output with step 1. The tag and starting x coordinate change, while 
 
 For a Rust-only run, use `cargo run --quiet --locked --manifest-path rust/Cargo.toml --example move_tank`. This [smaller example](../rust/examples/move_tank.rs) reads the bundled fixture, moves the tank and checks the route after serialization.
 
-## 3. Split a segment by inserting a valve
+## Split a segment by inserting a valve
 
 ```sh
 python examples/insert_valve.py

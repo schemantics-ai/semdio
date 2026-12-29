@@ -13,10 +13,25 @@
 </p>
 
 <p align="center">
-  <a href="examples/first_edit.ipynb"><strong>Open notebook</strong></a>　 ·　 <a href="examples/README.md">Examples</a>　 ·　 <a href="https://docs.rs/semdio/0.1.0-alpha.1/semdio/">Rust API</a>
+  <a href="examples/first_edit.ipynb"><strong>Open notebook</strong></a>　 ·　 <a href="#use-cases">Use cases</a>　 ·　 <a href="#quick-start">Quick start</a>　 ·　 <a href="https://docs.rs/semdio/0.1.0-alpha.1/semdio/">Rust API</a>
 </p>
 
-<p align="center"><strong>Semdio</strong> · Edit a P&amp;ID in Python. Reopen it in Rust. Keep the same object IDs.</p>
+<p align="center"><strong>Semdio</strong> lets you edit piping and instrumentation diagrams (P&amp;IDs) in Python and Rust.</p>
+
+## Use cases
+
+**Which valve is new?** The revised drawing shows two unfamiliar tags. Only one valve needs a new row in the register.
+
+[![Feed before and after. HV-103 is new. The existing HV-101 is now HV-102.](docs/feed-change.svg)](examples/README.md#revision)
+
+| Task | Result |
+| --- | --- |
+| [Update a valve list](examples/results/valves.csv) | Add HV-103 and update the existing row for HV-101. |
+| [Export pipe connections](examples/results/connections.csv) | See both segments of Feed and where they meet. |
+| [Check a layout change](examples/first_edit.ipynb) | Move T-101 and check that its pipe still starts at nozzle N1. |
+| [Hand off a drawing](examples/README.md#rust-handoff) | Save in Python, edit in Rust and reopen in Python with the same IDs. |
+
+[Run the example](examples/README.md#revision) · [See the code](examples/revision.py) · [File exchange preview](docs/interop-preview.md)
 
 <details>
 <summary><strong>Use with AI agents</strong> · Install the skill or copy a prompt</summary>
@@ -138,21 +153,36 @@ The tank owns the nozzle. That attachment does not add a second pipe to the regi
 
 ## Model
 
-Semdio saves one P&ID sheet in a JSON file. It records equipment positions, which nozzles belong to each tank and where each pipe connects. Rename a valve and the pipe still points to its ID.
+**Semdio JSON** stores one sheet. Each pipe connects to object IDs, so changing a valve’s display tag keeps its connections intact.
 
 <details>
 <summary><strong>File compatibility</strong> · Public alpha</summary>
 
-Python and Rust share the same file format, **Semdio JSON**.
+Python and Rust read and write the same file format.
 
 | Format | Read | Write |
 | --- | --- | --- |
 | Semdio JSON | Yes | Yes |
-| CSV | No | Connection list via the example above |
+| CSV | No | [Valve and connection lists](examples/README.md#revision) |
 | DEXPI XML and Proteus XML | No | No |
 | DXF and DWG | No | No |
 
 The alpha does not convert scans or simulate flow.
+
+</details>
+
+<details>
+<summary><strong>In development</strong> · DEXPI, Proteus and DXF</summary>
+
+These workflows are local prototypes. The public alpha supports Semdio JSON and the CSV examples above.
+
+| Workflow | What we tested |
+| --- | --- |
+| Review an external P&ID | Search tags, highlight symbols and inspect the source XML in an offline viewer. |
+| Update equipment tags | Edit linked labels in DEXPI 2.0.1 and Proteus 4.1.1 XML. Reversing the edit restored the original bytes on all seven sheets tested. |
+| Review CAD changes | Compare a modified DXF against the original Semdio export and its companion JSON before accepting changes. |
+
+[Read the test scope and limitations](docs/interop-preview.md)
 
 </details>
 
