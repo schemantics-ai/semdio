@@ -118,6 +118,15 @@ static EMPTY: std::sync::LazyLock<Map> = std::sync::LazyLock::new(Map::new);
 
 /// Return all issues with a code, RFC 6901 pointer, level, message, and fix.
 pub fn check(project: &Value) -> Vec<Finding> {
+    check_impl(project, true)
+}
+
+/// Transactions reject errors only. Skip warning-only layout indexes.
+pub(crate) fn drawing_checks(project: &Value) -> Vec<Finding> {
+    check_impl(project, false)
+}
+
+fn check_impl(project: &Value, layout_warnings: bool) -> Vec<Finding> {
     let mut out = Out { issues: Vec::new() };
     let Value::Object(project) = project else {
         out.emit(
@@ -187,7 +196,7 @@ pub fn check(project: &Value) -> Vec<Finding> {
     check_objects(objects, &ref_index, &mut out);
     check_streams(streams, &mut out);
     check_connections(lines, objects, streams, &stream_index, &mut out);
-    check_sheets(sheets, objects, &object_index, &mut out);
+    check_sheets(sheets, objects, &object_index, &mut out, layout_warnings);
     out.issues
 }
 
@@ -358,7 +367,8 @@ fn check_refs(refs: &Map, out: &mut Out) {
 }
 
 fn check_objects(objects: &Map, refs: &Index, out: &mut Out) {
-    let mut tags: HashMap<&str, &str> = HashMap::default();
+    let mut tags: HashMap<&str, &str> =
+        HashMap::with_capacity_and_hasher(objects.len(), Default::default());
     let empty_list = Value::Array(Vec::new());
     let empty_map = Value::Object(Map::new());
     for (uid, row) in objects {
@@ -404,6 +414,14 @@ fn check_objects(objects: &Map, refs: &Index, out: &mut Out) {
         }
 
         match row.get("ports") {
+            // Library order is already unique and valid. Avoid allocating a sorted copy.
+            Some(Value::Array(ports))
+                if symbol.is_some_and(|sym| {
+                    ports
+                        .iter()
+                        .map(Value::as_str)
+                        .eq(sym.ports.iter().copied().map(Some))
+                }) => {}
             Some(Value::Array(ports)) if ports.iter().all(|p| ident(Some(p))) => {
                 let mut set: Vec<&str> = ports.iter().filter_map(Value::as_str).collect();
                 set.sort_unstable();
@@ -928,7 +946,13 @@ fn same_medium(a: &str, b: &str) -> bool {
     casefold(a) == casefold(b)
 }
 
-fn check_sheets(sheets: &Map, objects: &Map, object_index: &Index, out: &mut Out) {
+fn check_sheets(
+    sheets: &Map,
+    objects: &Map,
+    object_index: &Index,
+    out: &mut Out,
+    layout_warnings: bool,
+) {
     let mut placed: HashSet<&str> = HashSet::default();
     for (sheet, layout) in sheets {
         if casefold(sheet) == "process" {
@@ -962,7 +986,7 @@ fn check_sheets(sheets: &Map, objects: &Map, object_index: &Index, out: &mut Out
                     "Placement points to an unknown object.",
                     "Use an existing object ID or remove the placement.",
                 );
-            } else {
+            } else if layout_warnings {
                 placed.insert(uid.as_str());
             }
             let Value::Array(position) = position else {
@@ -1004,7 +1028,7 @@ fn check_sheets(sheets: &Map, objects: &Map, object_index: &Index, out: &mut Out
                     "Use 0, 90, 180, or 270 degrees.",
                 );
             }
-            if valid {
+            if valid && layout_warnings {
                 if cmp_const(x, 30).is_lt() || cmp_const(y, 60).is_lt() {
                     out.warn(
                         "SHEET_DRAWING_MARGIN",
@@ -1028,6 +1052,9 @@ fn check_sheets(sheets: &Map, objects: &Map, object_index: &Index, out: &mut Out
         }
     }
 
+    if !layout_warnings {
+        return;
+    }
     for (uid, row) in objects {
         if matches!(row, Value::Object(_)) && !placed.contains(uid.as_str()) {
             out.warn(

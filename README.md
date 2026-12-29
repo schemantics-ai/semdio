@@ -8,6 +8,10 @@
 
 Move `T-101` to the right. Its nozzle follows, so the Feed line starts at **[180, 100]**. Rename `HV-101` to `HV-102` and the same line still ends at `valve`. The examples below perform both edits and check the result after a JSON round trip.
 
+## Local RC.1 candidate
+
+The working tree includes Python Session and Project, 13 shared single-sheet edit operations, and optional [drawing exchange](docs/exchange.md). See the [pilot protocol](docs/pilot.md) and [two-sheet example](examples/pilot.py). Install the candidate from this checkout with `python -m pip install "./python[exchange]"`. The registry links below refer to the earlier alpha.
+
 ## Install
 
 | Language | First alpha | Command |
@@ -97,10 +101,10 @@ The tank owns the nozzle. That attachment does not add a second pipe to the regi
 | Line group | `water` | Multiple segments can share the same line name, `Feed`. |
 | Segment | `feed` | Holds two endpoint IDs and route geometry. A crossing alone creates no connection. |
 
-**Scope.** This alpha covers single-sheet model edits. The Python connectivity index separates signals from piping and reports undirected pipe continuity through valves regardless of state. It cannot determine flow, verify real plant conditions or establish the accuracy of a recovered scan. Scan recognition, CAD conversion and a graphical editor are outside these packages.
+**Scope.** The shared model covers single-sheet edits. Python also supports project-level references and review. The Python connectivity index separates signals from piping and reports undirected pipe continuity through valves regardless of state. It cannot determine flow, verify real plant conditions or establish the accuracy of a recovered scan. Scan recognition, native CAD editing and a graphical editor are outside these packages.
 
 ## Development
 
 Use the environment above. Run `python -m unittest discover -s tests -v` and `cargo test --locked --manifest-path rust/Cargo.toml`. The [example guide](examples/README.md) includes a topology edit and common failure cases.
 
-The [Python](python/) and [Rust](rust/) sources correspond to the first published alpha. [Distribution checksums](docs/SHA256SUMS) cover the registry archives. The repository also includes integration examples and tests. To report a bug, open an [issue](https://github.com/schemantics-ai/semdio/issues) with a small synthetic drawing, the commands, package versions and expected result. Keep customer drawings and plant records private.
+[Distribution checksums](docs/SHA256SUMS) cover only the alpha.1 registry archives. The repository also includes integration examples and tests. To report a bug, open an [issue](https://github.com/schemantics-ai/semdio/issues) with a small synthetic drawing, the commands, package versions and expected result. Keep customer drawings and plant records private.

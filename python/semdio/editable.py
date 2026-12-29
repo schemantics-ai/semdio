@@ -1,13 +1,12 @@
 """Single-sheet object and route editing for Plant v1."""
 
-import hashlib
-import json
 import math
 import re
 from collections import Counter, defaultdict
 from copy import deepcopy
-from .core import add, connect, new
+
 from . import check
+from .core import add, connect, new
 
 VALVES = (
     "control_valve",
@@ -18,6 +17,35 @@ VALVES = (
     "butterfly_valve",
     "angle_valve",
 )
+
+
+def _sync_display(part):
+    fields = part.get("displayFields")
+    if fields is None:
+        return
+    tag = part["tag"]
+    number = re.search("[0-9]", tag) if len(fields) == 2 else None
+    if number and number.start():
+        part["displayFields"] = [tag[: number.start()], tag[number.start() :]]
+    else:
+        part["displayFields"] = [tag]
+
+
+def _finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _point(value):
+    return isinstance(value, list) and len(value) == 2 and all(map(_finite, value))
+
+
+def _check_contact(part, offset):
+    if not _point(offset):
+        raise ValueError("Expected finite contact offset")
+    if part["group"] == "valve":
+        dims = [part.get(k, 0) for k in ("width", "height")]
+        if not all(map(_finite, dims)) or math.hypot(*offset) > 2 * max(48, *dims):
+            raise ValueError("Detached valve contact")
 
 
 class Drawing:
@@ -119,6 +147,7 @@ class Drawing:
 
     def _sync_tag(self, key):
         obj = self.plant["objects"][key]
+        _sync_display(self.parts[key])
         self._tags.discard(obj["tag"])
         obj["tag"] = self._safe_tag(self.parts[key]["tag"], key)
         self._tags.add(obj["tag"])
@@ -272,9 +301,54 @@ class Drawing:
                 or re.search(r"[\x00-\x1f]", tag)
             ):
                 raise ValueError(f"{k}.tag requires a printable line identifier")
+        if self.parts.keys() & self.groups.keys():
+            raise ValueError("Object and group share an ID")
+        if set(self.plant["sheets"]["D01"]) != set(self.parts):
+            raise ValueError("Every object must have a placement")
+        handles = set()
+
+        def claim_handle(record):
+            handle = record.get("sourceHandle")
+            if handle:
+                if not isinstance(handle, str) or handle in handles:
+                    raise ValueError("Invalid or duplicate source handle")
+                handles.add(handle)
+
         occupied = set()
+        parked = set()
         for k, t in self.parts.items():
             obj = self.plant["objects"][k]
+            claim_handle(t)
+            if t["group"] == "valve" and any(
+                field in t and (not _finite(t[field]) or t[field] <= 0)
+                for field in ("width", "height")
+            ):
+                raise ValueError("Invalid valve dimension")
+            if "displayFields" in t:
+                fields = t["displayFields"]
+                if not (
+                    isinstance(fields, list)
+                    and all(isinstance(v, str) for v in fields)
+                    and (
+                        "".join(fields) == t["tag"]
+                        or (not fields and t["tag"].startswith(("TMP-", "?")))
+                    )
+                ):
+                    raise ValueError(f"{k}.displayFields disagree with tag")
+            cache = t.get("vacantSockets", {})
+            if not isinstance(cache, dict):
+                raise ValueError("Invalid vacant sockets")
+            for port, contact in cache.items():
+                if (
+                    port not in obj["ports"]
+                    or not isinstance(contact, dict)
+                    or not isinstance(contact.get("name"), str)
+                    or not contact["name"]
+                    or t["group"] in ("equipment", "nozzle")
+                ):
+                    raise ValueError("Invalid vacant socket")
+                _check_contact(t, contact.get("offset"))
+                parked.add((k, port))
             alias = re.sub(r"[^A-Za-z0-9_-]", "_", t["tag"]) or k
             suffix = obj["tag"].removeprefix(alias + "_" + k + "_")
             if obj["tag"] != alias and not (
@@ -306,7 +380,11 @@ class Drawing:
             if t["group"] != "nozzle":
                 continue
             owner = t.get("owner")
-            if owner not in self.parts:
+            if (
+                owner not in self.parts
+                or not isinstance(t.get("name"), str)
+                or not t["name"].strip()
+            ):
                 raise ValueError(f"{k}.owner missing")
             if t["tag"] != self.parts[owner]["tag"] + "-" + t["name"]:
                 raise ValueError(f"{k}.tag conflicts with nozzle name")
@@ -324,18 +402,21 @@ class Drawing:
             ):
                 raise ValueError("Invalid nozzle attachment")
             names.add(name)
-            if self.position(k) != [
+            if not _point(t.get("offset")) or self.position(k) != [
                 a + b for a, b in zip(self.position(owner), t["offset"])
             ]:
                 raise ValueError("Detached nozzle")
         for k, e in self.plant["lines"].items():
             if k in attachments:
+                if "route" in e or e["mode"] != "pipe":
+                    raise ValueError("Attachment cannot carry a physical route")
                 continue
             if len(e.get("streams", [])) != 1 or e["streams"][0] not in self.groups:
                 raise ValueError(f"{k}.streams requires one drawing group")
             route = e.get("route")
             if not isinstance(route, dict):
                 raise ValueError(f"{k}.route missing")
+            claim_handle(route)
             via = route.get("via")
             if not isinstance(via, list):
                 raise ValueError(f"{k}.route.via requires a list of points")
@@ -353,6 +434,10 @@ class Drawing:
                     raise ValueError(f"{k}.route requires finite coordinate pairs")
             for side, label in (("start", "sourceName"), ("end", "targetName")):
                 part = self.parts[e[side]]
+                port = e["sourcePort" if side == "start" else "targetPort"]
+                if (e[side], port) in parked:
+                    raise ValueError("Occupied socket marked vacant")
+                _check_contact(part, route[side])
                 if part["group"] == "equipment":
                     raise ValueError(f"{k}.{side} requires a nozzle")
                 if part["group"] == "nozzle" and (
@@ -366,9 +451,148 @@ class Drawing:
             ):
                 raise ValueError(f"Invalid route {k}")
 
-    def edit(self, op: str, key: str, value, **options):
+    def _link(self, op, key, target, port, side, group, line):
+        objects = self.plant["objects"]
+        lines = self.plant["lines"]
+        used = Counter(
+            (edge[end], edge[attr])
+            for edge in lines.values()
+            if "route" in edge
+            for end, attr in (("start", "sourcePort"), ("end", "targetPort"))
+        )
+
+        def take(uid, socket):
+            if uid not in objects or socket not in objects[uid]["ports"]:
+                raise ValueError("Expected declared socket")
+            part = self.parts[uid]
+            if part["group"] == "equipment" or used[uid, socket]:
+                raise ValueError("Expected available socket")
+            if part["group"] == "nozzle":
+                if any(k == uid for k, _ in used):
+                    raise ValueError("Occupied nozzle")
+                return part["name"], [0, 0]
+            cache = part.get("vacantSockets", {})
+            entry = cache.pop(socket, None)
+            if not cache:
+                part.pop("vacantSockets", None)
+            if entry is None:
+                return socket, [0, 0]
+            return entry["name"], entry["offset"]
+
+        if op == "branch":
+            if (
+                key == target
+                or objects.get(key, {}).get("kind") != "pipe_tee"
+                or not line
+                or line in lines
+                or self.groups.get(group, {}).get("mode") != "pipe"
+            ):
+                raise ValueError("Expected tee, fresh line ID and pipe group")
+            source, start = take(key, "branch")
+            label, end = take(target, port)
+            self.connect(
+                line,
+                key,
+                target,
+                group,
+                self.groups[group]["tag"],
+                source="branch",
+                target=port,
+                start_offset=start,
+                end_offset=end,
+            )
+            lines[line]["medium"] = self.plant["streams"][group]["medium"]
+            lines[line]["route"].update(
+                sourceName=source, targetName=label, review="Verify new branch"
+            )
+            return line
+
+        if side not in ("start", "end") or "route" not in lines.get(key, {}):
+            raise ValueError("Select start or end of a physical line")
+        edge = lines[key]
+        opposite, attr, name = (
+            ("end", "sourcePort", "sourceName")
+            if side == "start"
+            else ("start", "targetPort", "targetName")
+        )
+        if edge[opposite] == target:
+            raise ValueError("Self connection")
+        label, offset = take(target, port)
+        old, socket, route = edge[side], edge[attr], edge["route"]
+        part = self.parts[old]
+        if part["group"] == "boundary" and part.get("resolution") == "unresolved":
+            if sum(n for (k, _), n in used.items() if k == old) != 1:
+                raise ValueError("Shared pending endpoint")
+            history = route.setdefault("resolvedEndpoints", [])
+            if not isinstance(history, list):
+                raise ValueError("Invalid endpoint history")
+            history.append(
+                dict(
+                    id=old,
+                    object=objects.pop(old),
+                    placement=self.plant["sheets"]["D01"].pop(old),
+                    side=side,
+                )
+            )
+            del self.parts[old]
+        elif part["group"] != "nozzle" and used[old, socket] == 1:
+            cache = part.setdefault("vacantSockets", {})
+            if socket in cache:
+                raise ValueError("Socket already marked vacant")
+            cache[socket] = dict(name=route.get(name, socket), offset=route[side])
+        edge[side], edge[attr] = target, port
+        route[side], route[name] = offset, label
+        route["review"] = f"Verify reconnection of {side} from {old}. " + route.get(
+            "review", ""
+        )
+        return key
+
+    def _remove_inline(self, key):
+        part = self.parts.get(key, {})
+        if part.get("added") is not True or part["group"] not in ("valve", "junction"):
+            raise ValueError("Expected an inserted inline object")
+        lines = self.plant["lines"]
+        incoming = [k for k, e in lines.items() if e["end"] == key]
+        outgoing = [k for k, e in lines.items() if e["start"] == key]
+        if len(incoming) != 1 or len(outgoing) != 1:
+            raise ValueError("Expected two inline segments")
+        head, tail = lines[incoming[0]], lines[outgoing[0]]
+
+        def fixed(edge, original):
+            metadata = {
+                k: v
+                for k, v in edge.items()
+                if k not in ("start", "end", "sourcePort", "targetPort", "route")
+            }
+            route = {
+                k: v
+                for k, v in edge["route"].items()
+                if k not in ("via", "start", "end", "sourceName", "targetName")
+            }
+            if original and "sourceHandle" not in tail["route"]:
+                route.pop("sourceHandle", None)
+            return metadata, route
+
+        if head["start"] == tail["end"] or fixed(head, True) != fixed(tail, False):
+            raise ValueError("Cannot merge different streams or metadata")
+        head.update(end=tail["end"], targetPort=tail["targetPort"])
+        a, b = head["route"], tail["route"]
+        a["via"].extend(b["via"])
+        a["end"] = b["end"]
+        a.pop("targetName", None)
+        if "targetName" in b:
+            a["targetName"] = b["targetName"]
+        del lines[outgoing[0]], self.parts[key], self.plant["objects"][key]
+        del self.plant["sheets"]["D01"][key]
+        return incoming[0]
+
+    def edit(self, op: str, key: str, value=None, **options):
         d = Drawing(deepcopy(self.plant))
-        selected = d._apply(op, key, value, **options)
+        d.validate()
+        try:
+            selected = d._apply(op, key, value, **options)
+        except (TypeError, KeyError, IndexError) as exc:
+            raise ValueError(f"Invalid {op} command for {key}") from exc
         if op in ("rename", "nozzle") and key in d.parts:
             d._sync_tag(key)
             for k, t in d.parts.items():
@@ -377,10 +601,26 @@ class Drawing:
         d.validate()
         return d, selected
 
-    def _apply(self, op, key, value, *, line=None, segment=None, kind="gate_valve"):
+    def _apply(
+        self,
+        op,
+        key,
+        value,
+        *,
+        line=None,
+        segment=None,
+        kind="gate_valve",
+        group=None,
+        port=None,
+        side=None,
+    ):
         objects = self.plant["objects"]
         loc = self.plant["sheets"]["D01"]
-        if op in ("rename", "insert", "nozzle"):
+        if op in ("branch", "reconnect"):
+            return self._link(op, key, value, port, side, group, line)
+        if op == "remove_inline":
+            return self._remove_inline(key)
+        if op in ("rename", "insert", "split", "nozzle"):
             if (
                 not isinstance(value, str)
                 or not value.strip()
@@ -390,14 +630,12 @@ class Drawing:
             if op != "nozzle" and any(
                 t["tag"] == value
                 for k, t in {**self.parts, **self.groups}.items()
-                if k != key or op == "insert"
+                if k != key or op in ("insert", "split")
             ):
                 raise ValueError("Duplicate tag")
         if op == "move":
             x, y = value
-            if self.parts[key]["group"] == "nozzle" or not all(
-                map(math.isfinite, [x, y])
-            ):
+            if self.parts[key]["group"] == "nozzle" or not all(map(_finite, [x, y])):
                 raise ValueError("Invalid move")
             loc[key][:2] = [x, y]
             for uid, t in self.parts.items():
@@ -440,7 +678,7 @@ class Drawing:
                         edge["route"]["targetName"] = value
         elif op == "slide":
             t = self.parts[key]
-            if not math.isfinite(value) or abs(value) > t["limit"]:
+            if not _finite(value) or abs(value) > t["limit"]:
                 raise ValueError("Outside equipment")
             axis = t["axis"]
             t["offset"][axis] = value
@@ -461,10 +699,14 @@ class Drawing:
                 objects[key]["kind"] = value
             else:
                 raise ValueError("Invalid valve option")
-        elif op in ("insert", "offset"):
+        elif op in ("insert", "split", "offset"):
             e = self.plant["lines"][line]
             ps = self.route(line)
-            if e["streams"] != [key] or not 0 <= segment < len(ps) - 1:
+            if (
+                e["streams"] != [key]
+                or type(segment) is not int
+                or not 0 <= segment < len(ps) - 1
+            ):
                 raise ValueError("Invalid segment")
             a, b = ps[segment : segment + 2]
             length = math.dist(a, b)
@@ -473,7 +715,7 @@ class Drawing:
             before, after = ps[1 : segment + 1], ps[segment + 1 : -1]
             r = e["route"]
             if op == "offset":
-                if length < 60 or not value:
+                if length < 60 or not _finite(value) or not value:
                     raise ValueError("Invalid offset")
                 c = [u + 20 * t for u, t in zip(a, direction)]
                 h = [v - 20 * t for v, t in zip(b, direction)]
@@ -482,7 +724,12 @@ class Drawing:
                 j[1 - axis] += value
                 r["via"] = before + [c, f, j, h] + after
             else:
-                if length < 100 or kind not in VALVES or e["mode"] != "pipe":
+                split = op == "split"
+                if (
+                    length < 100
+                    or (not split and kind not in VALVES)
+                    or e["mode"] != "pipe"
+                ):
                     raise ValueError("Invalid insertion")
                 uid = _fresh("NEW", self.parts.keys() | self.groups.keys())
                 x, y = [u / 2 + v / 2 for u, v in zip(a, b)]
@@ -490,37 +737,27 @@ class Drawing:
                 self.add(
                     uid,
                     value,
-                    kind,
+                    "pipe_tee" if split else kind,
                     x,
                     y,
-                    "valve",
+                    "junction" if split else "valve",
                     angle=angle,
                     width=48,
                     height=36,
                     state="",
                     added=True,
                 )
-                off = [24 * t for t in direction]
+                off = [0, 0] if split else [24 * t for t in direction]
                 second = _fresh("edge", self.plant["lines"])
-                self.connect(
-                    second,
-                    uid,
-                    e["end"],
-                    key,
-                    self.groups[key]["tag"],
-                    after,
-                    target=e["targetPort"],
-                    start_offset=off,
-                    end_offset=r["end"],
-                )
-                tail = self.plant["lines"][second]["route"]
-                if "skewTolerance" in r:
-                    tail["skewTolerance"] = r["skewTolerance"]
+                tail = self.plant["lines"][second] = deepcopy(e)
+                tail.update(start=uid, sourcePort="out")
+                tr = tail["route"]
+                tr.update(start=off, via=after)
+                tr.pop("sourceHandle", None)
+                tr.pop("sourceName", None)
                 if "targetName" in r:
-                    tail.update(targetName=r["targetName"], sourceName="out")
+                    tr["sourceName"] = "out"
                     r["targetName"] = "in"
-                if "review" in r:
-                    tail["review"] = r["review"]
                 e.update(end=uid, targetPort="in")
                 r.update(via=before, end=[-v for v in off])
                 return uid
@@ -576,9 +813,9 @@ def reconcile_tags(plant, original):
         if not isinstance(tag, str) or not tag.strip():
             raise ValueError(f"CAD_PROJECTION_LOSS: missing tag {k}")
         drawing.parts[k]["tag"] = tag
+        _sync_display(drawing.parts[k])
     for k, t in drawing.parts.items():
         if t.get("owner") in changed:
             t["tag"] = drawing.parts[t["owner"]]["tag"] + "-" + t["name"]
             drawing._sync_tag(k)
     drawing.validate()
-

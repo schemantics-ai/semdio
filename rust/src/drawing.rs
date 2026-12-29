@@ -1,5 +1,5 @@
 //! Editable single-sheet projection over Plant v1. Keep unknown fields intact.
-use crate::{check, value::Map, Error, Value};
+use crate::{fx::FxHashMap, rules::drawing_checks, value::Map, Error, Value};
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, Error>;
 const VALVES: [&str; 7] = [
@@ -54,6 +54,13 @@ impl Point {
         };
         Ok(Self(num(0)?, num(1)?))
     }
+    fn check_endpoint(self, id: &str, offset: Self) -> Result<()> {
+        let endpoint = self.plus(offset);
+        if !endpoint.0.is_finite() || !endpoint.1.is_finite() {
+            return Err(invalid(id, "Route endpoint overflow"));
+        }
+        Ok(())
+    }
     fn pair(v: &Value) -> Result<Self> {
         if v.as_array().is_none_or(|a| a.len() != 2) {
             return Err(Error::Structure);
@@ -81,6 +88,7 @@ struct Segment<'a> {
 }
 struct Graph<'a> {
     sheet: &'a Value,
+    large_offsets: BTreeMap<&'a str, Vec<Point>>,
     segments: BTreeMap<&'a str, Segment<'a>>,
     nozzles: BTreeMap<ObjectId<'a>, Nozzle<'a>>,
 }
@@ -101,12 +109,36 @@ fn alias(s: &str, id: &str) -> String {
 fn part<'a>(objects: &'a Value, id: &str) -> Result<&'a Value> {
     field(field(objects, id)?, "drawing")
 }
+fn check_display(id: &str, tag: &str, fields: &Value) -> Result<()> {
+    let fields = fields.as_array().ok_or(Error::Structure)?;
+    if fields.is_empty() && (tag.starts_with("TMP-") || tag.starts_with('?')) {
+        return Ok(());
+    }
+    let mut rest = tag;
+    for f in fields {
+        rest = rest
+            .strip_prefix(f.as_str().ok_or(Error::Structure)?)
+            .ok_or_else(|| invalid(id, "Display fields disagree with tag"))?;
+    }
+    if !rest.is_empty() {
+        return Err(invalid(id, "Display fields disagree with tag"));
+    }
+    Ok(())
+}
+
+fn check_reach(id: &str, offset: Point, reach: f64) -> Result<()> {
+    if offset != Point(0., 0.) && offset.0.hypot(offset.1) > reach {
+        return Err(invalid(id, "Detached valve contact"));
+    }
+    Ok(())
+}
+
 impl<'a> Graph<'a> {
     fn read(p: &'a Value) -> Result<Self> {
         Self::read_with_ports(p, false)
     }
     fn read_with_ports(p: &'a Value, index_ports: bool) -> Result<Self> {
-        let errors: Vec<_> = check(p)
+        let errors: Vec<_> = drawing_checks(p)
             .into_iter()
             .filter(|f| f.is_error())
             .map(|f| f.to_value())
@@ -121,14 +153,33 @@ impl<'a> Graph<'a> {
         }
         let sheet = field(sheets, "D01")?;
 
+        for (id, stream) in map(field(p, "streams")?)? {
+            if id == "mount" {
+                continue;
+            }
+            if map(objects)?.contains_key(id) {
+                return Err(invalid(id, "Object and group share an ID"));
+            }
+            valid_tag(field(field(stream, "drawing")?, "tag")?)?;
+        }
         let mut segments = BTreeMap::new();
         let mut nozzles = BTreeMap::new();
         let mut names = BTreeSet::new();
         let mut sockets = BTreeSet::new();
         let mut mounts = BTreeMap::new();
-        for (k, obj) in map(objects)? {
+        let mut large_offsets: BTreeMap<&str, Vec<Point>> = BTreeMap::new();
+        let mut vacant = BTreeSet::new();
+        let mut handles = BTreeSet::new();
+        let mut contacts =
+            FxHashMap::with_capacity_and_hasher(map(objects)?.len(), Default::default());
+        // The plant checks reject unknown placements. Equal cardinality and sorted
+        // keys let us walk the two tables together without a tree lookup per row.
+        if map(objects)?.len() != map(sheet)?.len() {
+            return Err(invalid("D01", "Missing placement"));
+        }
+        for ((k, obj), coordinates) in map(objects)?.iter().zip(map(sheet)?.values()) {
             let id = ObjectId(k);
-            let pos = Point::read(field(sheet, k)?)?;
+            let pos = Point::read(coordinates)?;
 
             let d = field(obj, "drawing")?;
             let tag = text(d, "tag")?;
@@ -145,6 +196,47 @@ impl<'a> Graph<'a> {
             }
             let group = text(d, "group")?;
             let kind = text(obj, "kind")?;
+            if let Some(fields) = map(d)?.get("displayFields") {
+                check_display(k, tag, fields)?;
+            }
+            if let Some(h) = map(d)?
+                .get("sourceHandle")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                if !handles.insert(h) {
+                    return Err(invalid(k, "Duplicate source handle"));
+                }
+            }
+            let reach = if group == "valve" {
+                let mut limit = 48.0_f64;
+                for key in ["width", "height"] {
+                    if let Some(value) = map(d)?.get(key) {
+                        let size = number(value)?;
+                        if size <= 0. {
+                            return Err(invalid(k, "Invalid valve dimension"));
+                        }
+                        limit = limit.max(size);
+                    }
+                }
+                2. * limit
+            } else {
+                f64::INFINITY
+            };
+            contacts.insert(k.as_str(), (group, reach));
+            if let Some(cache) = map(d)?.get("vacantSockets") {
+                let ports = field(obj, "ports")?.as_array().ok_or(Error::Structure)?;
+                for (port, entry) in map(cache)? {
+                    if matches!(group, "nozzle" | "equipment")
+                        || !ports.iter().any(|p| p.as_str() == Some(port))
+                    {
+                        return Err(invalid(k, "Invalid vacant socket"));
+                    }
+                    valid_tag(field(entry, "name")?)?;
+                    check_reach(k, Point::pair(field(entry, "offset")?)?, reach)?;
+                    vacant.insert((k.as_str(), port.as_str()));
+                }
+            }
             if VALVES.contains(&kind) != (group == "valve")
                 || (group == "nozzle" && kind != "nozzle")
                 || (kind == "nozzle" && !matches!(group, "nozzle" | "fitting"))
@@ -208,7 +300,7 @@ impl<'a> Graph<'a> {
             if text(g, "mode")? != text(line, "mode")? {
                 return Err(invalid(k, "Incompatible stream mode"));
             }
-            valid_tag(field(g, "tag")?)?;
+
             if index_ports {
                 segments.insert(
                     k.as_str(),
@@ -229,6 +321,15 @@ impl<'a> Graph<'a> {
             let route = map(line)?
                 .get("route")
                 .ok_or_else(|| invalid(k, "Missing route"))?;
+            if let Some(h) = map(route)?
+                .get("sourceHandle")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                if !handles.insert(h) {
+                    return Err(invalid(k, "Duplicate source handle"));
+                }
+            }
             if let Some(tol) = map(route)?.get("skewTolerance") {
                 if !(0.0..=1.0).contains(&number(tol)?) {
                     return Err(invalid(k, "Expected a skew ratio"));
@@ -239,7 +340,31 @@ impl<'a> Graph<'a> {
             }
             for (id, side, label) in [(a, "start", "sourceName"), (b, "end", "targetName")] {
                 let offset = Point::pair(field(route, side)?)?;
-                if text(part(objects, id)?, "group")? == "equipment" {
+                let &(group, reach) = contacts.get(id).ok_or(Error::Structure)?;
+                check_reach(id, offset, reach)?;
+                // Positive sheet coordinates can only overflow when a positive
+                // offset also overflows at MAX. Remember just those contacts
+                // so batch moves can validate intermediate positions.
+                if !(f64::MAX + offset.0).is_finite() || !(f64::MAX + offset.1).is_finite() {
+                    Point::read(field(sheet, id)?)?.check_endpoint(id, offset)?;
+                    large_offsets.entry(id).or_default().push(offset);
+                }
+                if !vacant.is_empty()
+                    && vacant.contains(&(
+                        id,
+                        text(
+                            line,
+                            if side == "start" {
+                                "sourcePort"
+                            } else {
+                                "targetPort"
+                            },
+                        )?,
+                    ))
+                {
+                    return Err(invalid(k, "Occupied socket marked vacant"));
+                }
+                if group == "equipment" {
                     return Err(invalid(k, "Connect equipment through a nozzle"));
                 }
                 if let Some(n) = nozzles.get(&ObjectId(id)) {
@@ -258,6 +383,7 @@ impl<'a> Graph<'a> {
         }
         Ok(Self {
             sheet,
+            large_offsets,
             nozzles,
             segments,
         })
@@ -276,7 +402,17 @@ fn place(p: &mut Value, id: &str, pt: Point) -> Result<()> {
 }
 fn set_tag(p: &mut Value, id: &str, tag: &str) -> Result<()> {
     *at(p, &["objects", id, "tag"])? = Value::Str(alias(tag, id));
-    *at(p, &["objects", id, "drawing", "tag"])? = Value::str(tag);
+    let drawing = mutable(p, &["objects", id, "drawing"])?;
+    drawing.insert("tag".into(), Value::str(tag));
+    if let Some(Value::Array(fields)) = drawing.get_mut("displayFields") {
+        let split = tag
+            .find(|c: char| c.is_ascii_digit())
+            .filter(|&i| i > 0 && fields.len() == 2);
+        *fields = match split {
+            Some(i) => vec![Value::str(&tag[..i]), Value::str(&tag[i..])],
+            None => vec![Value::str(tag)],
+        };
+    }
     Ok(())
 }
 fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
@@ -349,6 +485,33 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
             }
         }
         "offset" | "insert" | "split" if stream => return edit_route(p, cmd),
+        "regroup" if stream && k != "mount" => {
+            let target = value.as_str().ok_or(Error::Structure)?;
+            let lid = text(cmd, "line")?;
+            let streams = field(p, "streams")?;
+            let line = field(field(p, "lines")?, lid)?;
+            if target == "mount"
+                || text(part(streams, target)?, "mode")? != text(part(streams, k)?, "mode")?
+                || field(line, "streams")?
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    != Some(k)
+            {
+                return Err(invalid(lid, "Incompatible stream membership"));
+            }
+            *at(p, &["lines", lid, "streams"])? = Value::Array(vec![value.clone()]);
+            if !map(field(p, "lines")?)?.values().any(|line| {
+                line.as_object()
+                    .and_then(|m| m.get("streams"))
+                    .and_then(Value::as_array)
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    == Some(k)
+            }) {
+                mutable(p, &["streams"])?.remove(k);
+            }
+        }
         "rename" => {
             let tag = value.as_str().ok_or(Error::Structure)?;
             if tag.trim().is_empty() || tag.chars().any(char::is_control) {
@@ -407,6 +570,11 @@ fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
         }
         let pos = Point::pair(field(cmd, "value")?)?;
         check_position(k, pos)?;
+        if let Some(offsets) = graph.large_offsets.get(k) {
+            for &offset in offsets {
+                pos.check_endpoint(k, offset)?;
+            }
+        }
         updates.insert(k.to_owned(), pos);
         if let Some(children) = owned.get(&id) {
             sockets.clear();
@@ -623,6 +791,7 @@ fn edit_route(p: &mut Value, cmd: &Value) -> Result<()> {
             .collect(),
     );
     let mut tail = e.clone();
+    mutable(&mut tail, &["route"])?.remove("sourceHandle");
     let off = dir.scaled(if split { 0. } else { 24. });
     let mid = a.plus(b).scaled(0.5);
     // Use the same atan2 implementation for native and WASM, even at rounding ties.
@@ -949,6 +1118,11 @@ fn remove_inline(p: &mut Value, id: &str) -> Result<()> {
             r.insert(key.into(), v);
         } else {
             r.remove(key);
+        }
+    }
+    if !map(field(&tail, "route")?)?.contains_key("sourceHandle") {
+        if let Some(handle) = map(field(head, "route")?)?.get("sourceHandle") {
+            mutable(&mut joined, &["route"])?.insert("sourceHandle".into(), handle.clone());
         }
     }
     if !crate::value::py_eq(head, &joined) || text(head, "start")? == text(&tail, "end")? {
