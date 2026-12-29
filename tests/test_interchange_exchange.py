@@ -159,16 +159,17 @@ class ExchangeFiles(unittest.TestCase):
     def test_dxf_semantic_conflicts(self):
         export_drawing(self.d, self.folder, "dxf")
         path = self.folder / "drawing.dxf"
-        original = path.read_bytes()
+        lines = path.read_bytes().splitlines()
         for old, new, reason in [
             (b"Semdio", b"Unrelated", "DXF"),
             (b"V1", b"V2", "blocks"),
             (b"Feed", b"Return", "lines"),
         ]:
-            with self.subTest(reason=reason):
-                raw = original.replace(b"\n" + old + b"\n", b"\n" + new + b"\n")
-                self.assertNotEqual(original, raw)
-                path.write_bytes(raw)
-                self.update_digest(path)
-                with self.assertRaisesRegex(ValueError, "CONFLICT: " + reason):
-                    open_drawing(path)
+            for newline in (b"\n", b"\r\n"):
+                with self.subTest(reason=reason, newline=newline):
+                    self.assertIn(old, lines)
+                    raw = newline.join(new if line == old else line for line in lines)
+                    path.write_bytes(raw + newline)
+                    self.update_digest(path)
+                    with self.assertRaisesRegex(ValueError, "CONFLICT: " + reason):
+                        open_drawing(path)
