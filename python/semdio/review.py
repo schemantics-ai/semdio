@@ -69,8 +69,7 @@ class Review:
         for key, row in self._drawing.parts.items():
             self._add("object", key, row["group"], row)
         for key, row in self._drawing.groups.items():
-            if key != "mount":
-                self._add("stream", key, row["mode"], row)
+            self._add("stream", key, row["mode"], row)
         for row in self._drawing.records()["connections"]:
             self._add("connection", row["id"], row["mode"], row)
 

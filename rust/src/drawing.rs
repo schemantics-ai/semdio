@@ -138,6 +138,30 @@ impl<'a> Graph<'a> {
         Self::read_with_ports(p, false)
     }
     fn read_with_ports(p: &'a Value, index_ports: bool) -> Result<Self> {
+        // Both passes are read-only. Keep deterministic diagnostics by giving
+        // plant errors priority, even when the contact pass finishes first.
+        if map(p)
+            .ok()
+            .and_then(|m| m.get("objects"))
+            .and_then(|v| map(v).ok())
+            .is_some_and(|objects| objects.len() >= 2048)
+        {
+            return std::thread::scope(|scope| {
+                let Ok(worker) = std::thread::Builder::new()
+                    .spawn_scoped(scope, || Self::contacts(p, index_ports))
+                else {
+                    Self::check_plant(p)?;
+                    return Self::contacts(p, index_ports);
+                };
+                Self::check_plant(p)?;
+                worker.join().unwrap()
+            });
+        }
+        Self::check_plant(p)?;
+        Self::contacts(p, index_ports)
+    }
+
+    fn check_plant(p: &Value) -> Result<()> {
         let errors: Vec<_> = drawing_checks(p)
             .into_iter()
             .filter(|f| f.is_error())
@@ -146,6 +170,10 @@ impl<'a> Graph<'a> {
         if !errors.is_empty() {
             return Err(Error::Findings(errors));
         }
+        Ok(())
+    }
+
+    fn contacts(p: &'a Value, index_ports: bool) -> Result<Self> {
         let objects = field(p, "objects")?;
         let sheets = field(p, "sheets")?;
         if map(sheets)?.len() != 1 {

@@ -432,20 +432,24 @@ def retag_xml(raw, object_id, expected, replacement):
 
 def validate_dexpi_schema(raw, schema_path):
     """Raise on a DEXPI 2.0.1 XSD violation. Use the pinned local schema only."""
+    root, _ = _parse(raw)
+    if _profile(root) != "DEXPI 2.0.1":
+        raise ValueError("Expected DEXPI 2.0.1")
+    _validate_pinned_schema(
+        raw,
+        schema_path,
+        "0bd6568b7c52fd59ac4ef6d8547ab2b2aa890c009a3a1bfbc5d7cc18c53b36e6",
+    )
+
+
+def _validate_pinned_schema(raw, schema_path, expected_digest):
     import hashlib
 
     from lxml import etree
 
-    root, _ = _parse(raw)
-    if _profile(root) != "DEXPI 2.0.1":
-        raise ValueError("Expected DEXPI 2.0.1")
     with Path(schema_path).open("rb") as stream:
         schema = stream.read(1024 * 1024)
-        if (
-            stream.read(1)
-            or hashlib.sha256(schema).hexdigest()
-            != "0bd6568b7c52fd59ac4ef6d8547ab2b2aa890c009a3a1bfbc5d7cc18c53b36e6"
-        ):
+        if stream.read(1) or hashlib.sha256(schema).hexdigest() != expected_digest:
             raise ValueError("Expected the official DEXPI 2.0.1 XML schema")
     parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
     # Only the hash-pinned XSD uses internal entities for its regex definitions.
