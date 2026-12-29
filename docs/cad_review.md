@@ -202,3 +202,65 @@ objects. `Review` blocks approval and XML preflight flags the missing source
 update. A pending copy cannot serve as a new edit baseline. Return to the
 original to discard or revise the proposal. Reconcile the visible source
 and mapping independently before establishing a fresh trusted baseline.
+
+## Connect a reviewed proposal to existing TEXT
+
+Use `RemapReview` on closed RC3 DXF copies. It replays the overlay changes
+from the original baseline and requires the exact review output. Keep
+the files and the producing tool versions together. A resaved draft or a
+different serialization may fail this strict check.
+
+```python
+from dataclasses import asdict
+from pathlib import Path
+from semdio.remap import RemapReview
+
+original = Path("baseline.dxf")
+review = RemapReview(original.read_bytes(), Path("review-only.dxf").read_bytes())
+for task in review.tasks:
+    print(asdict(task), task.blockers)
+```
+
+Each task identifies the baseline, review revision, occurrence, original
+and proposed tags, sheet position and overlay attribute. Candidates are
+unclaimed, exact model-space TEXT matches for the **original** tag.
+Inspect each handle in CAD. Insertion coordinates are raw DXF coordinates
+and may use an entity coordinate system. The sheet position uses Semdio
+coordinates. Matching text or proximity alone cannot confirm identity.
+
+For a single primary change, capture the reviewer's decision as follows.
+For multiple changes collect one approval per primary occurrence and
+submit them together. Dependent nozzles retain the owner's decision.
+
+```python
+task, = review.tasks
+if task.blockers:
+    raise ValueError(task.blockers)
+decision = task.approve(
+    input("Reviewed TEXT handle: "),
+    label=int(input("Observation ID: ")),
+    reviewer=input("Reviewer ID: "),
+    evidence=input("Evidence reference: "),
+)
+updated = review.apply(cad=original.read_bytes(), approvals=(decision,))
+with Path("remapped.dxf").open("xb") as output:
+    output.write(updated)
+```
+
+Use an ID from `eligible_labels` when the model already lists observations.
+If `labels` is empty, obtain a fresh observation ID and supporting evidence
+from the recognition or review workflow. A shared or already linked
+observation cannot be reused. The caller is responsible for authenticating
+the reviewer and validating that evidence. Use project-local references,
+since these fields travel with the drawing.
+
+The operation updates the selected text, adds RC3 XDATA and records the
+binding and decision in the embedded model. It checks the reopened file
+before returning bytes. `cadMapping` preserves the decision on each affected
+part. A separate engineering review is still required. Standalone XML
+preflight reports the loss as `cad_mapping`.
+
+This path supports one TEXT per primary occurrence. It cannot replace
+outlines, hatch geometry, MTEXT or split labels. Without eligible text
+the proposal remains pending. Route it to the recognition and CAD review
+workflow. Do not place new text over the old graphics.

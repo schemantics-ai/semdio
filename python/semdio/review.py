@@ -108,6 +108,8 @@ class Review:
             }
         if "pendingCadTag" in row:
             details["pendingCadTag"] = deepcopy(row["pendingCadTag"])
+        if "cadMapping" in row:
+            details["cadMapping"] = deepcopy(row["cadMapping"])
         self._items[kind, key] = dict(
             kind=kind,
             id=key,

@@ -266,6 +266,7 @@ class RevisionDiff:
             "sourceHandle",
             "sourceObservation",
             "pendingCadTag",
+            "cadMapping",
             "recoveryEvidence",
             "scanEvidence",
             "signalLinks",

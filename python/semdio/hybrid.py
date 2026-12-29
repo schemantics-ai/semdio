@@ -68,6 +68,14 @@ def _decode(tags):
         raise ValueError("Invalid RC3 snapshot") from exc
 
 
+def _record_lines(data: dict, code: bytes) -> list[bytes]:
+    payload = json.dumps(data, allow_nan=False)
+    blob = base64.b64encode(zlib.compress(payload.encode()))
+    return [
+        item for i in range(0, len(blob), 200) for item in (code, blob[i : i + 200])
+    ]
+
+
 def _fields(raw):
     """Locate group 1 values by handle without rewriting unrelated records."""
     lines = raw.split(b"\n")
@@ -474,12 +482,10 @@ class Hybrid:
                         agent=tags.get(key),
                         derivedFrom=part.get("owner"),
                     )
-        payload = json.dumps(dict(self._data, plant=revised.plant), allow_nan=False)
-        blob = base64.b64encode(zlib.compress(payload.encode()))
-        code = lines[self._record[0] - 1]
-        lines[self._record[0] - 1 : self._record[-1] + 1] = [
-            item for i in range(0, len(blob), 200) for item in (code, blob[i : i + 200])
-        ]
+        start = self._record[0] - 1
+        lines[start : self._record[-1] + 1] = _record_lines(
+            dict(self._data, plant=revised.plant), lines[start]
+        )
         return Merge(
             newline.join(lines),
             tuple(cad_ids),

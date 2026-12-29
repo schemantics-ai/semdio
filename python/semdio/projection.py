@@ -146,6 +146,8 @@ def _report(
         flags = []
         if meta.get("draftPosition") == drawing.position(key):
             flags.append("generated_position")
+        if "cadMapping" in meta:
+            flags.append("cad_mapping")
         if "pendingCadTag" in meta:
             flags.append("pending_source_update")
         if "sourceObservation" in meta:
