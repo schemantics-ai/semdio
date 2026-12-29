@@ -11,12 +11,14 @@ review_modules = [
     "python/semdio/revision.py",
     "python/semdio/diagram.py",
     "python/semdio/layout.py",
+    "python/semdio/evidence.py",
 ]
 files = [
     "python/semdio/__init__.py",
     "python/semdio/editable.py",
     "python/semdio/query.py",
     "tests/test_query.py",
+    "tests/test_evidence.py",
     "examples/query.py",
     "tools/check_query.py",
     "tests/test_projection.py",

@@ -3,6 +3,7 @@ from ._strict import parse_strict
 from .batch import edit_json
 from .diagram import Diagram
 from .editable import Drawing, EditOperation
+from .evidence import Evidence, Source, open_source
 from .project import Project, Session
 from .query import (
     Change,
@@ -30,6 +31,7 @@ __all__ = [
     "Drawing",
     "DrawingSummary",
     "EditOperation",
+    "Evidence",
     "FieldChange",
     "IdChanges",
     "Part",
@@ -42,11 +44,13 @@ __all__ = [
     "RevisionTables",
     "Selection",
     "Session",
+    "Source",
     "TagIndex",
     "Trace",
     "check",
     "edit_json",
     "inspect_drawing",
+    "open_source",
     "parse_strict",
     "recover",
     "trace_adjacency",

@@ -29,7 +29,7 @@ jobs:
           python -m pip install --target "$RUNNER_TEMP/native" ./fast &
           native=$!
           python -m pip install --upgrade "pip>=25.1"
-          python -m pip install --group ./python/pyproject.toml:dev "./python[exchange,schema,tables,graph]" "coverage==7.18.1"
+          python -m pip install --group ./python/pyproject.toml:dev "./python[exchange,schema,tables,graph,evidence]" "coverage==7.18.1"
           python tools/check_query.py
           wait "$rust"
           wait "$native"

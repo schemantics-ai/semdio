@@ -146,6 +146,8 @@ def _report(
         flags = []
         if meta.get("draftPosition") == drawing.position(key):
             flags.append("generated_position")
+        if "sourceObservation" in meta:
+            flags.append("source_observation")
         if kind_status(meta) == "unconfirmed":
             flags.append("unconfirmed_kind")
         if meta["group"] == "instrument":

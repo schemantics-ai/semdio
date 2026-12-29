@@ -161,3 +161,37 @@ Nozzles follow their owners. Existing fixed symbols and route waypoints stay put
 The layout is a schematic starting point. Check labels, crossings and clearance
 before use. XML preflight flags generated coordinates as `generated_position`
 on supported parts because XML export loses the draft marker.
+
+## Check source evidence
+
+Install the optional adapter with `python -m pip install './python[evidence]'`.
+The PDF reader uses embedded text. It does not run OCR on scanned PDF pages.
+
+```python
+from semdio import open_source
+
+sheet = open_source("issue-A.pdf")
+hit = sheet.find("HV-101")
+print(hit.page, hit.bbox)
+hit.crop(padding=12).save("label.png")
+observation = hit.record()
+assert sheet.resolve(observation) == hit
+```
+
+Use `find_all` for repeated labels. `find` requires a single exact, case-sensitive
+occurrence. Pages start at 1. Boxes give left, top, right and bottom from the
+displayed top left in PDF user units or original raster pixels. A crop is
+a preview. Verify that the visible content agrees with the PDF text layer.
+
+For a single raster image, install Tesseract with English data locally and use
+`open_source("sheet.jpg", ocr_scale=4)`. The first query runs sparse-text OCR
+once per snapshot. The scale is an integer from 1 to 8, subject to a 50 million
+pixel limit. OCR confidence is a raw engine score. A label box identifies text.
+Schemantics or a reviewer must still associate it with an engineering symbol.
+
+A new part can take `sourceObservation=hit.record()` in `Drawing.add`.
+The observation includes a content hash, page, box and method. It remains
+unresolved and participates in review and revision comparisons. Keep the
+source file separately. Reopen it and call `resolve` to check both the hash
+and the extracted occurrence before reuse. XML preflight reports
+`source_observation` for projected parts. The Semdio sidecar retains the record.

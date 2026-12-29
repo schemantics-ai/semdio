@@ -14,6 +14,7 @@ exchange = ["ezdxf>=1.4,<2"]
 graph = ["networkx>=3.2"]
 tables = ["openpyxl>=3.1", "pandas>=2.2"]
 schema = ["lxml>=5"]
+evidence = ["pypdfium2>=5,<6", "Pillow>=11"]
 
 [project.urls]
 Repository = "https://github.com/schemantics-ai/semdio"
