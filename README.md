@@ -1,25 +1,35 @@
-# Semdio
+<a href="examples/first_edit.ipynb">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/semdio-dark.gif">
+    <img width="100%" src="docs/semdio-light.gif" alt="Semdio for Python and Rust. Insert HV-103, move T-101 with its nozzle, then rename HV-101 to HV-102. Both pipe segments stay connected.">
+  </picture>
+</a>
 
-**Edit piping and instrumentation diagrams (P&IDs) in Python and Rust.** Semdio keeps equipment, nozzles, valves and pipe segments connected through stable IDs in a shared JSON model.
+<p align="center">
+  <a href="https://pypi.org/project/semdio/0.1.0a1/"><img height="26" alt="PyPI 0.1.0a1" src="docs/pypi.svg"></a>
+  <a href="https://crates.io/crates/semdio/0.1.0-alpha.1"><img height="26" alt="crates.io 0.1.0-alpha.1" src="docs/crate.svg"></a>
+  <a href="LICENSE"><img height="26" alt="License Apache 2.0" src="docs/license.svg"></a>
+  <a href="#model"><img height="26" alt="Model Plant v1" src="docs/model.svg"></a>
+</p>
 
-[Python on PyPI](https://pypi.org/project/semdio/0.1.0a1/) · [Rust on crates.io](https://crates.io/crates/semdio/0.1.0-alpha.1) · [Rust API](https://docs.rs/semdio/0.1.0-alpha.1/semdio/) · [Examples](examples/README.md) · [Apache-2.0](LICENSE)
+<p align="center">
+  <a href="examples/first_edit.ipynb"><strong>Open notebook ↗</strong></a>　 ·　 <a href="examples/README.md">Examples</a>　 ·　 <a href="https://docs.rs/semdio/0.1.0-alpha.1/semdio/">Rust API</a>
+</p>
 
-![Before and after moving T-101. Nozzle N1 moves 40 units along with the tank. The valve stays in place and gets a new tag.](docs/feed.svg)
+<p align="center"><strong>Semdio</strong> · Edit equipment, valves and pipe connections in Python and Rust.</p>
 
-Move `T-101` to the right. Its nozzle follows, so the Feed line starts at **[180, 100]**. Rename `HV-101` to `HV-102` and the same line still ends at `valve`. The examples below perform both edits and check the result after a JSON round trip.
+## Quick start
 
-## Install
+```sh
+python -m pip install semdio==0.1.0a1
+```
 
-| Language | First alpha | Command |
-| --- | --- | --- |
-| Python 3.12+ | `0.1.0a1` | `python -m pip install semdio==0.1.0a1` |
-| Rust 1.85+ | `0.1.0-alpha.1` | `cargo add semdio@0.1.0-alpha.1` |
+```sh
+cargo add semdio@0.1.0-alpha.1
+```
 
-Each package works independently. Python can construct drawings from scratch. Rust can apply a batch of commands to an existing model. Both read and write Schemantics Plant v1 JSON.
-
-## Python · build, edit and reopen
-
-Paste this into a Python file after installation. All coordinates are in sheet units.
+<details>
+<summary><strong>Python 3.12+</strong> · Build, move and rename</summary>
 
 ```python
 import json
@@ -43,9 +53,12 @@ assert reopened.parts["valve"]["tag"] == "HV-102"
 assert inspect_drawing(reopened.plant, d.plant)["lines"][0]["end"] == "valve"
 ```
 
-`edit` returns a new drawing and the selected ID. The original is available for comparison. Pass the original plant to `inspect_drawing` to check that a move or rename preserved identity and connectivity. Omit the baseline when intentionally changing topology, such as [inserting a valve](examples/insert_valve.py).
+[Insert a valve](examples/insert_valve.py) · [Before and after](docs/feed.svg)
 
-## Rust · apply the same edits
+</details>
+
+<details>
+<summary><strong>Rust 1.85+</strong> · Apply a transaction</summary>
 
 In a Cargo project, add the dependency above, save [tank.json](rust/examples/tank.json) next to `src/main.rs`, and use the following as `src/main.rs`. Run `cargo run --quiet` to print the updated JSON.
 
@@ -67,7 +80,10 @@ fn main() -> Result<(), Error> {
 }
 ```
 
-## Try both languages together
+</details>
+
+<details>
+<summary><strong>Python + Rust</strong> · Export connections to CSV</summary>
 
 From a checkout with Python and Cargo available, run these commands in a POSIX shell. The Python scripts write and read JSON through a Rust process. Only the last step prints CSV.
 
@@ -87,7 +103,30 @@ feed,Feed,outlet,valve,HV-102,180.0,100.0
 
 The tank owns the nozzle. That attachment does not add a second pipe to the register.
 
-## How the model works
+</details>
+
+## Model
+
+One sheet · Stable object IDs · Schemantics Plant v1 JSON
+
+<details>
+<summary><strong>File compatibility</strong> · Public alpha</summary>
+
+Semdio models piping and instrumentation diagrams (P&IDs). Python and Rust share the same JSON format.
+
+| Format | Read | Write |
+| --- | --- | --- |
+| Plant v1 JSON | Yes | Yes |
+| CSV | No | Connection list via the example above |
+| DEXPI XML and Proteus XML | No | No |
+| DXF and DWG | No | No |
+
+The alpha does not convert scans or simulate flow.
+
+</details>
+
+<details>
+<summary>Objects, ports and connectivity</summary>
 
 | Concept | Example | Behavior |
 | --- | --- | --- |
@@ -99,8 +138,13 @@ The tank owns the nozzle. That attachment does not add a second pipe to the regi
 
 **Scope.** This alpha covers single-sheet model edits. The Python connectivity index separates signals from piping and reports undirected pipe continuity through valves regardless of state. It cannot determine flow, verify real plant conditions or establish the accuracy of a recovered scan. Scan recognition, CAD conversion and a graphical editor are outside these packages.
 
-## Development
+</details>
 
-Use the environment above. Run `python -m unittest discover -s tests -v` and `cargo test --locked --manifest-path rust/Cargo.toml`. The [example guide](examples/README.md) includes a topology edit and common failure cases.
+<details>
+<summary>Development and reporting issues</summary>
+
+Use the environment from the Python + Rust example. Run `python -m unittest discover -s tests -v` and `cargo test --locked --manifest-path rust/Cargo.toml`. The [example guide](examples/README.md) includes a topology edit and common failure cases.
 
 The [Python](python/) and [Rust](rust/) sources correspond to the first published alpha. [Distribution checksums](docs/SHA256SUMS) cover the registry archives. The repository also includes integration examples and tests. To report a bug, open an [issue](https://github.com/schemantics-ai/semdio/issues) with a small synthetic drawing, the commands, package versions and expected result. Keep customer drawings and plant records private.
+
+</details>
