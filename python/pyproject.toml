@@ -1,6 +1,6 @@
 [project]
 name = "semdio"
-version = "0.1.0rc1"
+version = "0.1.0rc2"
 requires-python = ">=3.12"
 description = "Editable P&ID plant object model by Schemantics"
 license = "Apache-2.0"

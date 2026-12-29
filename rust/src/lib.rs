@@ -8,6 +8,7 @@ mod fx;
 mod generated;
 pub mod ops;
 pub mod registers;
+pub mod revision;
 pub mod rules;
 pub mod symbols;
 pub mod text;

@@ -1,6 +1,6 @@
 # Semdio for Rust
 
-**0.1.0-rc.1 · Internal release candidate · Unpublished**
+**0.1.0-rc.2 · Internal release candidate · Unpublished**
 
 Edit a single P&ID sheet in Schemantics Plant v1 JSON. A pipe connects to object IDs, so a valve can change tags without losing its connections. Moving a tank moves its nozzles and updates the connected pipe geometry.
 
@@ -64,3 +64,7 @@ The editor expects one sheet named `D01`. Equipment connects through owned nozzl
 Validation checks model consistency. The valve contact distance limit uses twice the largest of the width, height and 48 sheet units. It cannot verify exact symbol outlines, operating conditions or the engineering intent of inferred connections. Review uncertain endpoints against the source drawing before accepting them.
 
 Apache-2.0
+
+## Review a revision
+
+Run `cargo run --locked --example revision -- before.json after.json` from the crate directory. The library equivalent is `semdio::revision::diff(&before, &after)?`. Added, removed and changed IDs are reported separately for objects, D01 coordinates, streams, stored lines and resolved paths. Moving a tank can change a nozzle position and connected path even when the line record stays identical. This report covers the drawing tables only. Compare project references and history separately.

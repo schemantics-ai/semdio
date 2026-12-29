@@ -1,6 +1,6 @@
 [package]
 name = "semdio"
-version = "0.1.0-rc.1"
+version = "0.1.0-rc.2"
 repository = "https://github.com/schemantics-ai/semdio"
 edition = "2021"
 rust-version = "1.85"
@@ -10,7 +10,7 @@ license = "Apache-2.0"
 readme = "README.md"
 keywords = ["pid", "piping", "instrumentation", "plant", "engineering"]
 categories = ["science", "data-structures"]
-include = ["tests/*.rs", "src/*.rs", "examples/move_tank.rs", "examples/edit_feed.rs", "examples/verify_feed.rs", "examples/replay.rs", "examples/tank.json", "README.md", "LICENSE", "NOTICE", "LICENSE-libm.txt", "Cargo.toml", "Cargo.lock"]
+include = ["tests/*.rs", "src/*.rs", "examples/move_tank.rs", "examples/edit_feed.rs", "examples/verify_feed.rs", "examples/replay.rs", "examples/revision.rs", "examples/tank.json", "README.md", "LICENSE", "NOTICE", "LICENSE-libm.txt", "Cargo.toml", "Cargo.lock"]
 [workspace]
 [dependencies]
 libm = { version = "0.2", default-features = false }
