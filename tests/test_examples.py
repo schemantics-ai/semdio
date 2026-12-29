@@ -75,6 +75,7 @@ class Examples(unittest.TestCase):
             [
                 "cargo",
                 "run",
+                "--release",
                 "--quiet",
                 "--locked",
                 "--manifest-path",

@@ -1,0 +1,30 @@
+name: Nightly edit parity
+on:
+  schedule:
+    # 02:37 Korea Standard Time
+    - cron: "37 17 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: First seed for a reproducible replay (defaults to run ID)
+        required: false
+        type: string
+permissions:
+  contents: read
+jobs:
+  million:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PYTHONPATH: python
+      FIRST_SEED: ${{ inputs.seed || github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cargo build --release --locked --manifest-path rust/Cargo.toml --example replay
+      - name: Verify 1,000,000 edits and batch replays
+        run: python tools/nightly.py --seed "$FIRST_SEED"
+      - name: Reject 100,020 damaged models
+        run: python tools/faults.py --models 3334

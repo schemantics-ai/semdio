@@ -1,15 +1,86 @@
 name: Semdio checks
-on: [push, pull_request]
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
+
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build independent engines and run Rust tests
+        run: |
+          cargo test --release --locked --manifest-path rust/Cargo.toml &
+          rust=$!
+          python -m pip install --target "$RUNNER_TEMP/native" ./fast &
+          native=$!
+          python -m pip install --upgrade "pip>=25.1"
+          python -m pip install --group ./python/pyproject.toml:dev "./python[exchange,schema,tables,graph]" "coverage==7.18.1"
+          python tools/check_query.py
+          wait "$rust"
+          wait "$native"
+          test -x rust/target/release/examples/replay
+      - name: Compare both Python configurations and enforce complete coverage
+        run: |
+          python -m coverage run --parallel-mode --branch --source=semdio -m unittest discover -s tests &
+          pure=$!
+          PYTHONPATH="python:$RUNNER_TEMP/native" python -m coverage run --parallel-mode --branch --source=semdio -m unittest discover -s tests &
+          accelerated=$!
+          python tools/faults.py --models 150
+          python tools/stress.py --sequences 10
+          python tools/stress.py --sequences 1 --vary-geometry
+          wait "$pure"
+          wait "$accelerated"
+          python -m coverage combine
+          python -m coverage report --fail-under=100 --show-missing
+          PYTHONPATH="python:$RUNNER_TEMP/native" python tools/bench_batch.py --require-native --sizes 1 10 100 --repeat 3
+
+      - name: Verify large native batch
+        if: github.event_name != 'pull_request'
+        run: PYTHONPATH="python:$RUNNER_TEMP/native" python tools/bench_batch.py --require-native --sizes 1000 --repeat 3
+
+  windows-files:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: tests
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install "./python[exchange,schema]"
+      - name: Check Windows file replacement, DXF, CAD and XML
+        run: >-
+          python -m unittest test_storage_atomic test_storage_core
+          test_exchange_rc test_interchange_exchange test_cad_review
+          test_xml_interop test_reliability
+
   pilot:
+    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.12", "3.13"]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     env:
       PYTHONUTF8: "1"
     steps:
@@ -17,7 +88,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install "./python[exchange]"
+      - run: python -m pip install "./python[exchange,schema]"
       - run: cargo test --release --locked --manifest-path rust/Cargo.toml
       - run: cargo build --release --locked --manifest-path rust/Cargo.toml --example replay
       - run: python -m unittest discover -s tests -v
@@ -31,22 +102,3 @@ jobs:
           for seed in 812 913 1014 1115; do
             python tools/stress.py --seed "$seed" --sequences 250
           done
-
-  branch-coverage:
-    runs-on: ubuntu-latest
-    env:
-      PYTHONPATH: python
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install --upgrade "pip>=25.1"
-      - run: python -m pip install --group ./python/pyproject.toml:dev "./python[exchange,schema,tables,graph]" "coverage==7.18.1"
-      - run: python tools/check_query.py
-      - run: cargo build --release --locked --manifest-path rust/Cargo.toml --example replay
-      - run: python -m coverage run --branch --source=semdio -m unittest discover -s tests
-      - run: python -m pip install ./fast
-      - run: python -m coverage run --append --branch --source=semdio -m unittest discover -s tests
-      - run: python -m coverage report --fail-under=100 --show-missing
-      - run: python tools/bench_batch.py --require-native --repeat 3
