@@ -36,3 +36,37 @@ This check assumes a trusted baseline and does not authenticate authorship. Test
 ## Optional line group renames
 
 Pass `review_line_tags=True` to propose changes to the TEXT immediately following each Semdio route. All segments of a line must use the same new label. Any other text or geometry change is rejected. The default continues to reject edited line labels.
+
+## Experimental RC3 hybrid tag sync
+
+Install the exchange extra. Use a trusted, versioned baseline that already
+contains an RC3 model, matching overlay attributes and explicit TEXT bindings.
+Keep the baseline separately from incoming edits. The embedded model alone
+cannot establish whether the visible CAD drawing has changed.
+
+```python
+from pathlib import Path
+from semdio.hybrid import Hybrid
+
+baseline = Path("baseline.dxf").read_bytes()
+hybrid = Hybrid(baseline)
+print(hybrid.editable_ids)
+print(hybrid.snapshot().summary())
+# Pick a reviewed occurrence ID from editable_ids.
+incoming = Path("incoming.dxf").read_bytes()
+merged = hybrid.sync("valve", cad=incoming, tag="HV-102")
+with Path("proposed.dxf").open("xb") as output:
+    output.write(merged)
+```
+
+Pass the baseline as `cad` for an agent-only edit. Omit `tag` to take the
+incoming CAD tag. Both edits must agree if both changed. Reopen the result
+as a new baseline after review. One operation updates one occurrence, its
+overlay attribute and the embedded model. Other bytes stay in place.
+
+Only UTF-8 LF files with one exact TEXT or two space-separated TEXT fragments
+per occurrence qualify. Replacements preserve the split and use a restricted
+ASCII character set. Other incoming byte changes, including a CAD application's
+automatic header changes, block the merge. This is a byte-level prototype.
+It cannot reconcile a general CAD resave, native DWG, geometry edits, missing
+bindings or line-group labels. Use an independent review for those changes.
