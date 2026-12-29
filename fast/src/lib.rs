@@ -1,0 +1,195 @@
+//! Optional strict batch accelerator. None means replay through Semdio's
+//! reference implementation, including all diagnostics. No document cache.
+mod model;
+mod validate;
+
+use model::*;
+use pyo3::prelude::*;
+use pyo3::types::PyList;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Command {
+    op: String,
+    id: String,
+    value: serde_json::Value,
+}
+
+fn sum(a: &Number, b: &Number) -> Option<Number> {
+    match (a.as_i64(), b.as_i64()) {
+        (Some(x), Some(y)) => x.checked_add(y).map(Number::from),
+        _ => Number::from_f64(a.as_f64()? + b.as_f64()?),
+    }
+}
+
+fn offset(xy: &[Number; 3], delta: &Point) -> Option<Point> {
+    Some([sum(&xy[0], &delta[0])?, sum(&xy[1], &delta[1])?])
+}
+
+fn apply(p: &mut Plant, cmd: Command) -> Option<()> {
+    let obj = p.objects.get(&cmd.id)?;
+    if obj.drawing.group == "nozzle" {
+        return None;
+    }
+    match cmd.op.as_str() {
+        "move" => {
+            let xy: Point = serde_json::from_value(cmd.value).ok()?;
+            let layout = p.sheets.get_mut("D01")?;
+            let pos = layout.get_mut(&cmd.id)?;
+            pos[..2].clone_from_slice(&xy);
+            let base = pos.clone();
+            for (id, child) in &p.objects {
+                if child.drawing.owner.as_ref() == Some(&cmd.id) {
+                    let pt = offset(&base, child.drawing.offset.as_ref()?)?;
+                    layout.get_mut(id)?[..2].clone_from_slice(&pt);
+                }
+            }
+        }
+        "rename" => {
+            let tag = cmd.value.as_str()?;
+            if !validate::identifier(tag)
+                || p.objects.iter().any(|(k, o)| {
+                    (k != &cmd.id && o.drawing.tag == tag)
+                        || o.drawing.owner.as_ref() == Some(&cmd.id)
+                })
+                || p.streams
+                    .values()
+                    .any(|s| s.drawing.as_ref().is_some_and(|g| g.tag == tag))
+            {
+                return None;
+            }
+            let o = p.objects.get_mut(&cmd.id)?;
+            o.tag = tag.to_owned();
+            o.drawing.tag = tag.to_owned();
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+#[derive(Serialize)]
+struct Row<'a> {
+    id: &'a str,
+    group: &'a str,
+    tag: &'a str,
+    mode: &'a str,
+    start: &'a str,
+    end: &'a str,
+    vertices: Vec<Point>,
+    source: &'a str,
+    target: &'a str,
+}
+
+fn vertices(start: Point, end: Point, via: &[Point]) -> Option<Vec<Point>> {
+    let mut result = Vec::with_capacity(via.len() + 4);
+    result.push(start.clone());
+    for (i, b) in via.iter().chain([&end]).enumerate() {
+        let a = if i == 0 { &start } else { &via[i - 1] };
+        let dx = (a[0].as_f64()? - b[0].as_f64()?).abs();
+        let dy = (a[1].as_f64()? - b[1].as_f64()?).abs();
+        if dx != 0. && dy != 0. {
+            if via.is_empty() {
+                let axis = usize::from(dx < dy);
+                let mid = Number::from_f64(a[axis].as_f64()? / 2. + b[axis].as_f64()? / 2.)?;
+                let mut left = a.clone();
+                let mut right = b.clone();
+                left[axis] = mid.clone();
+                right[axis] = mid;
+                result.extend([left, right]);
+            } else {
+                let axis = usize::from((dx >= dy) != (i == 0));
+                let mut bend = a.clone();
+                bend[axis] = b[axis].clone();
+                result.push(bend);
+            }
+        }
+        let last = result.last()?;
+        if last[0].as_f64()? != b[0].as_f64()? || last[1].as_f64()? != b[1].as_f64()? {
+            result.push(b.clone());
+        }
+    }
+    Some(result)
+}
+
+fn rows(p: &Plant) -> Option<String> {
+    let layout = p.sheets.get("D01")?;
+    let mut result = Vec::with_capacity(p.lines.len());
+    for (id, line) in &p.lines {
+        let Some(r) = &line.route else { continue };
+        let group = &line.streams[0];
+        result.push(Row {
+            id,
+            group,
+            tag: &p.streams.get(group)?.drawing.as_ref()?.tag,
+            mode: &line.mode,
+            start: &line.start,
+            end: &line.end,
+            vertices: vertices(
+                offset(layout.get(&line.start)?, &r.start)?,
+                offset(layout.get(&line.end)?, &r.end)?,
+                &r.via,
+            )?,
+            source: r.source_name.as_ref().unwrap_or(&line.source_port),
+            target: r.target_name.as_ref().unwrap_or(&line.target_port),
+        });
+    }
+    serde_json::to_string(&result).ok()
+}
+
+// Restrict numeric spelling to the range where compact CPython and serde
+// encoders agree. Anything ambiguous takes the full Python path.
+fn plain(s: &str) -> bool {
+    s.is_ascii()
+        && !s.contains(['\\', '\x7f'])
+        && !s.contains(".0000")
+        && !s.contains("e-")
+        && !s.contains("e+")
+}
+
+fn edit(text: &str, commands: &str) -> Option<(String, String)> {
+    if !plain(text) || !plain(commands) {
+        return None;
+    }
+    let cmds: Vec<&serde_json::value::RawValue> = serde_json::from_str(commands).ok()?;
+    let mut p: Plant = serde_json::from_str(text).ok()?;
+    // Also rejects duplicate map keys, explicit nulls, positional structs
+    // and any other lossy decode before semantic checks or edits.
+    if cmds.is_empty() || serde_json::to_string(&p).ok()? != text || !validate::valid(&p) {
+        return None;
+    }
+    for raw in cmds {
+        // serde also accepts positional structs. Public commands must be maps.
+        if !raw.get().starts_with('{') {
+            return None;
+        }
+        let cmd: Command = serde_json::from_str(raw.get()).ok()?;
+        apply(&mut p, cmd)?;
+        if !validate::valid(&p) {
+            return None;
+        }
+    }
+    let output = serde_json::to_string(&p).ok()?;
+    plain(&output).then_some((output, rows(&p)?))
+}
+
+#[pyfunction]
+fn try_edit<'py>(
+    py: Python<'py>,
+    text: &str,
+    commands: &str,
+) -> PyResult<Option<(String, Bound<'py, PyList>)>> {
+    let Some((output, records)) = edit(text, commands) else {
+        return Ok(None);
+    };
+    let result = py
+        .import("json")?
+        .call_method1("loads", (records,))?
+        .cast_into::<PyList>()?;
+    Ok(Some((output, result)))
+}
+
+#[pymodule]
+fn _semdio_fast(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(try_edit, m)?)
+}

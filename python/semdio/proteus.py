@@ -1,0 +1,264 @@
+"""Conservative single-sheet Proteus 4.1.1 projection. One sheet unit maps to one mm."""
+
+from datetime import UTC, datetime
+from xml.etree import ElementTree as ET
+
+from .native_xml import _inspect, _parse
+
+_KINDS = {
+    "equipment": {
+        "tank": "Tank",
+        "centrifugal_pump": "CentrifugalPump",
+        "vertical_vessel": "Vessel",
+        "horizontal_vessel": "Vessel",
+        "heat_exchanger": "HeatExchanger",
+        "filter": "Filter",
+    },
+    "valve": {
+        "gate_valve": "GateValve",
+        "ball_valve": "BallValve",
+        "check_valve": "CheckValve",
+        "globe_valve": "GlobeValve",
+        "control_valve": "OperatedValve",
+        "butterfly_valve": "ButterflyValve",
+    },
+    "nozzle": {"nozzle": "Nozzle"},
+    "fitting": {"coupling": "PipeCoupling", "reducer": "PipeReducer"},
+}
+
+
+def _uid(kind, key):
+    return kind + "_" + key.encode().hex()
+
+
+def _position(element, point):
+    pos = ET.SubElement(element, "Position")
+    ET.SubElement(pos, "Location", X=str(point[0]), Y=str(-point[1]), Z="0")
+    ET.SubElement(pos, "Axis", X="0", Y="0", Z="1")
+    ET.SubElement(pos, "Reference", X="1", Y="0", Z="0")
+
+
+def _attribute(element, name, value):
+    attrs = ET.SubElement(
+        element, "GenericAttributes", Set="DexpiAttributes", Number="1"
+    )
+    ET.SubElement(
+        attrs,
+        "GenericAttribute",
+        Name=name + "AssignmentClass",
+        Format="string",
+        Value=value,
+    )
+
+
+def project(records):
+    now = datetime.now(UTC)
+    root = ET.Element("PlantModel")
+    header = ET.SubElement(
+        root,
+        "PlantInformation",
+        SchemaVersion="4.1.1",
+        OriginatingSystem="Semdio",
+        Application="Semdio",
+        Date=now.date().isoformat(),
+        Time=now.strftime("%H:%M:%SZ"),
+        Is3D="no",
+        Units="mm",
+        Discipline="PID",
+    )
+    ET.SubElement(header, "UnitsOfMeasure")
+    parts = {p["id"]: p for p in records["parts"]}
+    placed = {}
+    ports = {}
+    systems = {}
+
+    def place(parent, tag, key):
+        part = parts[key]
+        meta = part["drawing"]
+        kind = _KINDS.get(meta["group"], {}).get(part["kind"])
+        if not kind:
+            raise ValueError(f"PROTEUS_UNSUPPORTED: {key}")
+        el = ET.SubElement(
+            parent, tag, ID=_uid("item", key), ComponentClass=kind, TagName=meta["tag"]
+        )
+        _position(el, part["position"])
+        if tag == "Nozzle":
+            _attribute(el, "SubTagName", meta["name"])
+        else:
+            _attribute(
+                el,
+                "TagName" if tag == "Equipment" else "PipingComponentName",
+                meta["tag"],
+            )
+        placed[key] = el
+
+    for key, part in parts.items():
+        if part["drawing"]["group"] == "equipment":
+            place(root, "Equipment", key)
+    for key, part in parts.items():
+        if part["drawing"]["group"] == "nozzle":
+            owner = part["drawing"]["owner"]
+            if owner not in placed:
+                raise ValueError("PROTEUS_UNSUPPORTED: nozzle owner")
+            place(placed[owner], "Nozzle", key)
+
+    for line in records["connections"]:
+        if line["mode"] != "pipe":
+            raise ValueError("PROTEUS_UNSUPPORTED: signal")
+        group = line["group"]
+        if group not in systems:
+            systems[group] = ET.SubElement(
+                root,
+                "PipingNetworkSystem",
+                ID=_uid("system", group),
+                ComponentClass="PipingNetworkSystem",
+                TagName=line["tag"],
+            )
+            _attribute(systems[group], "LineNumber", line["tag"])
+        if systems[group].get("TagName") != line["tag"]:
+            raise ValueError("Conflicting line names")
+        segment = ET.SubElement(
+            systems[group],
+            "PipingNetworkSegment",
+            ID=_uid("segment", line["id"]),
+            ComponentClass="PipingNetworkSegment",
+        )
+        attrs = {}
+        for side, role, port, index in (
+            ("start", "From", "source", 0),
+            ("end", "To", "target", -1),
+        ):
+            key = line[side]
+            if parts[key]["drawing"]["group"] not in ("nozzle", "valve", "fitting"):
+                raise ValueError("PROTEUS_UNSUPPORTED: direct equipment endpoint")
+            if key not in placed:
+                place(segment, "PipingComponent", key)
+            points = ports.setdefault(key, {})
+            name = line[port]
+            point = line["vertices"][index]
+            if name in points and points[name] != point:
+                raise ValueError("Conflicting port positions")
+            points[name] = point
+            attrs[role + "ID"] = placed[key].get("ID")
+            attrs[role + "Node"] = str(list(points).index(name) + 1)
+        ET.SubElement(segment, "Connection", **attrs)
+        center = ET.SubElement(
+            segment, "CenterLine", NumPoints=str(len(line["vertices"]))
+        )
+        for x, y in line["vertices"]:
+            ET.SubElement(center, "Coordinate", X=str(x), Y=str(-y))
+    if missing := parts.keys() - placed.keys():
+        raise ValueError("PROTEUS_UNSUPPORTED: " + ", ".join(sorted(missing)))
+    for key, points in ports.items():
+        el = ET.SubElement(
+            placed[key], "ConnectionPoints", NumPoints=str(len(points) + 1)
+        )
+        for i, (name, point) in enumerate(
+            [("origin", parts[key]["position"]), *points.items()]
+        ):
+            node = ET.SubElement(
+                el,
+                "Node",
+                ID=_uid("port", key) + "_" + str(i),
+                Name=name,
+                Type="process",
+            )
+            _position(node, point)
+    raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    audit = _inspect(_parse(raw)[0])
+    if audit["issues"] or len(audit["segments"]) != len(records["connections"]):
+        raise ValueError("Inconsistent Proteus projection")
+    return raw
+
+
+def _attribute_range(raw, start, name):
+    """Walk attributes inside the exact start tag located by Expat."""
+    import re
+
+    pos = raw.index(b"<", start) + 1
+    while raw[pos : pos + 1] not in b" \t\r\n/>":
+        pos += 1
+    token = re.compile(rb"""\s+([^\s=/>]+)\s*=\s*(['"])""")
+    while match := token.match(raw, pos):
+        end = raw.index(match[2], match.end())
+        if match[1] == name.encode():
+            return match.end(), end
+        pos = end + 1
+    raise ValueError("Unsupported tag attribute")
+
+
+def retag(raw, root, offsets, key, expected, replacement):
+    from xml.sax.saxutils import escape
+
+    from .native_xml import _index, _sequence, _tag
+
+    objects, _ = _index(root, True)
+    unit = objects.get(key)
+    if (
+        unit is None
+        or unit.tag != "Equipment"
+        or not expected
+        or _tag(unit, True) != expected
+    ):
+        raise ValueError("Equipment tag conflict")
+    if any(
+        other is not unit
+        and other.tag == "Equipment"
+        and _tag(other, True) == replacement
+        for other in objects.values()
+    ):
+        raise ValueError("Duplicate tag")
+    if any(i["reason"] != "unresolved" for i in _inspect(root)["issues"]):
+        raise ValueError("Invalid Proteus references or numbers")
+    changes = {}
+
+    def patch(el, attr, old, new):
+        if el.get(attr) != old:
+            raise ValueError("Conflicting bound field")
+        changes[_attribute_range(raw, offsets[el], attr)] = escape(
+            new, {'"': "&quot;", "'": "&apos;"}
+        ).encode()
+
+    if unit.get("TagName") is not None:
+        patch(unit, "TagName", expected, replacement)
+    fields = {}
+    for el in unit.findall("GenericAttributes/GenericAttribute"):
+        name = el.get("Name", "").removesuffix("AssignmentClass")
+        if name in (
+            "TagName",
+            "TagNamePrefix",
+            "TagNameSequenceNumber",
+            "TagNameSuffix",
+        ):
+            if name in fields:
+                raise ValueError("Ambiguous tag")
+            fields[name] = el
+    if "TagName" in fields:
+        patch(fields["TagName"], "Value", expected, replacement)
+    if fields.keys() - {"TagName"}:
+        prefix, number, suffix = (
+            fields[n].get("Value", "") if n in fields else ""
+            for n in ("TagNamePrefix", "TagNameSequenceNumber", "TagNameSuffix")
+        )
+        seq = _sequence(prefix, number, suffix, expected, replacement)
+        patch(fields["TagNameSequenceNumber"], "Value", number, seq)
+    for text in root.iter("Text"):
+        refs = text.findall("TextStringFormatSpecification/ObjectAttributesReference")
+        for ref in refs:
+            if ref.get("ItemID") != key:
+                continue
+            name = ref.get("DependantAttribute", "").removesuffix("AssignmentClass")
+            if name not in ("TagName", "TagNameSequenceNumber"):
+                continue
+            if len(refs) != 1 or name != "TagName":
+                raise ValueError("Compound tag label")
+            patch(text, "String", expected, replacement)
+    parts = []
+    cursor = 0
+    for (a, b), value in sorted(changes.items()):
+        parts.extend((raw[cursor:a], value))
+        cursor = b
+    result = b"".join(parts + [raw[cursor:]])
+    if _inspect(_parse(result)[0])["objects"][key]["tag"] != replacement:
+        raise ValueError("Tag verification failed")
+    return result

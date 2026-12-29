@@ -1,0 +1,155 @@
+"""Deterministic state transitions. Compare every Python edit to an independent Rust transaction."""
+
+import argparse
+from collections import Counter
+from copy import deepcopy
+import json
+import math
+import random
+import subprocess
+
+from semdio import Drawing, inspect_drawing
+
+
+def fixture(i):
+    x, y = i % 91 + 105, i // 91 + 153
+    return Drawing.from_observations(
+        f"feed-{i}",
+        {
+            "tank": dict(
+                kind="tank",
+                group="equipment",
+                tag=f"T-{i}",
+                box=[x - 40, y - 50, 80, 100],
+                ports={"N1": [x + 40, y], "N2": [x - 40, y]},
+            ),
+            "valve": dict(
+                kind="gate_valve",
+                group="valve",
+                tag=f"V-{i}",
+                box=[x + 350, y - 20, 50, 40],
+                ports={"left": [x + 350, y], "right": [x + 400, y]},
+            ),
+        },
+        [dict(a="tank.N1", b="valve.left", tag="Supply")],
+    )
+
+
+def command(d, rng, i):
+    key, value, op = rng.choice(
+        [
+            ("tank", [rng.randint(90, 170), rng.randint(100, 190)], "move"),
+            ("tank", f"TK-{i}", "rename"),
+            ("port_tank_N1", rng.randint(-35, 35), "slide"),
+            ("valve", rng.choice(["FC", "FO", "FL"]), "state"),
+            ("valve", rng.choice(["gate_valve", "ball_valve"]), "replace"),
+            ("port_tank_N1", f"S{i}", "nozzle"),
+            ("stream_0", f"L-{i}", "rename"),
+        ]
+    )
+    if i in (20, 60):
+        pts = d.route("line_0")
+        seg = max(range(len(pts) - 1), key=lambda n: math.dist(pts[n], pts[n + 1]))
+        return dict(
+            op="offset" if i == 20 else "insert",
+            id="stream_0",
+            value=25 if i == 20 else "HV-NEW",
+            line="line_0",
+            segment=seg,
+        )
+    return dict(op=op, id=key, value=value)
+
+
+def execute(d, cmd):
+    opts = {k: v for k, v in cmd.items() if k not in ("op", "id", "value")}
+    return d.edit(cmd["op"], cmd["id"], cmd["value"], **opts)[0]
+
+
+def replay(proc, plant, cmds):
+    proc.stdin.write(
+        json.dumps(plant, allow_nan=False)
+        + "\t"
+        + json.dumps(cmds, allow_nan=False)
+        + "\n"
+    )
+    proc.stdin.flush()
+    line = proc.stdout.readline()
+    if not line.startswith(("ok ", "err ")):
+        raise RuntimeError("Missing replay response")
+    return line.startswith("ok "), json.loads(line.split(" ", 1)[1])
+
+
+def run(proc, number, seed):
+    rng = random.Random(seed)
+    counts = Counter()
+    for n in range(number):
+        d = fixture(n)
+        original = deepcopy(d.plant)
+        commands = []
+        for i in range(100):
+            cmd = command(d, rng, i)
+            commands.append(cmd)
+            before = deepcopy(d.plant)
+            new = execute(d, cmd)
+            ok, other = replay(proc, before, [cmd])
+            assert before == d.plant and ok and new.plant == other, (
+                n,
+                i,
+                cmd,
+                other if not ok else "state mismatch",
+            )
+            d = Drawing(json.loads(json.dumps(new.plant, allow_nan=False)))
+            graph = inspect_drawing(d.plant)
+            assert len(graph["lines"]) == 1 + (i >= 60)
+            assert len(graph["components"]) == 1
+            assert d.route("line_0")[0] == d.position("port_tank_N1")
+            assert (
+                d.plant["lines"]["line_0"]["route"]["sourceName"]
+                == d.parts["port_tank_N1"]["name"]
+            )
+            assert d.parts["port_tank_N1"]["owner"] == "tank"
+            assert d.position("port_tank_N1") == [
+                a + b
+                for a, b in zip(d.position("tank"), d.parts["port_tank_N1"]["offset"])
+            ]
+            assert {e["stream"] for e in graph["lines"]} == {"stream_0"}
+            assert any(e["end"] == "valve" for e in graph["lines"])
+            key, op, value = cmd["id"], cmd["op"], cmd["value"]
+            if op == "move":
+                assert d.position(key) == value
+            elif op == "rename":
+                assert (d.groups if key in d.groups else d.parts)[key]["tag"] == value
+            elif op == "slide":
+                assert d.parts[key]["offset"][d.parts[key]["axis"]] == value
+            elif op == "nozzle":
+                assert d.parts[key]["name"] == value
+            elif op == "state":
+                assert d.parts[key]["state"] == value
+            elif op == "replace":
+                assert d.plant["objects"][key]["kind"] == value
+            elif op == "insert":
+                assert sum(t.get("tag") == value for t in d.parts.values()) == 1
+            elif op == "offset":
+                assert d.route("line_0") != Drawing(before).route("line_0")
+            counts[op] += 1
+        ok, rust_batch = replay(proc, original, commands)
+        batch = Drawing.from_json(json.dumps(original), commands=commands)
+        assert ok and batch.plant == d.plant == rust_batch, (seed, n, "batch mismatch")
+    print(json.dumps(dict(seed=seed, steps=sum(counts.values()), operations=counts)))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sequences", type=int, default=10)
+    parser.add_argument("--seed", type=int, default=812)
+    parser.add_argument("--rust", default="rust/target/release/examples/replay")
+    args = parser.parse_args()
+    if not __debug__ or args.sequences < 1:
+        raise SystemExit("Enable assertions and use a positive sequence count")
+    with subprocess.Popen(
+        [args.rust], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as proc:
+        try:
+            run(proc, args.sequences, args.seed)
+        finally:
+            proc.stdin.close()

@@ -297,7 +297,18 @@ pub fn hash_key(v: &Value) -> Option<Key> {
 /// Infinity accepted, last duplicate key wins). Strings holding unpaired
 /// surrogates are rejected with `UNICODE`: Rust strings cannot carry them.
 pub fn parse(text: &str) -> Result<Value, Error> {
+    parse_with_policy(text, false)
+}
+
+/// Reject duplicate fields, non-finite numbers and nesting above 128 containers.
+/// This checks JSON representation only. Validate the drawing separately.
+pub fn parse_strict(text: &str) -> Result<Value, Error> {
+    parse_with_policy(text, true)
+}
+
+fn parse_with_policy(text: &str, strict: bool) -> Result<Value, Error> {
     let mut p = Parser {
+        strict,
         s: text.as_bytes(),
         i: 0,
         depth: 0,
@@ -318,6 +329,7 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Value, Error> {
 }
 
 struct Parser<'a> {
+    strict: bool,
     s: &'a [u8],
     i: usize,
     depth: usize,
@@ -344,7 +356,7 @@ impl Parser<'_> {
     }
 
     fn value(&mut self) -> Result<Value, Error> {
-        match self.peek() {
+        let value = match self.peek() {
             Some(b'{') => self.object(),
             Some(b'[') => self.array(),
             Some(b'"') => Ok(Value::Str(self.string()?)),
@@ -359,12 +371,16 @@ impl Parser<'_> {
             }
             Some(b'-' | b'0'..=b'9') => self.number(),
             _ => Err(Error::Json),
+        }?;
+        if self.strict && matches!(value, Value::Float(x) if !x.is_finite()) {
+            return Err(Error::Json);
         }
+        Ok(value)
     }
 
     fn enter(&mut self) -> Result<(), Error> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        if self.depth > MAX_DEPTH || (self.strict && self.depth > 128) {
             return Err(Error::Depth);
         }
         Ok(())
@@ -392,7 +408,9 @@ impl Parser<'_> {
             self.i += 1;
             self.ws();
             let v = self.value()?;
-            map.insert(key, v);
+            if map.insert(key, v).is_some() && self.strict {
+                return Err(Error::Json);
+            }
             self.ws();
             match self.peek() {
                 Some(b',') => {

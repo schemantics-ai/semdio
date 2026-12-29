@@ -5,9 +5,10 @@ representations of a function, never a physical merge. A component describes
 undirected piping continuity, including valves regardless of operating state.
 """
 
+import re
 from collections import Counter, defaultdict
 from math import isfinite
-import re
+
 from .editable import Drawing
 
 
@@ -71,7 +72,15 @@ def _fixed(p):
 def _signals(d):
     table = {}
     for k, t in d.parts.items():
-        for pin in t.get("signalLinks", []):
+        links = t.get("signalLinks", [])
+        _require(isinstance(links, list), "Invalid signal links")
+        for pin in links:
+            _require(
+                isinstance(pin, dict)
+                and {"handle", "end", "peer"} <= pin.keys()
+                and isinstance(pin["handle"], str),
+                "Invalid signal reference",
+            )
             handle, i = pin["handle"], pin["end"]
             _require(type(i) is int and i in (0, 1) and handle, "Invalid signal end")
             ends = table.setdefault(handle, [None, None])
@@ -149,7 +158,9 @@ def inspect_drawing(plant, baseline=None):
                 "Orphan annotation",
             )
             _require(
-                len(t["position"]) >= 2 and all(isfinite(x) for x in t["position"]),
+                isinstance(t.get("position"), list)
+                and len(t["position"]) >= 2
+                and all(type(x) in (float, int) and isfinite(x) for x in t["position"]),
                 "Invalid annotation position",
             )
             continue
@@ -157,16 +168,6 @@ def inspect_drawing(plant, baseline=None):
             _require(
                 notes.get(t["annotationId"], {}).get("ownerId") == k,
                 "Missing owner annotation",
-            )
-        if "displayFields" in t:
-            _require(
-                isinstance(t["displayFields"], list)
-                and all(isinstance(f, str) for f in t["displayFields"])
-                and (
-                    "".join(t["displayFields"]) == t["tag"]
-                    or (not t["displayFields"] and t["tag"].startswith(("TMP-", "?")))
-                ),
-                "Display fields disagree with tag",
             )
         _require(all(isfinite(x) for x in d.position(k)), "Invalid position")
     signals = list(_signals(d))

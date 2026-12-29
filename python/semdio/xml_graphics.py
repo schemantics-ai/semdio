@@ -1,0 +1,298 @@
+"""Render embedded DEXPI and Proteus primitives without loading external resources."""
+
+import math
+from xml.etree import ElementTree as ET
+
+from .native_xml import _index, _number, _parse, _profile
+
+
+def _num(value):
+    if not _number(str(value), False):
+        raise ValueError("Invalid graphic coordinate")
+    return float(value)
+
+
+def _data(el, name):
+    if el is None:
+        return None
+    return el.find(f"Data[@property='{name}']/*")
+
+
+def _value(el, name, default="0"):
+    child = _data(el, name)
+    return child.text if child is not None and child.text else default
+
+
+def _ref(el, name):
+    child = el.find(f"References[@property='{name}']")
+    return child.get("objects", "").removeprefix("#") if child is not None else ""
+
+
+def _xy(point):
+    if point is None:
+        raise ValueError("Missing point")
+    return tuple(_num(point.get(k, _value(point, k, ""))) for k in ("X", "Y"))
+
+
+def _position(el):
+    return _xy(
+        el.find("Position/Location") if el.tag != "Object" else _data(el, "Position")
+    )
+
+
+def _style(el):
+    style = el.find("Presentation")
+    factor = 255
+    width = "0.28"
+    if style is not None:
+        width = style.get("LineWeight", width)
+        rgb = [style.get(k, "0") for k in "RGB"]
+    else:
+        stroke = _data(el, "Stroke")
+        color = _data(stroke if stroke is not None else el, "Color")
+        rgb = [_value(color, k) for k in "RGB"]
+        width = _value(stroke, "Width", width)
+        factor = 1
+    color = "#" + "".join(
+        f"{max(0, min(255, round(_num(c) * factor))):02x}" for c in rgb
+    )
+    return color, str(max(0.08, _num(width)))
+
+
+def _arc(x, y, a, b, start, end):
+    def point(angle):
+        rad = math.radians(angle)
+        return f"{x + a * math.cos(rad)} {y + b * math.sin(rad)}"
+
+    return (
+        f"M {point(start)} A {a} {b} 0 {int((end - start) % 360 > 180)} 1 {point(end)}"
+    )
+
+
+def _render(root):
+    legacy = _profile(root).startswith("Proteus")
+    ids, _ = _index(root, legacy)
+    catalog = {
+        a.get("ComponentName"): a
+        for a in root.findall("ShapeCatalogue/*")
+        if a.get("ComponentName")
+    }
+    warnings = []
+    if legacy:
+        sheets = root.findall("Drawing")
+        lo = root.find("Drawing/Extent/Min")
+        hi = root.find("Drawing/Extent/Max")
+        if lo is None or hi is None:
+            pts = [_xy(p) for p in root.iter() if p.tag in ("Coordinate", "Location")]
+            if not pts:
+                raise ValueError("No embedded drawing geometry")
+            x0, y0 = (min(v) - 20 for v in zip(*pts))
+            x1, y1 = (max(v) + 20 for v in zip(*pts))
+            warnings.append("No sheet extent. Bounds estimated from positions.")
+        else:
+            x0, y0 = _xy(lo)
+            x1, y1 = _xy(hi)
+        sheet = root
+    else:
+        sheets = root.findall(".//Object[@type='Core/Diagram.Diagram']")
+        if not sheets:
+            raise ValueError("No embedded diagram layer")
+        sheet = sheets[0]
+        x0, y0, x1, y1 = (
+            _num(_value(sheet, n)) for n in ("MinX", "MinY", "MaxX", "MaxY")
+        )
+    if len(sheets) > 1:
+        raise ValueError("Select a single sheet")
+    if not (0 < x1 - x0 < 1e9 and 0 < y1 - y0 < 1e9):
+        raise ValueError("Invalid sheet extent")
+    # Proteus uses Cartesian Y. DEXPI diagram points already use screen Y.
+    direction = -1 if legacy else 1
+    svg = ET.Element(
+        "svg",
+        xmlns="http://www.w3.org/2000/svg",
+        viewBox=f"{x0} {-y1 if legacy else y0} {x1 - x0} {y1 - y0}",
+        fill="none",
+    )
+    canvas = ET.SubElement(svg, "g", transform=f"scale(1 {direction})")
+    count = 0
+
+    def visit(el, group, owner="", symbol=False):
+        nonlocal count
+        count += 1
+        if count > 250000:
+            raise ValueError("Too many graphic elements")
+        kind = el.tag if legacy else el.get("type", "").removeprefix("Core/Diagram.")
+        if kind in ("ShapeCatalogue", "Shape"):
+            return
+        if legacy:
+            if not symbol and el.tag not in ("Label", "Text"):
+                owner = el.get("ID", owner)
+        else:
+            owner = _ref(el, "Represents") or owner
+        attrs = {"data-object": owner} if owner else {}
+        shape = (
+            catalog.get(el.get("ComponentName"))
+            if legacy
+            else ids.get(_ref(el, "Shape"))
+        )
+        if shape is not None and (legacy or kind == "ShapeUsage"):
+            if symbol:
+                raise ValueError("Nested symbol reference")
+            x, y = _position(el)
+            if legacy:
+                ref = el.find("Position/Reference")
+                angle = (
+                    math.degrees(math.atan2(_num(ref.get("Y")), _num(ref.get("X"))))
+                    if ref is not None
+                    else 0
+                )
+                scale = el.find("Scale")
+                sx, sy = _xy(scale) if scale is not None else (1, 1)
+            else:
+                angle = _num(_value(el, "Rotation"))
+                sx, sy = (_num(_value(el, k, "1")) for k in ("ScaleX", "ScaleY"))
+                if _value(el, "IsMirrored") == "true":
+                    sy = -sy
+            target = ET.SubElement(
+                group,
+                "g",
+                transform=f"translate({x} {y}) rotate({angle}) scale({sx} {sy})",
+                **attrs,
+            )
+            for prim in shape if legacy else shape.findall("Components/Object"):
+                visit(prim, target, owner, True)
+        elif kind == "ShapeUsage":
+            warnings.append("Missing shape " + _ref(el, "Shape"))
+        if kind in ("PolyLine", "CenterLine", "ConnectorLine", "Line"):
+            color, width = _style(el)
+            if legacy:
+                pts = [_xy(a) for a in el.findall("Coordinate")]
+            else:
+                field = "InnerPoints" if kind == "ConnectorLine" else "Points"
+                pts = [
+                    _xy(p)
+                    for p in el.findall(
+                        f"Data[@property='{field}']/AggregatedDataValue"
+                    )
+                ]
+                if kind == "ConnectorLine":
+                    a, b = (ids.get(_ref(el, n)) for n in ("Source", "Target"))
+                    if a is None or b is None:
+                        warnings.append("Missing connector endpoint")
+                        return
+                    pts = [_position(a), *pts, _position(b)]
+            if len(pts) > 1:
+                ET.SubElement(
+                    group,
+                    "polyline",
+                    points=" ".join(f"{x},{y}" for x, y in pts),
+                    stroke=color,
+                    **{"stroke-width": width},
+                    **attrs,
+                )
+            else:
+                warnings.append("Degenerate line")
+            return
+        if kind in ("Circle", "Ellipse", "EllipseArc", "TrimmedCurve"):
+            curve = el[0] if kind == "TrimmedCurve" else el
+            x, y = _position(curve) if legacy else _xy(_data(curve, "Center"))
+            if legacy:
+                a = _num(curve.get("Radius", curve.get("PrimaryAxis", "0")))
+                b = _num(curve.get("Radius", curve.get("SecondaryAxis", "0")))
+                angle = 0
+            else:
+                a, b, angle = (
+                    _num(_value(el, n))
+                    for n in ("HorizontalSemiAxis", "VerticalSemiAxis", "Rotation")
+                )
+            color, width = _style(curve)
+            attrs.update(
+                {
+                    "stroke-width": width,
+                    "stroke": color,
+                    "transform": f"rotate({angle} {x} {y})",
+                }
+            )
+            if kind in ("EllipseArc", "TrimmedCurve"):
+                start, end = (
+                    _num(el.get(k, _value(el, k))) for k in ("StartAngle", "EndAngle")
+                )
+                ET.SubElement(group, "path", d=_arc(x, y, a, b, start, end), **attrs)
+            else:
+                ET.SubElement(
+                    group,
+                    "ellipse",
+                    cx=str(x),
+                    cy=str(y),
+                    rx=str(a),
+                    ry=str(b),
+                    **attrs,
+                )
+            return
+        if kind == "Text":
+            x, y = _position(el)
+            size = _num(el.get("Height", _value(el, "Size", "3")))
+            angle = _num(el.get("TextAngle", _value(el, "Rotation")))
+            align = _data(el, "Alignment")
+            just = (
+                el.get("Justification", "")
+                if align is None
+                else align.get("data", "").split(".")[-1]
+            )
+            color, _ = _style(el)
+            attrs.update(
+                {
+                    "font-size": str(size),
+                    "font-family": "Arial,sans-serif",
+                    "text-anchor": "middle"
+                    if just.startswith("Center")
+                    else "end"
+                    if just.startswith("Right")
+                    else "start",
+                    "dominant-baseline": "central"
+                    if just.endswith("Center")
+                    else "auto",
+                }
+            )
+            text = ET.SubElement(
+                group,
+                "text",
+                transform=f"translate({x} {y}) rotate({angle}) scale(1 {direction})",
+                fill=color,
+                **attrs,
+            )
+            text.text = el.get("String", _value(el, "Text", ""))
+            return
+        if (
+            legacy
+            and el.get("ID")
+            and el.get("TagName")
+            and shape is None
+            and el.find("Position/Location") is not None
+            and not symbol
+            and not sheets
+        ):
+            x, y = _position(el)
+            ET.SubElement(
+                group, "circle", cx=str(x), cy=str(y), r="2", fill="#34383e", **attrs
+            )
+            ET.SubElement(
+                group,
+                "text",
+                transform=f"translate({x} {y + 5}) scale(1 -1)",
+                fill="#34383e",
+                **{"font-size": "5"},
+                **attrs,
+            ).text = el.get("TagName")
+        for child in el if legacy else el.findall("Components/Object"):
+            visit(child, group, owner, symbol)
+
+    visit(sheet, canvas)
+    if not len(canvas):
+        raise ValueError("No supported graphics")
+    return ET.tostring(svg, encoding="unicode"), warnings
+
+
+def render_svg(raw):
+    """Return standalone SVG markup and geometry warnings for one sheet."""
+    return _render(_parse(raw)[0])

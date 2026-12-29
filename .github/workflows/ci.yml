@@ -1,0 +1,50 @@
+name: Semdio checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  pilot:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install "./python[exchange]"
+      - run: cargo test --release --locked --manifest-path rust/Cargo.toml
+      - run: cargo build --release --locked --manifest-path rust/Cargo.toml --example replay
+      - run: python -m unittest discover -s tests -v
+      - run: python examples/pilot.py
+      - run: python examples/review.py
+      - run: python examples/recovery.py
+      - run: python tools/faults.py
+      - run: python tools/stress.py
+      - if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: |
+          for seed in 812 913 1014 1115; do
+            python tools/stress.py --seed "$seed" --sequences 250
+          done
+
+  branch-coverage:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "./python[exchange,schema]" "coverage==7.18.1"
+      - run: cargo build --release --locked --manifest-path rust/Cargo.toml --example replay
+      - run: python -m coverage run --branch --source=semdio -m unittest discover -s tests
+      - run: python -m pip install ./fast
+      - run: python -m coverage run --append --branch --source=semdio -m unittest discover -s tests
+      - run: python -m coverage report --fail-under=100 --show-missing
+      - run: python tools/bench_batch.py --require-native --repeat 3

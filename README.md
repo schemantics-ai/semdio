@@ -197,7 +197,16 @@ These workflows are local prototypes. The public alpha supports Semdio JSON and 
 | Line group | `water` | Multiple segments can share the same line name, `Feed`. |
 | Segment | `feed` | Holds two endpoint IDs and route geometry. A crossing alone creates no connection. |
 
-**Scope.** This alpha covers single-sheet model edits. The Python connectivity index separates signals from piping and reports undirected pipe continuity through valves regardless of state. It cannot determine flow, verify real plant conditions or establish the accuracy of a recovered scan. Scan recognition, CAD conversion and a graphical editor are outside these packages.
+**Scope.** The shared model covers single-sheet edits. Python also supports project-level references and review. The Python connectivity index separates signals from piping and reports undirected pipe continuity through valves regardless of state. It cannot determine flow, verify real plant conditions or establish the accuracy of a recovered scan. Scan recognition, native CAD editing and a graphical editor are outside these packages.
+
+</details>
+
+<details>
+<summary>Build the RC.3 candidate from source</summary>
+
+The registry links above point to the published alpha. Run `python -m pip install "./python[exchange]"` from this checkout to try the candidate. Start with [batch editing and optional Rust acceleration](docs/batch.md), the [pilot protocol](docs/pilot.md) or the [two-sheet example](examples/pilot.py).
+
+Python supports [review and handoff](docs/review.md), [recovery](docs/recovery.md), [adjacency tracing](docs/trace.md) and [drawing exchange](docs/exchange.md). See the limits on [DXF change proposals](docs/cad_review.md) and [XML diagnostics](docs/dexpi_review.md). Rust compares revisions by stable ID.
 
 </details>
 
@@ -206,6 +215,4 @@ These workflows are local prototypes. The public alpha supports Semdio JSON and 
 
 Use the environment from the Python + Rust example. Run `python -m unittest discover -s tests -v` and `cargo test --locked --manifest-path rust/Cargo.toml`. The [example guide](examples/README.md) includes a topology edit and common failure cases.
 
-The [Python](python/) and [Rust](rust/) sources correspond to the first published alpha. [Distribution checksums](docs/SHA256SUMS) cover the registry archives. The repository also includes integration examples and tests. To report a bug, open an [issue](https://github.com/schemantics-ai/semdio/issues) with a small synthetic drawing, the commands, package versions and expected result. Keep customer drawings and plant records private.
-
-</details>
+[Distribution checksums](docs/SHA256SUMS) cover only the alpha.1 registry archives. The repository also includes integration examples and tests. To report a bug, open an [issue](https://github.com/schemantics-ai/semdio/issues) with a small synthetic drawing, the commands, package versions and expected result. Keep customer drawings and plant records private.

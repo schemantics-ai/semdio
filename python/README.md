@@ -2,11 +2,11 @@
 
 Edit piping and instrumentation diagrams (P&IDs) with Python and Rust. Both languages read and write **Semdio JSON**. IDs keep equipment, nozzles, valves and line segments connected when tags or positions change.
 
-**First alpha** · Single-sheet editing · Apache-2.0
+**0.1.0rc3** · Unpublished pilot candidate · Apache-2.0
 
 ## Python
 
-Install with `python -m pip install semdio==0.1.0a1` on Python 3.12 or later.
+From the package source directory run `python -m pip install .` or `python -m pip install '.[exchange]'` for DXF on Python 3.12 or later.
 
 ```python
 import json
@@ -28,7 +28,7 @@ The Python package exports `Drawing`, `check` and `inspect_drawing`. The last fu
 
 ## Rust
 
-Add the crate with `cargo add semdio@0.1.0-alpha.1`. The crate includes a synthetic example that runs with `cargo run --example move_tank` from the crate source.
+Use the matching Rust source from the same checkout. The crate includes a synthetic example that runs with `cargo run --example move_tank` from the crate source.
 
 ```rust
 use semdio::{drawing, dump, parse, Error};
@@ -44,4 +44,10 @@ Pass JSON from the Python example to this function. Use `drawing::routes` to rea
 
 ## Scope
 
-The alpha APIs can change. Python and Rust share the JSON representation and have different APIs. Scan recognition, vendor CAD editing, file converters and the Python native session extension are outside these two packages. Validate uncertain connections against the original engineering records.
+Session supports atomic edits and persistent undo/redo. Project manages explicit asset references and reviewed cross-sheet connections. Use semdio.exchange.export_drawing for schematic DXF, SVG, CSV and a limited conceptual DEXPI subset. DXF and XML require an unchanged companion JSON file for reopening. Direct reopening rejects external edits. semdio.cad_review.propose_edits compares a separate DXF copy for limited move and rename proposals. Review tracks source-bound decisions. semdio.handoff.issue requires complete review before creating a new ZIP.
+
+The candidate APIs can change. Python and Rust share the JSON representation and have different APIs. Scan recognition, vendor CAD editing, and the Python native session extension are outside these two packages. Validate uncertain connections against the original engineering records.
+
+## Visual observations
+
+Pass a local reader callback to semdio.recover to retry invalid batches against a fixed source and model revision. Equipment, valves and instruments remain subject to review. The objects CSV appends kind_status and review_note. semdio.trace_adjacency follows pipe segments and can flag additional paths through candidate inline filters. These queries never establish real flow or approve pending work.
