@@ -19,6 +19,20 @@ Reject(() => Plan.Parse(json, Array.Empty<byte>()));
 Reject(() => Plan.Parse(JsonSerializer.Serialize(plan with { Cells = [changed, changed] }), snapshot));
 Reject(() => plan.CheckSameEdits(plan with { Cells = [changed with { After = "STALE" }] }));
 plan.CheckSameEdits(Plan.Parse(json, snapshot));
+Reject(() => plan.CheckSameEdits(plan with { Baseline = "changed" }));
+Reject(() => plan.CheckSameEdits(plan with { Request = "changed" }));
+var valve = plan.Decisions.Single(d => d.Id == "valve" && d.Side == "cad");
+var tank = plan.Decisions.Single(d => d.Id == "tank" && d.Side == "agent");
+if (plan.Cells.Single(c => c.Id == "outlet").After != "T-150-N1")
+    throw new Exception("Missing dependent change.");
+void RejectChoices(params Decision[] choices) =>
+    Reject(() => Plan.Parse(JsonSerializer.Serialize(plan with { Decisions = choices }), snapshot));
+RejectChoices(valve);
+RejectChoices(tank, tank);
+RejectChoices(valve, tank with { Side = "cad" });
+RejectChoices(valve, tank with { Cad = "STALE" });
+RejectChoices(valve, tank, valve with { Id = "missing" });
+Reject(() => plan.CheckSameEdits(plan with { Decisions = [tank, valve with { Agent = "STALE" }] }));
 foreach (var fault in new[] { "stale-tag", "stale-model", "mid-write", "record", "readback", "none" })
 {
     var edit = new Trial(plan, fault, changed);
@@ -31,7 +45,7 @@ foreach (var fault in new[] { "stale-tag", "stale-model", "mid-write", "record",
     if (fault.StartsWith("stale") && edit.Writes != 0)
         throw new Exception("Wrote before preflight.");
 }
-Console.WriteLine($"Verified {plan.Cells.Length} expected fields, commit, stale state and failure paths.");
+Console.WriteLine($"Verified {plan.Cells.Length} expected fields, two reviewed conflicts, commit, stale state and failure paths.");
 
 sealed class Trial(Plan plan, string fault, Cell changed) : IEdit
 {

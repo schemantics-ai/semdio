@@ -133,6 +133,8 @@ public sealed class Commands
             var snapshot = Path.Combine(dir.FullName, "current.dxf");
             doc.Database.DxfOut(snapshot, 16, false);
             var plan = Compute(baseline.StringResult, snapshot, request.StringResult);
+            foreach (var d in plan.Decisions)
+                ed.WriteMessage($"\nConflict {d.Id}: base {d.Base}, CAD {d.Cad}, agent {d.Agent}. Keep {d.Side}.");
             foreach (var cell in plan.Cells.Where(c => c.Overlay && c.Before != c.After))
                 ed.WriteMessage($"\n{cell.Id}: {cell.Before} -> {cell.After}");
             var confirm = ed.GetKeywords(new PromptKeywordOptions("\nCommit these tag edits? [Yes/No] <No>: ", "Yes No"));

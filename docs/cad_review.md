@@ -119,3 +119,37 @@ equivalence, complete CAD fidelity or compatibility with a native editor.
 Exit status 1 indicates a failed conversion, tool diagnostics, audit issues
 or differences that require review. Even a clean run does not authorize
 replacing the original drawing.
+
+## Review conflicting RC3 tags
+
+A conflicting batch raises `TagConflicts`. Its `conflicts` tuple carries the
+baseline digest, occurrence ID and three label values. Review each choice
+against the drawing. The following example collects decisions interactively
+and produces an in-memory result. It leaves both files untouched.
+
+```python
+from semdio.hybrid import TagConflicts
+
+tags = {"tank": "T-201", "valve": "HV-202"}
+decisions = ()
+try:
+    batch = hybrid.merge(cad=incoming, tags=tags, allow_resave=True)
+except TagConflicts as error:
+    picks = []
+    for c in error.conflicts:
+        print(c.id, c.base, c.cad, c.agent)
+        answer = input("Keep cad or agent? Enter to cancel. ").strip()
+        if answer not in ("cad", "agent"):
+            raise SystemExit("Cancelled")
+        picks.append(c.choose(answer))
+    decisions = tuple(picks)
+    batch = hybrid.merge(
+        cad=incoming, tags=tags, decisions=decisions, allow_resave=True
+    )
+```
+
+Retain the reviewed request alongside the input revisions. Decisions expire
+when the baseline, contested values or conflict membership changes. Supplying
+a partial set still blocks the batch. Resolve an explicit request to revert
+a changed CAD label to its original value in CAD before retrying. Unrelated
+geometry, unsupported edits and duplicate tags still block the batch.

@@ -1,12 +1,14 @@
 """Conservative RC3 hybrid DXF tag sync against a trusted baseline."""
 
 import base64
+import hashlib
 import io
 import json
 import re
 import zlib
 from collections import Counter
 from dataclasses import dataclass
+from typing import Literal
 
 from ._strict import parse_strict
 from .editable import Drawing
@@ -19,6 +21,38 @@ _LIMIT = 32 * 1024 * 1024
 class Binding:
     text: tuple[str, ...]
     overlay: str
+
+
+@dataclass(frozen=True, slots=True)
+class TagConflict:
+    baseline: str
+    id: str
+    base: str
+    cad: str
+    agent: str
+
+    def choose(self, side: Literal["cad", "agent"]) -> "Decision":
+        return Decision(self, side)
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    conflict: TagConflict
+    side: Literal["cad", "agent"]
+
+
+class TagConflicts(ValueError):
+    """All conflicting labels in a structurally compatible CAD revision."""
+
+    def __init__(self, conflicts: tuple[TagConflict, ...]):
+        self.conflicts = conflicts
+        super().__init__(
+            "Conflicting tag changes: "
+            + "; ".join(
+                f"{c.id!r} (base={c.base!r}, CAD={c.cad!r}, agent={c.agent!r})"
+                for c in conflicts
+            )
+        )
 
 
 def _decode(tags):
@@ -142,6 +176,7 @@ class Hybrid:
         import ezdxf
         from ezdxf.entities import AttDef, Attrib, Insert, XRecord
 
+        self._digest = hashlib.sha256(baseline).hexdigest()
         baseline, self._newline = _normalize(baseline)
         doc = ezdxf.read(io.StringIO(baseline.decode()))
         record = doc.rootdict.get(_RECORD)
@@ -230,10 +265,15 @@ class Hybrid:
         return self._merge(cad, {} if tag is None else {key: tag}, (key,), False).data
 
     def merge(
-        self, *, cad: bytes, tags: dict[str, str], allow_resave: bool = False
+        self,
+        *,
+        cad: bytes,
+        tags: dict[str, str],
+        allow_resave: bool = False,
+        decisions: tuple[Decision, ...] = (),
     ) -> Merge:
         """Apply all supported CAD and agent tag edits together or reject the batch."""
-        return self._merge(cad, tags, self.editable_ids, allow_resave)
+        return self._merge(cad, tags, self.editable_ids, allow_resave, decisions)
 
     def _merge(
         self,
@@ -241,6 +281,7 @@ class Hybrid:
         tags: dict[str, str],
         keys: tuple[str, ...],
         allow_resave: bool,
+        decisions: tuple[Decision, ...] = (),
     ) -> Merge:
         if (set(keys) | set(tags)) - self._bindings.keys():
             raise ValueError("Unsupported or ambiguous binding")
@@ -251,6 +292,10 @@ class Hybrid:
         changes = {
             i for i, (a, b) in enumerate(zip(lines, self._lines, strict=True)) if a != b
         }
+        choices = {d.conflict.id: d for d in decisions}
+        if len(choices) != len(decisions):
+            raise ValueError("Duplicate conflict decision")
+        conflicts = []
         edits = []
         cad_ids = []
         agent_ids = []
@@ -259,12 +304,28 @@ class Hybrid:
             positions = [self._fields[h][0] for h in binding.text]
             changes.difference_update(positions)
             old = self._drawing.parts[key]["tag"]
-            current = " ".join(lines[i].decode() for i in positions)
+            parts = [lines[i].decode() for i in positions]
+            if len(parts) > 1 and any(not part or " " in part for part in parts):
+                raise ValueError("Preserve tag split")
+            current = " ".join(parts)
             requested = tags.get(key, old)
             if current != old:
                 cad_ids.append(key)
             if key in tags and current not in (old, requested):
-                raise ValueError(f"Conflicting tag changes for {key}")
+                conflict = TagConflict(self._digest, key, old, current, requested)
+                decision = choices.pop(key, None)
+                if decision is None:
+                    conflicts.append(conflict)
+                    continue
+                if decision.conflict != conflict or decision.side not in (
+                    "cad",
+                    "agent",
+                ):
+                    raise ValueError("Stale or invalid conflict decision")
+                if decision.side == "cad":
+                    requested = old
+                elif requested == old:
+                    raise ValueError("Revert the CAD label separately before retrying")
             if requested != old:
                 agent_ids.append(key)
             new = requested if requested != old else current
@@ -286,6 +347,10 @@ class Hybrid:
         meta = _resave(self._lines, lines, changes) if changes else ()
         if newline != self._newline:
             meta += ("line_endings",)
+        if choices:
+            raise ValueError("Stale conflict decision")
+        if conflicts:
+            raise TagConflicts(tuple(conflicts))
         if not edits:
             return Merge(cad, (), (), meta)
         revised = self._drawing.transaction(edits)

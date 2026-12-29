@@ -63,7 +63,7 @@ with Path("request.json").open("x", encoding="utf-8") as output:
 
 The planner accepts the [hybrid DXF subset](../docs/cad_review.md). It
 requires agreement between Python and Rust. Unknown file rewrites, copy or
-explode, stale bindings and conflicting tag edits abort the request. Test
+explode, stale bindings and unresolved tag conflicts abort the request. Test
 those cases and cancellation before any live use. During planning the
 document stays locked and the UI may wait for the interpreter. Temporary
 exports contain the full drawing and are deleted on normal return.
@@ -71,3 +71,35 @@ exports contain the full drawing and are deleted on normal return.
 Host-specific DXF formatting, document locking, native field behavior,
 undo, reactor interactions, save and reopen remain unverified. Do not
 rely on this prototype for production writes.
+
+## Review conflicts and verify exports
+
+Use the [conflict review example](../docs/cad_review.md#review-conflicting-rc3-tags)
+with a separate `SEMDIOBASE` export of the engineer's changes as `incoming`.
+Keep the original reviewed file as `baseline`. Pass the original tag request
+and all decisions to `proposal(baseline, tags, decisions=decisions)`. The
+version 2 plugin displays the base, both alternatives and the selected
+side before confirmation. Rebuild the DLL and Python package together.
+Changing either input request or baseline during review aborts the commit.
+
+Keep the pre-apply export, export once after Undo, then reapply and export
+again after saving and reopening the disposable DWG. Compare all three
+locally with the same installed Python and Rust pair.
+
+```python
+from pathlib import Path
+from semdio.autocad import verify_export
+
+baseline = Path("base.dxf").read_bytes()
+current = Path("pre-apply.dxf").read_bytes()
+request = Path("request.json").read_text(encoding="utf-8")
+for state, name in [("undone", "undo.dxf"), ("applied", "reopened.dxf")]:
+    print(verify_export(baseline, current, request, Path(name).read_bytes(), state=state))
+```
+
+Undo should restore the engineer's pre-apply state, including their TEXT edits.
+The verifier recomputes the plan and checks the complete DXF with the documented
+resave exceptions. Retain the returned hashes and inspect every exception.
+An unexpected rewrite requires investigation. The check covers exported DXF
+content only. Record native visibility, undo behavior and DWG persistence
+separately on the target host.

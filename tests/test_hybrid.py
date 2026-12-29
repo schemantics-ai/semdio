@@ -303,3 +303,93 @@ class AutoCADTests(unittest.TestCase):
             )
             self.assertEqual(payload["extra"], "retained")
             self.assertEqual(Drawing(payload["plant"]).get(desired).id, "tank")
+
+
+@unittest.skipUnless(find_spec("ezdxf"), "requires exchange extra")
+class ConflictTests(unittest.TestCase):
+    def test_reviewed_batch(self):
+        from semdio.autocad import plan, proposal, verify_export
+        from semdio.hybrid import TagConflicts
+
+        raw = fixture("multi")
+        h = Hybrid(raw)
+        tags = {"valve": "HV-606", "tank": "T-606"}
+        lines = raw.split(b"\n")
+        for k, tag in (("valve", b"HV-707"), ("tank", b"T-707")):
+            lines[h._fields[h._bindings[k].text[0]][0]] = tag
+        cad = b"\n".join(lines)
+        with self.assertRaises(TagConflicts) as error:
+            h.merge(cad=cad, tags=tags)
+        conflicts = {c.id: c for c in error.exception.conflicts}
+        self.assertEqual(set(conflicts), set(tags))
+        a = conflicts["valve"].choose("cad")
+        b = conflicts["tank"].choose("agent")
+        with self.assertRaises(TagConflicts) as partial:
+            h.merge(cad=cad, tags=tags, decisions=(b,))
+        self.assertEqual(partial.exception.conflicts, (a.conflict,))
+        ds = (a, b)
+        merged = h.merge(cad=cad, tags=tags, decisions=ds)
+        self.assertEqual(merged.agent_ids, ("tank",))
+        self.assertEqual(merged.derived_ids, ("outlet",))
+        updated = Hybrid(merged.data)
+        self.assertEqual(updated.snapshot().get("HV-707").id, "valve")
+        self.assertEqual(updated.snapshot().get("T-606-N1").id, "outlet")
+        request = proposal(raw, tags, decisions=ds)
+        if h.snapshot().index().backend == "rust":
+            report = verify_export(
+                raw, cad, request, merged.data.replace(b"\n", b"\r\n"), state="applied"
+            )
+            self.assertEqual(report["resaved"], ("line_endings",))
+            self.assertEqual(report["decisions"], 2)
+            undo = verify_export(raw, cad, request, cad, state="undone")
+            self.assertEqual(undo["before"], undo["exported"])
+            for state, bad in [
+                ("applied", merged.data + b"\n"),
+                ("applied", merged.data.replace(b"T-606-N1", b"T-607-N1")),
+                ("undone", raw),
+                ("bad", raw),
+            ]:
+                with self.assertRaises(ValueError):
+                    verify_export(raw, cad, request, bad, state=state)
+            result = plan(raw, cad, request)
+            self.assertEqual([d["Side"] for d in result["Decisions"]], ["cad", "agent"])
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            h.merge(cad=cad, tags=tags, decisions=(a, a))
+        for current, agent in [
+            (cad.replace(b"HV-707", b"HV-708"), tags),
+            (cad, dict(tags, tank="T-608")),
+            (raw, tags),
+        ]:
+            with self.assertRaisesRegex(ValueError, "Stale"):
+                h.merge(cad=current, tags=agent, decisions=ds)
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            Hybrid(raw.replace(b"\n", b"\r\n")).merge(
+                cad=cad.replace(b"\n", b"\r\n"), tags=tags, decisions=ds
+            )
+        for invalid in [
+            None,
+            [{"id": 1}],
+            [dict(r, side="force") for r in json.loads(request)["decisions"]],
+        ]:
+            with self.assertRaisesRegex(ValueError, "decision"):
+                plan(raw, cad, json.dumps(dict(json.loads(request), decisions=invalid)))
+        with self.assertRaisesRegex(ValueError, "Unreviewed"):
+            h.merge(
+                cad=cad.replace(b"\nT-101-N1\n", b"\nBAD\n"), tags=tags, decisions=ds
+            )
+        self.assertEqual(h.snapshot().get("T-101").id, "tank")
+
+    def test_preserve_split_and_no_unreviewed_revert(self):
+        from semdio.hybrid import TagConflicts
+
+        raw = fixture("split")
+        h = Hybrid(raw)
+        with self.assertRaisesRegex(ValueError, "split"):
+            h.merge(cad=raw.replace(b"\n101\n", b"\n10 1\n"), tags={})
+        cad = raw.replace(b"\n101\n", b"\n105\n")
+        tags = {"valve": "HV 101"}
+        with self.assertRaises(TagConflicts) as error:
+            h.merge(cad=cad, tags=tags)
+        (c,) = error.exception.conflicts
+        with self.assertRaisesRegex(ValueError, "Revert"):
+            h.merge(cad=cad, tags=tags, decisions=(c.choose("agent"),))
