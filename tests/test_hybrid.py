@@ -190,3 +190,43 @@ class HybridTests(unittest.TestCase):
         for raw in (b"\r", fixture("missing"), fixture("gap"), fixture("truncated")):
             with self.assertRaises(ValueError):
                 Hybrid(raw)
+
+
+@unittest.skipUnless(find_spec("ezdxf"), "requires exchange extra")
+class DwgAuditTests(unittest.TestCase):
+    def test_difference_scope(self):
+        from tools.probe_dwg import compare
+
+        raw = fixture("multi")
+        same = compare(raw, raw)
+        self.assertTrue(same["record_equal"])
+        self.assertEqual(same["changed"], {})
+        self.assertEqual(same["header_changes"], 0)
+        header = raw.split(b"\n")
+        header[header.index(b"$DIMSTYLE") + 2] = b"Different"
+        changed_header = compare(raw, b"\n".join(header))
+        self.assertEqual(changed_header["changed_settings"], ["$DIMSTYLE"])
+        self.assertEqual(changed_header["changed"], {})
+        changed = raw.replace(b"\nHV-101\n", b"\nHV-201\n")
+        report = compare(raw, changed)
+        self.assertTrue(report["model_equal"])
+        self.assertFalse(report["bindings_equal"])
+        self.assertEqual(report["differences"]["text_or_name"], 2)
+        self.assertFalse(compare(raw, fixture("missing"))["record_equal"])
+
+    def test_dwg_versions(self):
+        from shutil import which
+
+        if not all(which(cmd) for cmd in ("dxf2dwg", "dwg2dxf")):
+            self.skipTest("LibreDWG command line tools required")
+        from tools.probe_dwg import VERSIONS, probe
+
+        raw = fixture("multi")
+        merged = Hybrid(raw).merge(cad=raw, tags={"tank": "T-220", "valve": "HV-202"})
+        for version in VERSIONS:
+            with self.subTest(version=version):
+                report = probe(merged.data, version)
+                for field in ("model_equal", "bindings_equal", "record_equal"):
+                    self.assertTrue(report[field])
+                self.assertEqual(report["missing"] + report["added"], 0)
+                self.assertEqual(report["errors"], 0)

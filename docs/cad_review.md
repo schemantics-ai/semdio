@@ -91,3 +91,31 @@ the revision. This check cannot authenticate the source file.
 Structural changes such as copy, explode or deletion, changes to geometry or
 bindings, and other unrecognized rewrites require review. The current resave
 tests use ezdxf. Native DWG and AutoCAD saves remain unqualified.
+
+## Inspect a DWG round trip locally
+
+With the exchange extra and LibreDWG's `dxf2dwg` and `dwg2dxf` on PATH, run
+the diagnostic from a checkout on trusted inputs.
+
+```sh
+python tools/probe_dwg.py --version r2018 baseline.dxf
+```
+
+The probe converts a temporary copy, checks the DWG signature, reads it back
+as DXF and reports aggregate differences in input order. It discards the
+temporary files. The supported test targets are r2000, r2013 and r2018.
+Run `python -m unittest discover -s tests -p test_hybrid.py` to exercise the
+synthetic round trips when both commands are available.
+
+Review the embedded model, full record and editable bindings separately.
+The report counts header differences and names selected changed settings,
+including drawing units, dimension style and current color.
+The entity comparison uses handles and normalized ezdxf tags for block
+contents, including model space. Differences in explicit defaults can change
+tag counts. Numeric checks compare matching groups 10–59, 110–149 and
+210–239 with equal lengths. An absolute difference over 1e-8 is counted
+separately. Counts can overlap. These diagnostics cannot establish visual
+equivalence, complete CAD fidelity or compatibility with a native editor.
+Exit status 1 indicates a failed conversion, tool diagnostics, audit issues
+or differences that require review. Even a clean run does not authorize
+replacing the original drawing.
