@@ -153,3 +153,5 @@ if __name__ == "__main__":
             run(proc, args.sequences, args.seed)
         finally:
             proc.stdin.close()
+        if proc.wait() != 0:
+            raise RuntimeError("Rust replay exited unsuccessfully")
