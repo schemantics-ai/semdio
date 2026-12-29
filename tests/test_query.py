@@ -162,3 +162,50 @@ class QueryTests(unittest.TestCase):
             self.assertEqual(sheet["B3"].value, "=1+2")
             with self.assertRaises(FileExistsError):
                 d.valves.to_excel(p)
+
+
+class CoreTests(unittest.TestCase):
+    def test_index_and_review(self):
+        d = feed()
+        idx = d.index()
+        self.assertEqual(idx.backend, d.graph().backend)
+        self.assertFalse(idx.lookup("missing"))
+        d.add("other", "HV-101", "ball_valve", 500, 200, "valve")
+        self.assertEqual(idx.get("HV-101").id, "valve")
+        self.assertEqual(d.index().lookup("HV-101").ids, ("valve", "other"))
+        with self.assertRaises(LookupError):
+            d.index().get("HV-101")
+        d.parts["tank"]["sourceObservation"] = "field"
+        d.parts["out"]["review"] = "inspect"
+        self.assertIn("tank", d.check().review.ids)
+        self.assertIn("out", d.selection.filter(kind_status="unconfirmed").ids)
+        self.assertEqual(d.get("OP-10").review_note, "inspect")
+
+    def test_trace_status(self):
+        d = feed()
+        self.assertEqual(d.trace("T-101", "OP-10").status, "modeled")
+        d.parts["out"]["resolution"] = "unresolved"
+        trace = d.trace("T-101", "OP-10")
+        self.assertEqual(trace.status, "candidate")
+        self.assertEqual(trace.uncertain, ("tail",))
+        self.assertEqual(trace.segments, ("feed", "tail"))
+        self.assertEqual(
+            d.trace("T-101", "OP-10", exclude=("HV-101",)).status, "not_found"
+        )
+        self.assertEqual(
+            d.graph().trace("tank", "out", exclude=("out",)).status, "not_found"
+        )
+
+    def test_rust_batch(self):
+        text = (
+            Path(__file__).resolve().parents[1] / "rust/examples/tank.json"
+        ).read_text()
+        cmds = '[{"op":"rename","id":"valve","value":"NEW"}]'
+        if feed().index().backend == "python":
+            with self.assertRaises(RuntimeError):
+                Drawing.rust_transaction(text, cmds)
+            return
+        self.assertEqual(Drawing.rust_transaction(text, cmds).get("NEW").id, "valve")
+        for invalid in ("[]", "{}", cmds[:-1] + ",{}]", '[{"id":"a","id":"b"}]'):
+            with self.assertRaises(ValueError):
+                Drawing.rust_transaction(text, invalid)

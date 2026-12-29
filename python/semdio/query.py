@@ -7,8 +7,21 @@ from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import asdict, dataclass, fields
 from fnmatch import fnmatchcase
+from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from types import ModuleType
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+
+_native: ModuleType | None
+try:
+    _native = import_module("_semdio_fast")
+except ImportError:
+    _native = None
+
+NativeGraph = getattr(_native, "PipeGraph", None)
+NativeIndex = getattr(_native, "TagIndex", None)
+native_transaction = getattr(_native, "transaction", None)
+
 
 if TYPE_CHECKING:
     from networkx import MultiGraph
@@ -39,10 +52,24 @@ class Part:
     name: str | None
     state: str | None
     added: bool
+    kind_status: Literal["unconfirmed", "unspecified"] = "unspecified"
+    review_note: str = ""
 
     @property
     def position(self) -> tuple[float, float]:
         return self.x, self.y
+
+
+def kind_status(part: dict[str, Any]) -> Literal["unconfirmed", "unspecified"]:
+    """A missing source flag is not an approval."""
+    if (
+        part.get("review")
+        or part.get("recoveryEvidence")
+        or part.get("sourceObservation")
+        or part["tag"].strip().upper().startswith(("TMP", "?"))
+    ):
+        return "unconfirmed"
+    return "unspecified"
 
 
 _COLUMNS = tuple(f.name for f in fields(Part))
@@ -81,6 +108,7 @@ class Selection(tuple[Part, ...]):
         owner: str | None = None,
         state: str | None = None,
         added: bool | None = None,
+        kind_status: Literal["unconfirmed", "unspecified"] | None = None,
     ) -> Selection:
         """Match exact fields. owner is an equipment ID."""
         return Selection(
@@ -92,6 +120,7 @@ class Selection(tuple[Part, ...]):
             and (owner is None or p.owner == owner)
             and (state is None or p.state == state)
             and (added is None or p.added == added)
+            and (kind_status is None or p.kind_status == kind_status)
         )
 
     def match_tags(self, tags: Collection[str], *, exclude: bool = False) -> Selection:
@@ -151,6 +180,34 @@ class Selection(tuple[Part, ...]):
                         cell.data_type = "s"
                 sheet.append(cells)
             book.save(f)
+
+
+class TagIndex:
+    """A revision-local snapshot. Rebuild after in-place drawing edits."""
+
+    def __init__(self, parts: Selection) -> None:
+        self._parts = parts
+        self._tags: dict[str, list[int]] = {}
+        self._native = NativeIndex(parts.tags) if NativeIndex is not None else None
+        if self._native is None:
+            for i, part in enumerate(parts):
+                self._tags.setdefault(part.tag, []).append(i)
+
+    @property
+    def backend(self) -> str:
+        return "rust" if self._native is not None else "python"
+
+    def lookup(self, tag: str) -> Selection:
+        """All exact matches, including duplicates, in original drawing order."""
+        positions = (
+            self._native.positions(tag)
+            if self._native is not None
+            else self._tags.get(tag, [])
+        )
+        return Selection(self._parts[i] for i in positions)
+
+    def get(self, tag: str) -> Part:
+        return self.lookup(tag).one()
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,6 +306,16 @@ class Pipes(tuple[Pipe, ...]):
         return sum(p.length for p in self)
 
 
+@dataclass(frozen=True, slots=True)
+class Trace:
+    """One route and the exact segment IDs that require source review."""
+
+    status: Literal["modeled", "candidate", "not_found"]
+    parts: Selection
+    segments: tuple[str, ...]
+    uncertain: tuple[str, ...]
+
+
 class PipeGraph:
     """Undirected incidence graph. Stops at equipment. No flow or valve-state inference."""
 
@@ -256,16 +323,39 @@ class PipeGraph:
         self, parts: Selection, pipes: Pipes, *, include_uncertain: bool = False
     ) -> None:
         self._parts = {p.id: p for p in parts}
+        self._include = include_uncertain
+        self._through = {
+            p.id for p in parts if p.group in ("junction", "valve", "fitting")
+        }
         self._edges: dict[str, set[str]] = {}
         self._pipes: list[tuple[str, str, Pipe]] = []
+        self._links: dict[str, list[tuple[str, bool, str]]] = {}
+        segments = []
         for pipe in pipes:
-            if not include_uncertain and (pipe.pending or pipe.inferred):
-                continue
             a, b = pipe.start, pipe.end
             u, v = a.owner or a.id, b.owner or b.id
+            uncertain = pipe.pending or pipe.inferred
+            if NativeGraph is None:
+                self._links.setdefault(u, []).append((v, uncertain, pipe.id))
+                self._links.setdefault(v, []).append((u, uncertain, pipe.id))
+            else:
+                segments.append((pipe.id, u, v, uncertain))
+            if not include_uncertain and uncertain:
+                continue
             self._pipes.append((u, v, pipe))
             self._edges.setdefault(u, set()).add(v)
             self._edges.setdefault(v, set()).add(u)
+        for links in self._links.values():
+            links.sort()
+        self._native = (
+            NativeGraph(list(self._through), segments)
+            if NativeGraph is not None
+            else None
+        )
+
+    @property
+    def backend(self) -> str:
+        return "rust" if self._native is not None else "python"
 
     def to_networkx(self) -> MultiGraph[str]:
         """Export incidence only. Raw graph algorithms may traverse equipment."""
@@ -286,7 +376,19 @@ class PipeGraph:
         )
 
     def path(self, start: str, end: str, *, exclude: tuple[str, ...] = ()) -> Selection:
-        """Find one shortest path by stable ID. Return an empty selection if disconnected."""
+        """Shortest path by ID under the configured uncertainty policy."""
+        return self._search(start, end, exclude, self._include).parts
+
+    def trace(self, start: str, end: str, *, exclude: tuple[str, ...] = ()) -> Trace:
+        """Prefer a modeled path. Only consider uncertain segments if none was found."""
+        result = self._search(start, end, exclude, False)
+        if result.status == "not_found":
+            return self._search(start, end, exclude, True)
+        return result
+
+    def _search(
+        self, start: str, end: str, exclude: tuple[str, ...], include: bool
+    ) -> Trace:
         for k in (start, end, *exclude):
             if k not in self._parts:
                 raise KeyError(f"Unknown part ID: {k}")
@@ -294,27 +396,52 @@ class PipeGraph:
                 raise ValueError(
                     f"Nozzle {k} resolves to equipment {self._parts[k].owner}. Use the owner ID or inspect drawing.pipes."
                 )
-        if start in exclude or end in exclude:
-            return Selection()
+        steps = (
+            self._native.path(start, end, exclude, include)
+            if self._native is not None
+            else self._walk(start, end, exclude, include)
+        )
+        if steps is None:
+            return Trace("not_found", Selection(), (), ())
+        nodes, segments, uncertain = steps
+        return Trace(
+            "candidate" if uncertain else "modeled",
+            Selection(self._parts[k] for k in nodes),
+            tuple(segments),
+            tuple(uncertain),
+        )
+
+    def _walk(
+        self, start: str, end: str, exclude: tuple[str, ...], include: bool
+    ) -> tuple[list[str], list[str], list[str]] | None:
+        blocked = set(exclude)
+        if start in blocked or end in blocked:
+            return None
         todo = deque([start])
-        previous: dict[str, str | None] = {start: None}
+        prev: dict[str, tuple[str, bool, str]] = {}
         while todo:
             key = todo.popleft()
             if key == end:
-                path = []
-                node: str | None = key
-                while node is not None:
-                    path.append(self._parts[node])
-                    node = previous[node]
-                return Selection(reversed(path))
-            if key != start and self._parts[key].group not in (
-                "junction",
-                "valve",
-                "fitting",
-            ):
+                nodes = [key]
+                segments = []
+                uncertain = []
+                while key != start:
+                    key, flag, edge = prev[key]
+                    nodes.append(key)
+                    segments.append(edge)
+                    if flag:
+                        uncertain.append(edge)
+                return nodes[::-1], segments[::-1], uncertain[::-1]
+            if key != start and key not in self._through:
                 continue
-            for neighbor in sorted(self._edges.get(key, ())):
-                if neighbor not in previous and neighbor not in exclude:
-                    previous[neighbor] = key
-                    todo.append(neighbor)
-        return Selection()
+            for neighbor, flag, edge in self._links.get(key, []):
+                if (
+                    (flag and not include)
+                    or neighbor == start
+                    or neighbor in prev
+                    or neighbor in blocked
+                ):
+                    continue
+                prev[neighbor] = (key, flag, edge)
+                todo.append(neighbor)
+        return None

@@ -7,6 +7,7 @@ mod fx;
 #[rustfmt::skip]
 mod generated;
 pub mod ops;
+pub mod query;
 pub mod registers;
 pub mod revision;
 pub mod rules;

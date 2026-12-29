@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 from ._atomic import publish_set
 from ._integrity import inspect_drawing
 from .editable import Drawing
+from .query import kind_status
 
 
 def _json(obj):
@@ -50,12 +51,7 @@ def _csv(folder, records):
                 d.get("owner", ""),
                 d.get("name", ""),
                 *part["position"][:2],
-                "unconfirmed"
-                if d.get("review")
-                or d.get("recoveryEvidence")
-                or d.get("sourceObservation")
-                or d["tag"].strip().upper().startswith(("TMP", "?"))
-                else "unspecified",
+                kind_status(d),
                 d.get("review", ""),
             ]
         )

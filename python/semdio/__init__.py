@@ -13,6 +13,8 @@ from .query import (
     Pipes,
     RevisionDiff,
     Selection,
+    TagIndex,
+    Trace,
 )
 from .recovery import recover
 from .review import Review
@@ -34,6 +36,8 @@ __all__ = [
     "RevisionDiff",
     "Selection",
     "Session",
+    "TagIndex",
+    "Trace",
     "check",
     "edit_json",
     "inspect_drawing",

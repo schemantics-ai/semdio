@@ -73,3 +73,29 @@ python -m unittest discover -s tests -p test_query.py
 ```
 
 The wheel includes py.typed. The check runs Ruff lint and format checks on the query changes, mypy on the query and editing modules, and a strict typed example against the installed API. See [examples/query.py](../examples/query.py) for the full runnable workflow.
+
+## Repeat queries and triage candidates
+
+Build one index and one graph per revision. Both are detached snapshots.
+Install the optional matching Rust extension with `python -m pip install ./fast`
+from this checkout. Check `index.backend` or `graph.backend` for the active implementation.
+
+```python
+index = pid.index()
+matches = index.lookup("HV-101")  # all exact matches in drawing order
+graph = pid.graph()
+route = graph.trace(index.get("T-101").id, matches.one().id)
+print(route.status, route.segments, route.uncertain)
+print(pid.selection.filter(kind_status="unconfirmed").ids)
+```
+
+A trace searches modeled pipes first, then allows uncertain segments if necessary.
+Its status is `modeled`, `candidate` or `not_found`. A candidate needs review.
+Use `path` for a strict search under the graph's configured policy.
+The register includes `review_note` and `kind_status`. An unspecified status
+carries no approval. Source flags for unconfirmed kinds also appear in `pid.check().review`.
+
+Use `Drawing.rust_transaction(drawing_json, commands_json)` to apply a nonempty
+JSON command array through Rust. It returns a validated Drawing and raises
+if the extension is unavailable or the batch fails. The regular Python
+`transaction` method still accepts a list of dictionaries.

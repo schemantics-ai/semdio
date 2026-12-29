@@ -18,7 +18,11 @@ from .query import (
     Pipes,
     RevisionDiff,
     Selection,
+    TagIndex,
+    Trace,
     compare,
+    kind_status,
+    native_transaction,
 )
 from .rules import check
 
@@ -159,24 +163,32 @@ class Drawing:
         """Count occurrences and segments without counting nozzle attachment links."""
         return DrawingSummary(len(self.parts), len(self.routes()), len(self.groups))
 
+    def _part(self, k: str) -> Part:
+        p = self.parts[k]
+        x, y = self.position(k)
+        return Part(
+            k,
+            p["tag"],
+            self.plant["objects"][k]["kind"],
+            p["group"],
+            x,
+            y,
+            p.get("owner"),
+            p.get("name"),
+            p.get("state"),
+            bool(p.get("added")),
+            kind_status(p),
+            p.get("review", ""),
+        )
+
     @property
     def selection(self) -> Selection:
         """Take a snapshot of all occurrences using their display tags."""
-        return Selection(
-            Part(
-                k,
-                p["tag"],
-                self.plant["objects"][k]["kind"],
-                p["group"],
-                self.plant["sheets"]["D01"][k][0],
-                self.plant["sheets"]["D01"][k][1],
-                p.get("owner"),
-                p.get("name"),
-                p.get("state"),
-                bool(p.get("added")),
-            )
-            for k, p in self.parts.items()
-        )
+        return Selection(self._part(k) for k in self.parts)
+
+    def index(self) -> TagIndex:
+        """Build once per revision for repeated exact-tag lookups."""
+        return TagIndex(self.selection)
 
     @property
     def valves(self) -> Selection:
@@ -200,7 +212,9 @@ class Drawing:
 
     def get(self, tag: str) -> Part:
         """Resolve an exact display tag or raise LookupError with matching IDs."""
-        matches = self.selection.filter(tag=tag)
+        matches = Selection(
+            self._part(k) for k, p in self.parts.items() if p["tag"] == tag
+        )
         if len(matches) != 1:
             raise LookupError(
                 f"Expected one part for tag {tag!r}, got {len(matches)}. Matching IDs: {matches.ids}"
@@ -229,7 +243,12 @@ class Drawing:
             e["id"] for e in index["lines"] if e["pending"] or e["inferred"]
         )
         return CheckReport(
-            (), warnings, self.selection.where(lambda p: p.id in ids), uncertain
+            (),
+            warnings,
+            self.selection.where(
+                lambda p: p.id in ids or p.kind_status == "unconfirmed"
+            ),
+            uncertain,
         )
 
     def diff(self, revised: "Drawing") -> RevisionDiff:
@@ -260,6 +279,14 @@ class Drawing:
         """Build a snapshot for repeated queries. Nozzle endpoints resolve to owners."""
         return PipeGraph(
             self.selection, self.pipes, include_uncertain=include_uncertain
+        )
+
+    def trace(self, start: str, end: str, *, exclude: tuple[str, ...] = ()) -> Trace:
+        """Resolve exact tags and distinguish modeled routes from review candidates."""
+        return self.graph().trace(
+            self.get(start).id,
+            self.get(end).id,
+            exclude=tuple(self.get(t).id for t in exclude),
         )
 
     def path(self, start: str, end: str, *, exclude: tuple[str, ...] = ()) -> Selection:
@@ -746,6 +773,15 @@ class Drawing:
         except (KeyError, TypeError, IndexError, AttributeError) as exc:
             raise ValueError("Malformed drawing") from exc
         return drawing
+
+    @classmethod
+    def rust_transaction(cls, text: str, commands_json: str) -> "Drawing":
+        """Apply a JSON batch atomically in Rust and validate the resulting drawing."""
+        if native_transaction is None:
+            raise RuntimeError(
+                "Install the matching semdio-fast build for Rust transactions"
+            )
+        return cls.from_json(native_transaction(text, commands_json))
 
     def transaction(self, commands: list[dict]) -> "Drawing":
         """Return a new drawing. All commands must succeed, in order."""
