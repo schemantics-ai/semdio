@@ -2,7 +2,7 @@
 
 Edit piping and instrumentation diagrams (P&IDs) with Python and Rust. Semdio uses the Schemantics Plant v1 JSON model. IDs keep equipment, nozzles, valves and line segments connected when tags or positions change.
 
-**0.1.0rc2** · Unpublished pilot candidate · Apache-2.0
+**0.1.0rc3** · Unpublished pilot candidate · Apache-2.0
 
 ## Python
 
@@ -47,3 +47,7 @@ Pass JSON from the Python example to this function. Use `drawing::routes` to rea
 Session supports atomic edits and persistent undo/redo. Project manages explicit asset references and reviewed cross-sheet connections. Use semdio.exchange.export_drawing for schematic DXF, SVG, CSV and a limited conceptual DEXPI subset. DXF and XML require an unchanged companion JSON file for reopening. Direct reopening rejects external edits. semdio.cad_review.propose_edits compares a separate DXF copy for limited move and rename proposals. Review tracks source-bound decisions. semdio.handoff.issue requires complete review before creating a new ZIP.
 
 The candidate APIs can change. Python and Rust share the JSON representation and have different APIs. Scan recognition, vendor CAD editing, and the Python native session extension are outside these two packages. Validate uncertain connections against the original engineering records.
+
+## Visual observations
+
+Pass a local reader callback to semdio.recover to retry invalid batches against a fixed source and model revision. Equipment, valves and instruments remain subject to review. The objects CSV appends kind_status and review_note. semdio.trace_adjacency follows pipe segments and can flag additional paths through candidate inline filters. These queries never establish real flow or approve pending work.

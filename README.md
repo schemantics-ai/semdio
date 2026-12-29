@@ -8,11 +8,11 @@
 
 Move `T-101` to the right. Its nozzle follows, so the Feed line starts at **[180, 100]**. Rename `HV-101` to `HV-102` and the same line still ends at `valve`. The examples below perform both edits and check the result after a JSON round trip.
 
-## Local RC.2 candidate
+## Local RC.3 candidate
 
 The working tree includes Python Session and Project, 13 shared single-sheet edit operations, and optional [drawing exchange](docs/exchange.md). See the [pilot protocol](docs/pilot.md) and [two-sheet example](examples/pilot.py). Install the candidate from this checkout with `python -m pip install "./python[exchange]"`. The registry links below refer to the earlier alpha.
 
-RC.2 adds [source review and handoff](docs/review.md), [limited DXF change proposals](docs/cad_review.md) and [partial XML diagnostics](docs/dexpi_review.md). Python provides the review workflow. Rust compares two revisions by stable ID.
+RC.3 adds [visual observation retries](docs/recovery.md) and [opt-in adjacency tracing](docs/trace.md). It retains [source review and handoff](docs/review.md), [limited DXF change proposals](docs/cad_review.md) and [partial XML diagnostics](docs/dexpi_review.md). Python provides the review workflow. Rust compares two revisions by stable ID.
 
 ## Install
 

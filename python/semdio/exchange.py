@@ -50,6 +50,13 @@ def _csv(folder, records):
                 d.get("owner", ""),
                 d.get("name", ""),
                 *part["position"][:2],
+                "unconfirmed"
+                if d.get("review")
+                or d.get("recoveryEvidence")
+                or d.get("sourceObservation")
+                or d["tag"].strip().upper().startswith(("TMP", "?"))
+                else "unspecified",
+                d.get("review", ""),
             ]
         )
     cols = [
@@ -66,7 +73,18 @@ def _csv(folder, records):
     for name, header, rows in [
         (
             "objects",
-            ["id", "tag", "group", "kind", "owner", "nozzle", "x", "y"],
+            [
+                "id",
+                "tag",
+                "group",
+                "kind",
+                "owner",
+                "nozzle",
+                "x",
+                "y",
+                "kind_status",
+                "review_note",
+            ],
             objects,
         ),
         ("connections", cols, [[e[c] for c in cols] for e in records["connections"]]),

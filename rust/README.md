@@ -1,6 +1,6 @@
 # Semdio for Rust
 
-**0.1.0-rc.2 · Internal release candidate · Unpublished**
+**0.1.0-rc.3 · Internal release candidate · Unpublished**
 
 Edit a single P&ID sheet in Schemantics Plant v1 JSON. A pipe connects to object IDs, so a valve can change tags without losing its connections. Moving a tank moves its nozzles and updates the connected pipe geometry.
 

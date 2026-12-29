@@ -1,8 +1,8 @@
-# Semdio RC.2 pilot protocol
+# Semdio RC.3 pilot protocol
 
 Use a working copy of the source tree. The candidate is unpublished. Keep original drawings, review evidence and derived data inside the approved environment.
 
-RC.2 adds [source review and handoff](review.md), [limited DXF change proposals](cad_review.md) and [partial XML diagnostics](dexpi_review.md). Python provides the review workflow. Rust compares two revisions by stable ID.
+RC.3 adds [visual observation retries](recovery.md) and [opt-in adjacency tracing](trace.md). It retains [source review and handoff](review.md), [limited DXF change proposals](cad_review.md) and [partial XML diagnostics](dexpi_review.md). Python provides the review workflow. Rust compares two revisions by stable ID.
 
 ## Install and run
 

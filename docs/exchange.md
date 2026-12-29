@@ -83,7 +83,7 @@ release.
   sheet coordinates. Labels can overlap. This preview omits detailed glyphs,
   rotation, annotation layout and model semantics.
 - **CSV** writes UTF-8 `objects.csv` with IDs, categories, owner IDs, nozzle
-  names and positions, and `connections.csv` with endpoint IDs, port names,
+  names, positions, kind_status and review_note, and `connections.csv` with endpoint IDs, port names,
   stream IDs, tags, modes and JSON vertex arrays. It excludes mount links.
   Strings beginning with spreadsheet formula characters after whitespace
   receive an apostrophe prefix. The tables omit geometry details, auxiliary
