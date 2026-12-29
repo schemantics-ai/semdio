@@ -410,7 +410,7 @@ def export_drawing(drawing, directory, formats=("dxf", "dexpi", "svg", "csv")):
     if isinstance(formats, str):
         formats = (formats,)
     formats = set(formats)
-    if not formats or formats - {"dxf", "dexpi", "svg", "csv"}:
+    if not formats or formats - {"dxf", "dexpi", "svg", "csv", "proteus"}:
         raise ValueError("UNSUPPORTED_FORMAT")
     drawing.validate()
     inspect_drawing(drawing.plant)
@@ -425,6 +425,13 @@ def export_drawing(drawing, directory, formats=("dxf", "dexpi", "svg", "csv")):
         backup = Path(temp) / "previous"
         stage.mkdir()
         backup.mkdir()
+        if "proteus" in formats:
+            from .proteus import project
+
+            (stage / "drawing.proteus.xml").write_bytes(project(records))
+            limitations.append(
+                "Proteus 4.1.1 subset: 1 sheet unit = 1 mm, Y up. No symbol artwork, rotation, signals, history or engineering properties."
+            )
         if "csv" in formats:
             _csv(stage, records)
             limitations.append(

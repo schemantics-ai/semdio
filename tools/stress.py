@@ -84,8 +84,11 @@ def run(proc, number, seed):
     counts = Counter()
     for n in range(number):
         d = fixture(n)
+        original = deepcopy(d.plant)
+        commands = []
         for i in range(100):
             cmd = command(d, rng, i)
+            commands.append(cmd)
             before = deepcopy(d.plant)
             new = execute(d, cmd)
             ok, other = replay(proc, before, [cmd])
@@ -129,6 +132,9 @@ def run(proc, number, seed):
             elif op == "offset":
                 assert d.route("line_0") != Drawing(before).route("line_0")
             counts[op] += 1
+        ok, rust_batch = replay(proc, original, commands)
+        batch = Drawing.from_json(json.dumps(original), commands=commands)
+        assert ok and batch.plant == d.plant == rust_batch, (seed, n, "batch mismatch")
     print(json.dumps(dict(seed=seed, steps=sum(counts.values()), operations=counts)))
 
 

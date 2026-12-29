@@ -1,0 +1,459 @@
+"""Inspect native P&ID XML without building a Semdio Drawing or reading a sidecar."""
+
+import math
+import re
+from pathlib import Path
+from xml.etree.ElementTree import TreeBuilder
+from xml.parsers import expat
+from xml.sax.saxutils import escape
+
+_LIMIT = 32 * 1024 * 1024
+_BASE = "https://data.dexpi.org/models/2.0.1/"
+
+
+def _parse(raw, offsets=None):
+    """Keep byte ranges for simple String contents, including leading whitespace."""
+    if len(raw) > _LIMIT or b"\0" in raw:
+        raise ValueError("Expected UTF-8 XML up to 32 MiB")
+    raw.decode("utf-8")
+    parser = expat.ParserCreate("UTF-8", namespace_separator="}")
+    tree = TreeBuilder()
+    stack = []
+    spans = {}
+
+    def reject(*args):
+        raise ValueError("Unsupported XML declaration, DTD or complexity")
+
+    def start(name, attrs):
+        if len(stack) >= 128:
+            reject()
+        stack.append(parser.CurrentByteIndex)
+        element = tree.start(name, attrs)
+        if offsets is not None and name in ("Equipment", "GenericAttribute", "Text"):
+            offsets[element] = parser.CurrentByteIndex
+
+    def end(name):
+        node = tree.end(name)
+        start = stack.pop()
+        if name == "String" and not len(node) and not node.attrib:
+            end = parser.CurrentByteIndex
+            if (
+                raw[start : start + 8] == b"<String>"
+                and b"<" not in raw[start + 8 : end]
+            ):
+                spans[node] = (start + 8, end)
+
+    def declaration(version, encoding, standalone):
+        if encoding and encoding.lower() not in ("utf-8", "utf8"):
+            reject()
+
+    parser.XmlDeclHandler = declaration
+    parser.StartDoctypeDeclHandler = reject
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.CharacterDataHandler = tree.data
+    try:
+        parser.Parse(raw, True)
+    except expat.ExpatError as exc:
+        raise ValueError("Malformed XML") from exc
+    return tree.close(), spans
+
+
+def _profile(root):
+    if root.tag == "PlantModel":
+        info = root.findall("PlantInformation")
+        if len(info) == 1 and info[0].get("SchemaVersion") == "4.1.1":
+            return "Proteus 4.1.1"
+    if root.tag == "Model":
+        imports = root.findall("Import")
+        names = {i.get("prefix"): i.get("source", "") for i in imports}
+        if (
+            len(names) == len(imports)
+            and all(names.get(k) == _BASE + k + ".xml" for k in ("Core", "Plant"))
+            and all(
+                not v.startswith("https://data.dexpi.org/models/")
+                or v.startswith(_BASE)
+                for v in names.values()
+            )
+            and len(
+                root.findall(
+                    "Object[@type='Core/EngineeringModel']/Components[@property='ConceptualModel']/Object[@type='Plant/PlantModel']"
+                )
+            )
+            == 1
+        ):
+            return "DEXPI 2.0.1"
+    raise ValueError("Unsupported P&ID XML profile")
+
+
+def _field(obj, name):
+    fields = obj.findall(f"Data[@property='{name}']")
+    if not fields:
+        return None
+    if len(fields) != 1 or len(fields[0]) != 1 or fields[0][0].tag != "String":
+        raise ValueError(f"Ambiguous or unsupported {name}")
+    return fields[0][0]
+
+
+def _tag(obj, legacy):
+    fields = (
+        "TagName",
+        "SubTagName",
+        "PipingComponentName",
+        "ProcessInstrumentationFunctionNumber",
+        "LineNumber",
+    )
+    if legacy:
+        for key in fields:
+            for a in obj.findall(
+                f"GenericAttributes/GenericAttribute[@Name='{key}AssignmentClass']"
+            ):
+                if a.get("Value"):
+                    return a.get("Value")
+        return obj.get("TagName")
+    for key in fields:
+        value = obj.findtext(f"Data[@property='{key}']/String")
+        if value:
+            return value
+
+
+def _index(root, legacy):
+    by_id = {}
+    parents = {}
+
+    def visit(obj, owner):
+        key = obj.get("ID" if legacy else "id")
+        if key is None and (
+            (legacy and obj.tag == "PipingNetworkSegment")
+            or (not legacy and obj.get("type") == "Plant/Piping.PipingNetworkSegment")
+        ):
+            raise ValueError("Missing segment ID")
+        if key is not None:
+            if not key.strip() or key in by_id:
+                raise ValueError("Empty or duplicate XML ID")
+            by_id[key] = obj
+            parents[key] = owner
+            owner = key
+        for child in obj:
+            visit(child, owner)
+
+    visit(root, None)
+    return by_id, parents
+
+
+def _audit(root, objects, legacy):
+    """Audit every local reference, even outside segment boundary records."""
+    errors = []
+    boundary_connections = (
+        set(root.findall(".//PipingNetworkSegment/Connection")) if legacy else set()
+    )
+
+    def visit(node, owner, field):
+        owner = node.get("ID" if legacy else "id", owner)
+        field = node.get("property", field)
+
+        def error(reason, **values):
+            errors.append({"object": owner, "field": field, "reason": reason, **values})
+
+        if not legacy and node.tag == "References":
+            for ref in node.get("objects", "").split():
+                if ref.startswith("#") and ref[1:] not in objects:
+                    error("dangling_reference", target=ref[1:])
+        if legacy and node.tag == "Connection":
+            for side in ("From", "To"):
+                item = objects.get(node.get(side + "ID"))
+                slot = node.get(side + "Node")
+                if slot is not None and (
+                    item is None
+                    or not re.fullmatch("[0-9]{1,9}", slot)
+                    or not 1 <= int(slot) < len(item.findall("ConnectionPoints/Node"))
+                ):
+                    error("invalid_node_index", attribute=side + "Node", value=slot)
+        if legacy:
+            for name in ("ItemID", "FromID", "ToID"):
+                if node in boundary_connections and name in ("FromID", "ToID"):
+                    continue  # segment boundaries are audited separately
+                target = node.get(name)
+                if target and target not in objects:
+                    error("dangling_reference", target=target, attribute=name)
+        if node.tag in ("Double", "Integer"):
+            text = (node.text or "").strip()
+            if not _number(text, node.tag == "Integer"):
+                error("invalid_number", value=text[:80])
+        if legacy:
+            for attr in (
+                "X",
+                "Y",
+                "Z",
+                "Radius",
+                "Height",
+                "Width",
+                "TextAngle",
+                "StartAngle",
+                "EndAngle",
+                "LineWeight",
+            ):
+                if attr in node.attrib and not _number(node.get(attr), False):
+                    error("invalid_number", attribute=attr, value=node.get(attr)[:80])
+        for child in node:
+            visit(child, owner, field)
+
+    visit(root, None, None)
+    return errors
+
+
+def _number(text, integer):
+    pattern = (
+        r"[+-]?[0-9]+"
+        if integer
+        else r"[+-]?(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:[eE][+-]?[0-9]+)?"
+    )
+    return bool(re.fullmatch(pattern, text)) and (integer or math.isfinite(float(text)))
+
+
+def inspect_xml(path):
+    """Read a single uncompressed document. Unresolved endpoints do not imply damage."""
+    with Path(path).open("rb") as f:
+        root, _ = _parse(f.read(_LIMIT + 1))
+    return _inspect(root)
+
+
+def _inspect(root):
+    profile = _profile(root)
+    legacy = profile.startswith("Proteus")
+    objects, parents = _index(root, legacy)
+    rows = {}
+    references = []
+
+    def collect(el, owner):
+        owner = el.get("ID" if legacy else "id", owner)
+        if legacy:
+            for attr in ("ItemID", "FromID", "ToID"):
+                if el.get(attr):
+                    references.append(
+                        {"owner": owner, "role": attr, "target": el.get(attr)}
+                    )
+        elif el.tag == "References":
+            for ref in el.get("objects", "").split():
+                if ref.startswith("#"):
+                    references.append(
+                        {"owner": owner, "role": el.get("property"), "target": ref[1:]}
+                    )
+        for child in el:
+            collect(child, owner)
+
+    collect(root, None)
+    segments = []
+    issues = []
+    for key, obj in objects.items():
+        kind = obj.get("ComponentClass", obj.tag) if legacy else obj.get("type")
+        rows[key] = {"kind": kind, "parent": parents[key], "tag": _tag(obj, legacy)}
+        if (obj.tag if legacy else kind) != (
+            "PipingNetworkSegment" if legacy else "Plant/Piping.PipingNetworkSegment"
+        ):
+            continue
+        ends = {}
+        for side, role, prefix in (
+            ("start", "Source", "From"),
+            ("end", "Target", "To"),
+        ):
+            if legacy:
+                refs = obj.findall("Connection")
+                target = refs[0].get(prefix + "ID") if len(refs) == 1 else None
+            else:
+                refs = obj.findall(f"References[@property='{role}Item']")
+                ref = refs[0].get("objects", "") if len(refs) == 1 else ""
+                target = ref[1:] if ref.startswith("#") else None
+            if not target or target not in objects:
+                reason = (
+                    "ambiguous"
+                    if len(refs) > 1
+                    else "dangling"
+                    if target
+                    else "unresolved"
+                )
+                issues.append({"segment": key, "side": side, "reason": reason})
+            ends[side] = target
+        segments.append(dict(id=key, **ends))
+    issues.extend(_audit(root, objects, legacy))
+    return {
+        "profile": profile,
+        "references": references,
+        "objects": rows,
+        "segments": segments,
+        "issues": issues,
+    }
+
+
+def _sequence(prefix, number, suffix, expected, replacement):
+    if not number or not number.isascii() or not number.isdigit():
+        raise ValueError("Missing numeric tag component")
+    match = re.fullmatch(
+        re.escape(prefix)
+        + r"([ ._-]*)"
+        + re.escape(number)
+        + r"([ ._-]*)"
+        + re.escape(suffix),
+        expected,
+    )
+    if not match:
+        raise ValueError("Inconsistent structured tag")
+    left, right = prefix + match[1], match[2] + suffix
+    changed = re.fullmatch(
+        re.escape(left) + r"([0-9]+)" + re.escape(right), replacement
+    )
+    if not changed:
+        raise ValueError("Only the numeric sequence can change")
+    return changed[1]
+
+
+def retag_xml(raw, object_id, expected, replacement):
+    """Patch a native equipment tag and its supported bound labels."""
+    if (
+        not isinstance(replacement, str)
+        or not replacement.strip()
+        or replacement != replacement.strip()
+        or not replacement.isprintable()
+    ):
+        raise ValueError("Invalid tag")
+    if len(replacement.encode()) > 1024:
+        raise ValueError("Oversized tag")
+    offsets = {}
+    root, spans = _parse(raw, offsets)
+    if _profile(root) == "Proteus 4.1.1":
+        from .proteus import retag
+
+        return retag(raw, root, offsets, object_id, expected, replacement)
+    objects, _ = _index(root, False)
+    errors = _audit(root, objects, False)
+    if errors:
+        raise ValueError(f"Invalid XML field: {errors[0]}")
+    obj = objects.get(object_id)
+    if obj is None or not obj.get("type", "").startswith("Plant/ProcessEquipment."):
+        raise ValueError("Expected a process equipment ID")
+    tag = _field(obj, "TagName")
+    if not expected or tag is None or tag.text != expected:
+        raise ValueError("Tag conflict")
+    if any(
+        other is not obj
+        and other.findtext("Data[@property='TagName']/String") == replacement
+        for other in objects.values()
+    ):
+        raise ValueError("Duplicate tag")
+    changes = {tag: replacement}
+    parts = [
+        _field(obj, "TagName" + key) for key in ("Prefix", "SequenceNumber", "Suffix")
+    ]
+    if any(part is not None for part in parts):
+        prefix, number, suffix = (
+            part.text or "" if part is not None else "" for part in parts
+        )
+        changes[parts[1]] = _sequence(prefix, number, suffix, expected, replacement)
+
+    # Some writers bind literal equipment labels through the enclosing group.
+    for group in root.findall(".//Object[@type='Core/Diagram.RepresentationGroup']"):
+        refs = group.findall("References[@property='Represents']")
+        if not any("#" + object_id in ref.get("objects", "").split() for ref in refs):
+            continue
+        for label in group.findall(
+            "Components/Object[@type='Plant/Diagram.EquipmentTagNameLabel']"
+        ):
+            texts = label.findall("Components/Object[@type='Core/Diagram.Text']")
+            if (
+                len(refs) != 1
+                or refs[0].get("objects") != "#" + object_id
+                or len(texts) != 1
+            ):
+                raise ValueError("Ambiguous label owner")
+            if texts[0].find("Components[@property='Template']") is None:
+                current = _field(texts[0], "Text")
+                if current is None or current.text != expected:
+                    raise ValueError("Stale equipment label")
+                changes[current] = replacement
+    matched = set()
+    for text in root.findall(".//Object[@type='Core/Diagram.Text']"):
+        fragments = text.findall(
+            "Components[@property='Template']/Object/Components[@property='Fragments']/Object"
+        )
+        for fragment in fragments:
+            refs = fragment.findall("References[@property='Object']")
+            if not any(
+                "#" + object_id in ref.get("objects", "").split() for ref in refs
+            ):
+                continue
+            attribute = _field(fragment, "AttributeName")
+            if attribute is None:
+                raise ValueError("Missing label attribute")
+            if attribute.text not in (
+                "TagName",
+                "TagNameSequenceNumber",
+                "TagNamePrefix",
+                "TagNameSuffix",
+            ):
+                continue
+            if attribute.text in ("TagNamePrefix", "TagNameSuffix"):
+                continue
+            current = _field(text, "Text")
+            if (
+                attribute.text != "TagName"
+                or len(fragments) != 1
+                or len(refs) != 1
+                or refs[0].get("objects") != "#" + object_id
+                or current is None
+                or current.text != expected
+            ):
+                raise ValueError("Ambiguous or stale bound label")
+            matched.add(fragment)
+            changes[current] = replacement
+    for ref in root.findall(".//Object[@type='Core/Diagram.AttributeRepresentation']"):
+        if (
+            ref not in matched
+            and ref.findtext("Data[@property='AttributeName']/String")
+            in ("TagName", "TagNameSequenceNumber")
+            and any(
+                "#" + object_id in x.get("objects", "").split()
+                for x in ref.findall("References[@property='Object']")
+            )
+        ):
+            raise ValueError("Unsupported label template")
+    if any(node not in spans for node in changes):
+        raise ValueError("Expected a simple String")
+    chunks = []
+    cursor = 0
+    for node in sorted(changes, key=spans.get):
+        start, end = spans[node]
+        chunks.extend((raw[cursor:start], escape(changes[node]).encode()))
+        cursor = end
+    chunks.append(raw[cursor:])
+    result = b"".join(chunks)
+    _parse(result)
+    return result
+
+
+def validate_dexpi_schema(raw, schema_path):
+    """Raise on a DEXPI 2.0.1 XSD violation. Use the pinned local schema only."""
+    import hashlib
+
+    from lxml import etree
+
+    root, _ = _parse(raw)
+    if _profile(root) != "DEXPI 2.0.1":
+        raise ValueError("Expected DEXPI 2.0.1")
+    with Path(schema_path).open("rb") as stream:
+        schema = stream.read(1024 * 1024)
+        if (
+            stream.read(1)
+            or hashlib.sha256(schema).hexdigest()
+            != "0bd6568b7c52fd59ac4ef6d8547ab2b2aa890c009a3a1bfbc5d7cc18c53b36e6"
+        ):
+            raise ValueError("Expected the official DEXPI 2.0.1 XML schema")
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, load_dtd=False)
+    # Only the hash-pinned XSD uses internal entities for its regex definitions.
+    xsd_parser = etree.XMLParser(
+        resolve_entities="internal", no_network=True, load_dtd=False
+    )
+    validator = etree.XMLSchema(etree.fromstring(schema, xsd_parser))
+    try:
+        validator.assertValid(etree.fromstring(raw, parser))
+    except etree.DocumentInvalid as error:
+        raise ValueError(f"XSD: {error}") from error

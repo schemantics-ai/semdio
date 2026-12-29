@@ -104,11 +104,42 @@ def _block(rows):
         yield {"op": "rename", "id": key, "value": changed}
 
 
-def _diff(original, edited):
+def _diff(original, edited, line_tags=None):
+    # The trusted exporter writes exactly one TEXT directly after each XDATA route.
+    pending = None
+    names = {}
+    seen = set()
     rows = []
     for left, right in zip_longest(_records(original), _records(edited)):
         _check(left and right and left[0] == right[0], "record count or type changed")
         entity = left[0][1]
+        if line_tags is not None and pending is not None:
+            _check(entity == "TEXT", "missing route label")
+            _check(
+                [t for t in left if t[0] != 1] == [t for t in right if t[0] != 1],
+                "route label geometry",
+            )
+            old = [v for c, v in left if c == 1]
+            new = [v for c, v in right if c == 1]
+            group, tag = line_tags[pending]
+            _check(old == [tag] and len(new) == 1, "unexpected route label")
+            value = new[0]
+            if value != tag:
+                _check(
+                    value.strip() and value.isprintable() and "\\U+" not in value,
+                    "invalid route label",
+                )
+            _check(names.setdefault(group, value) == value, "inconsistent line labels")
+            pending = None
+            continue
+        if (
+            line_tags is not None
+            and entity in ("POINT", "LWPOLYLINE")
+            and (1001, "SEMDIO") in left
+        ):
+            pending = next((v for c, v in left if c == 1000), None)
+            _check(pending in line_tags and pending not in seen, "unexpected route")
+            seen.add(pending)
         if left[:2] == [(0, "SECTION"), (2, "HEADER")]:
             _header(left, right)
             continue
@@ -151,13 +182,19 @@ def _diff(original, edited):
             yield from _block(rows)
             rows.clear()
     _check(not rows, "truncated block")
+    if line_tags is not None:
+        _check(pending is None and seen == line_tags.keys(), "missing routes")
+        for group, old in dict(line_tags.values()).items():
+            if names[group] != old:
+                yield {"op": "rename", "id": group, "value": names[group]}
 
 
-def propose_edits(original_path, edited_path):
+def propose_edits(original_path, edited_path, *, review_line_tags=False):
     """Return validated Session commands without modifying either file.
 
     The original and companion must be a trusted pair. Only translations of
-    non-nozzle references and TAG attribute changes are proposed. Re-export
+    non-nozzle references and TAG changes are proposed by default. Enable
+    review_line_tags to propose consistent line group renames. Re-export
     after approval to propagate nozzle and route updates.
     """
     original, edited = Path(original_path), Path(edited_path)
@@ -167,7 +204,13 @@ def propose_edits(original_path, edited_path):
     _check(edited.is_file() and not original.samefile(edited), "separate copy required")
     _check(edited.stat().st_size <= 128 * 1024**2, "oversized copy")
     drawing = open_drawing(original)
-    commands = list(_diff(original, edited))
+    tags = None
+    if review_line_tags:
+        tags = {
+            line["id"]: (line["group"], line["tag"])
+            for line in drawing.records()["connections"]
+        }
+    commands = list(_diff(original, edited, tags))
     if commands:
         Session(drawing).commit(commands)
     return commands

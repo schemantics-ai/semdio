@@ -19,7 +19,7 @@ pub use crate::error::Error;
 pub use crate::ops::{run_line, run_op, OPS};
 pub use crate::registers::registers;
 pub use crate::rules::{check, Finding};
-pub use crate::value::{dump, parse, parse_bytes, Value};
+pub use crate::value::{dump, parse, parse_bytes, parse_strict, Value};
 
 /// `check` as a JSON list of findings.
 pub fn check_value(p: &Value) -> Value {

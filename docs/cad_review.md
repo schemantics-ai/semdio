@@ -32,3 +32,7 @@ A proposal returns a list of validated commands. An unchanged copy yields an emp
 The validator compares ordered DXF group codes and values. It allows narrow writer bookkeeping changes including timestamps, the version GUID, handle seed and the ezdxf subentity owner convention. It rejects changed block shapes, entity order, IDs, units, rotations, line edits, additional graphics and independently moved labels. The model also checks command validity, including duplicate tags. A CAD writer may cause a conflict even if a drawing looks unchanged. Retain the edited copy for manual review in that case.
 
 This check assumes a trusted baseline and does not authenticate authorship. Tests use ezdxf. Qualify each customer's CAD writer separately. Never attach the old companion to the changed DXF or replace the baseline in place.
+
+## Optional line group renames
+
+Pass `review_line_tags=True` to propose changes to the TEXT immediately following each Semdio route. All segments of a line must use the same new label. Any other text or geometry change is rejected. The default continues to reject edited line labels.

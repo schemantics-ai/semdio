@@ -1,0 +1,49 @@
+# Review P&ID XML and verify changes
+
+This local candidate adds XML document tools to the RC.3 API. Install from this checkout with `python -m pip install "./python[exchange,schema]"`. The published alpha has no XML importer.
+
+## Inspect a drawing without a companion JSON
+
+```sh
+python -m semdio.xml_review reference.xml review.html
+```
+
+Open the new HTML file locally. Filter by ID or tag, select a symbol or issue, follow references and inspect the corresponding XML. The generated file embeds the entire source, including any sensitive data. Share it only where the original is allowed. Existing files are never overwritten. Use trusted UTF-8 inputs up to 32 MiB.
+
+```python
+from pathlib import Path
+from semdio.native_xml import inspect_xml, retag_xml, validate_dexpi_schema
+from semdio.xml_graphics import render_svg
+
+source = Path("reference.xml")
+audit = inspect_xml(source)
+print(audit["profile"], audit["segments"], audit["issues"])
+patched = retag_xml(source.read_bytes(), "CentrifugalPump1", "P4711", "P9999")
+validate_dexpi_schema(patched, "DEXPI_XML_Schema.xsd")
+svg, warnings = render_svg(patched)
+print(warnings)
+with Path("revised.svg").open("x", encoding="utf-8") as output:
+    output.write(svg)
+target = Path("revised.xml")
+with target.open("xb") as output:
+    output.write(patched)
+assert inspect_xml(target)["segments"] == audit["segments"]
+```
+
+Use the [reference sheet](https://dexpi.org/specification/2.0.1/html/_static/reference_pid.xml) and [official XSD](https://dexpi.org/specification/2.0.1/html/_static/DEXPI_XML_Schema.xsd) for this example. The validator checks the XSD digest before loading it. It requires the optional schema extra. XML input may not declare a DTD.
+
+## Support boundaries
+
+- **DEXPI 2.0.1** requires Core and Plant imports with the corresponding prefixes and a PlantModel. Edit simple equipment TagName fields with an expected value. Structured numbers can change while preserving separators, prefix and suffix. The editor updates exact single-attribute labels and unambiguous literal equipment labels. Unsupported bindings may reject an edit. Check unbound text and vendor-specific annotations separately. Changes are byte patches to the original XML. Use this workflow on independent documents. A document edit cannot refresh an existing Semdio exchange fingerprint.
+- **Proteus 4.1.1** supports native inspection, offline review and retag_xml for equipment. Simple references to TagName or TagNameAssignmentClass are synchronized. Separate retagging of unbound, composite and custom labels remains outside the profile. To project Semdio JSON use `export_drawing(drawing, folder, formats="proteus")` from `semdio.exchange`. Each sheet unit is interpreted as one mm and Y is inverted. Output includes supported equipment, owned nozzles, valves, fittings, network systems, segments, centerlines and indexed connection points. Unhandled items and signals reject the projection. History, symbol art, rotation and engineering properties do not round-trip. The exporter does not modify an imported Proteus file.
+- **Inspection** indexes XML IDs, enclosing IDs, display tags, local references and explicit segment boundaries. DEXPI references, number syntax and selected Proteus geometry and node fields are checked. An open boundary may be intentional. These checks cannot infer actual plant connectivity or convert arbitrary XML into an editable Semdio Drawing.
+- **Graphics** covers single-sheet primitives, labels, symbol instances and connectors. Fonts, line styles, fills, clipping and unsupported extensions may differ. A sheet without geometry remains searchable in the review page. SVG export requires geometry.
+- **DXF** uses the [existing trusted drawing pair](cad_review.md). To propose a line rename, use `propose_edits(original, edited, review_line_tags=True)`. All segment labels in the group must agree. Review the returned commands before committing them to a Session. Endpoint changes drawn directly in CAD remain unsupported.
+
+## Reproduce the comparison
+
+Run `python -m unittest discover -s tests` and `python tools/check_xml.py SAMPLES PROTEUS`. The checker reads existing local files and never downloads data. Keep external samples outside the source distribution.
+
+- SAMPLES contains the official files above as official_reference_pid.xml and DEXPI_XML_Schema.xsd, plus [a HAZOP sheet](https://github.com/ChemE-as-Code/core/blob/0ba1775ebd9c719a157ad099b34537db4995afc2/examples/safety-hazop/pid/P-01.xml) as cheme_hazop_P-01.xml and [a nozzle layout](https://github.com/ChemE-as-Code/core/blob/0ba1775ebd9c719a157ad099b34537db4995afc2/tests/data/layout_nozzles.xml) as cheme_layout_nozzles.xml. The layout has an invalid model name under the official schema before and after editing. The checker expects that known failure.
+- PROTEUS contains [five training samples](https://github.com/process-intelligence-research/pyDEXPI/tree/802b8d812734e97f1dc9c41ee174acdf0753ff6e/data/dexpi_training_test_cases) C01, C02, C03, E01 and E02. E01 and E02 contain no drawing geometry.
+- The [Proteus schema repository](https://github.com/ProteusXML/proteusxml) lists a 4.1.1 release candidate. Its duplicate Symbol declaration prevented strict XSD compilation in our tests. Proteus validation here covers the emitted XML structure and endpoint coordinates. Third-party CAD interchange and standard certification remain unverified.

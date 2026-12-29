@@ -139,3 +139,27 @@ fn extreme_coordinates_export_finite_midpoints() {
     let reopened = transaction(parse(&dump(&moved).unwrap()).unwrap(), None).unwrap();
     dump(&semdio::drawing::routes(&reopened).unwrap()).unwrap();
 }
+
+#[test]
+fn strict_json_boundary() {
+    use semdio::parse_strict;
+    for invalid in [
+        r#"{"id":1,"id":2}"#,
+        r#"[{"id":1,"\u0069d":2}]"#,
+        r#"{"x":NaN}"#,
+        "Infinity",
+        "-Infinity",
+        "[1e500]",
+        r#""\ud800""#,
+        r#"{"\udfff":1}"#,
+    ] {
+        assert!(parse_strict(invalid).is_err(), "{invalid}");
+    }
+    for level in [127, 128, 129] {
+        let data = format!("{}0{}", "[".repeat(level), "]".repeat(level));
+        assert_eq!(parse_strict(&data).is_ok(), level <= 128);
+    }
+    assert!(parse_strict(PLANT).is_ok());
+    assert!(parse_strict(r#"{"tag":"\ud83d\ude80","x":1.25}"#).is_ok());
+    assert!(parse(r#"{"a":0,"a":NaN}"#).is_ok());
+}

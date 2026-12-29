@@ -4,6 +4,7 @@ import json
 from copy import deepcopy
 
 from .editable import Drawing
+from ._strict import _unique
 from ._integrity import inspect_drawing
 
 
@@ -14,14 +15,6 @@ def _require(ok, message):
 
 def _text(value):
     return isinstance(value, str) and bool(value.strip()) and value.isprintable()
-
-
-def _unique(pairs):
-    result = {}
-    for key, value in pairs:
-        _require(key not in result, f"Repeated field {key}")
-        result[key] = value
-    return result
 
 
 def _decode(raw, format_name, keys):
@@ -60,23 +53,8 @@ class Session:
         return Drawing(json.loads(self._states[self._cursor]))
 
     def commit(self, commands):
-        _require(
-            isinstance(commands, list) and commands,
-            "Expected a nonempty list of commands",
-        )
         d = self.current
-        for i, cmd in enumerate(commands):
-            try:
-                _require(
-                    isinstance(cmd, dict)
-                    and _text(cmd.get("id"))
-                    and _text(cmd.get("op")),
-                    "Missing operation or ID",
-                )
-                opts = {k: v for k, v in cmd.items() if k not in ("id", "op", "value")}
-                d, _ = d.edit(cmd["op"], cmd["id"], cmd.get("value"), **opts)
-            except (KeyError, ValueError, TypeError, IndexError) as exc:
-                raise ValueError(f"Command {i} failed: {exc}") from exc
+        d._run_commands(commands)
         result = _snapshot(d)
         self._states = (self._states[: self._cursor + 1] + [result])[-self._limit - 1 :]
         self._cursor = len(self._states) - 1

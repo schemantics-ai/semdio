@@ -6,7 +6,8 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 
 from . import check
-from .core import add, connect, new
+from .core import add, connect, load_data, new
+from ._strict import parse_strict
 
 VALVES = (
     "control_valve",
@@ -253,8 +254,8 @@ class Drawing:
             if e["streams"] != ["mount"]
         }
 
-    def records(self) -> dict:
-        """Return printable identities and external connections, including direct joints."""
+    def connections(self) -> list[dict]:
+        """Return detached connection rows, excluding nozzle mounts."""
         rows = []
         for uid, path in self.routes().items():
             e = self.plant["lines"][uid]
@@ -272,20 +273,20 @@ class Drawing:
                     target=e["route"].get("targetName", e["targetPort"]),
                 )
             )
-        return deepcopy(
+        return deepcopy(rows)
+
+    def records(self) -> dict:
+        """Return printable identities and external connections, including direct joints."""
+        parts = [
             dict(
-                parts=[
-                    dict(
-                        id=k,
-                        kind=self.plant["objects"][k]["kind"],
-                        position=self.position(k),
-                        drawing=t,
-                    )
-                    for k, t in self.parts.items()
-                ],
-                connections=rows,
+                id=k,
+                kind=self.plant["objects"][k]["kind"],
+                position=self.position(k),
+                drawing=t,
             )
-        )
+            for k, t in self.parts.items()
+        ]
+        return {"parts": deepcopy(parts), "connections": self.connections()}
 
     def validate(self):
         errors = [r for r in check(self.plant) if r["level"] == "error"]
@@ -582,24 +583,66 @@ class Drawing:
         a.pop("targetName", None)
         if "targetName" in b:
             a["targetName"] = b["targetName"]
+        self._tags.discard(self.plant["objects"][key]["tag"])
         del lines[outgoing[0]], self.parts[key], self.plant["objects"][key]
         del self.plant["sheets"]["D01"][key]
         return incoming[0]
 
+    @classmethod
+    def from_json(cls, text: str, *, commands=None):
+        """Open a strict JSON drawing, optionally applying one atomic batch."""
+        plant = load_data(parse_strict(text))
+        try:
+            drawing = cls(plant)
+            if commands is None:
+                drawing.validate()
+            else:
+                drawing._run_commands(commands)
+        except (KeyError, TypeError, IndexError, AttributeError) as exc:
+            raise ValueError("Malformed drawing") from exc
+        return drawing
+
+    def transaction(self, commands):
+        """Return a new drawing. All commands must succeed, in order."""
+        working = Drawing(deepcopy(self.plant))
+        working._run_commands(commands)
+        return working
+
+    def _run_commands(self, commands):
+        # Only call on a private working drawing. Discard it on any failure.
+        if not isinstance(commands, list) or not commands:
+            raise ValueError("Expected a nonempty list of commands")
+        self.validate()
+        for i, cmd in enumerate(commands):
+            try:
+                if not isinstance(cmd, dict) or not all(
+                    isinstance(v, str) and v.strip() and v.isprintable()
+                    for v in (cmd.get("id"), cmd.get("op"))
+                ):
+                    raise ValueError("Missing operation or ID")
+                opts = {k: v for k, v in cmd.items() if k not in ("id", "op", "value")}
+                self._edit_checked(cmd["op"], cmd["id"], cmd.get("value"), **opts)
+            except (KeyError, ValueError, TypeError, IndexError) as exc:
+                raise ValueError(f"Command {i} failed: {exc}") from exc
+
     def edit(self, op: str, key: str, value=None, **options):
         d = Drawing(deepcopy(self.plant))
         d.validate()
+        return d, d._edit_checked(op, key, value, **options)
+
+    def _edit_checked(self, op, key, value, **options):
+        # The previous command's validated output is the next command's input.
         try:
-            selected = d._apply(op, key, value, **options)
+            selected = self._apply(op, key, value, **options)
         except (TypeError, KeyError, IndexError) as exc:
             raise ValueError(f"Invalid {op} command for {key}") from exc
-        if op in ("rename", "nozzle") and key in d.parts:
-            d._sync_tag(key)
-            for k, t in d.parts.items():
+        if op in ("rename", "nozzle") and key in self.parts:
+            self._sync_tag(key)
+            for k, t in self.parts.items():
                 if t.get("owner") == key:
-                    d._sync_tag(k)
-        d.validate()
-        return d, selected
+                    self._sync_tag(k)
+        self.validate()
+        return selected
 
     def _apply(
         self,

@@ -60,9 +60,13 @@ class Parity(unittest.TestCase):
                 next_drawing, _ = current.edit(op, key, **kwargs)
                 current = Drawing(json.loads(json.dumps(next_drawing.plant)))
                 inspect_drawing(current.plant)
-        self.assertEqual(base, drawing.plant)
         if accept:
+            self.assertEqual(drawing.transaction(list(commands)).plant, response)
             self.assertEqual(current.plant, response)
+        else:
+            with self.assertRaises(ValueError):
+                drawing.transaction(list(commands))
+        self.assertEqual(base, drawing.plant)
         return current
 
     def test_basic_edits(self):
