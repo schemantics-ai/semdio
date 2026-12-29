@@ -9,14 +9,41 @@
   <a href="https://pypi.org/project/semdio/0.1.0a1/"><img height="26" alt="PyPI 0.1.0a1" src="docs/pypi.svg"></a>
   <a href="https://crates.io/crates/semdio/0.1.0-alpha.1"><img height="26" alt="crates.io 0.1.0-alpha.1" src="docs/crate.svg"></a>
   <a href="LICENSE"><img height="26" alt="License Apache 2.0" src="docs/license.svg"></a>
-  <a href="#model"><img height="26" alt="Model Plant v1" src="docs/model.svg"></a>
+  <a href="#model"><img height="26" alt="Model JSON" src="docs/model.svg"></a>
 </p>
 
 <p align="center">
-  <a href="examples/first_edit.ipynb"><strong>Open notebook ↗</strong></a>　 ·　 <a href="examples/README.md">Examples</a>　 ·　 <a href="https://docs.rs/semdio/0.1.0-alpha.1/semdio/">Rust API</a>
+  <a href="examples/first_edit.ipynb"><strong>Open notebook</strong></a>　 ·　 <a href="examples/README.md">Examples</a>　 ·　 <a href="https://docs.rs/semdio/0.1.0-alpha.1/semdio/">Rust API</a>
 </p>
 
 <p align="center"><strong>Semdio</strong> · Edit equipment, valves and pipe connections in Python and Rust.</p>
+
+<details>
+<summary><strong>Try with an AI agent</strong> · Copy a prompt to reproduce the demo</summary>
+
+Paste this into a coding agent with terminal access.
+
+```text
+Reproduce the Semdio P&ID demo in a new temporary folder.
+Use Python 3.12+ in a virtual environment with semdio==0.1.0a1.
+Follow examples/first_edit.ipynb at https://github.com/schemantics-ai/semdio
+and write a standalone demo.py using only the synthetic water supply example.
+
+Insert HV-103 on Feed, move T-101 to [140, 100] and rename HV-101 to HV-102.
+Save the model to drawing.json, reload it with Semdio and validate it.
+Assert that nozzle N1 is at [180, 100] and Feed has two connected segments
+through HV-103. Print both connections and the paths to the two files.
+Run the script and report any failed checks.
+```
+
+Expected connections after reopening the file
+
+```text
+Feed   T-101-N1 → HV-103
+Feed   HV-103 → HV-102
+```
+
+</details>
 
 ## Quick start
 
@@ -107,16 +134,16 @@ The tank owns the nozzle. That attachment does not add a second pipe to the regi
 
 ## Model
 
-One sheet · Stable object IDs · Schemantics Plant v1 JSON
+Semdio saves one P&ID sheet in a JSON file. It records equipment positions, which nozzles belong to each tank and where each pipe connects. Rename a valve and the pipe still points to its ID.
 
 <details>
 <summary><strong>File compatibility</strong> · Public alpha</summary>
 
-Semdio models piping and instrumentation diagrams (P&IDs). Python and Rust share the same JSON format.
+Python and Rust share Semdio’s own file format for piping and instrumentation diagrams (P&IDs). Its technical name is **Schemantics Plant v1 JSON**.
 
 | Format | Read | Write |
 | --- | --- | --- |
-| Plant v1 JSON | Yes | Yes |
+| Semdio JSON | Yes | Yes |
 | CSV | No | Connection list via the example above |
 | DEXPI XML and Proteus XML | No | No |
 | DXF and DWG | No | No |
