@@ -16,31 +16,35 @@
   <a href="examples/first_edit.ipynb"><strong>Open notebook</strong></a>　 ·　 <a href="examples/README.md">Examples</a>　 ·　 <a href="https://docs.rs/semdio/0.1.0-alpha.1/semdio/">Rust API</a>
 </p>
 
-<p align="center"><strong>Semdio</strong> · Edit equipment, valves and pipe connections in Python and Rust.</p>
+<p align="center"><strong>Semdio</strong> · Edit a P&amp;ID in Python. Reopen it in Rust. Keep the same object IDs.</p>
 
 <details>
-<summary><strong>Try with an AI agent</strong> · Copy a prompt to reproduce the demo</summary>
+<summary><strong>Use with AI agents</strong> · Install the skill or copy a prompt</summary>
 
-Paste this into a coding agent with terminal access.
+**Install once** in a project that uses Codex, Claude Code or another [Skills CLI](https://github.com/vercel-labs/skills) client.
 
-```text
-Reproduce the Semdio P&ID demo in a new temporary folder.
-Use Python 3.12+ in a virtual environment with semdio==0.1.0a1.
-Follow examples/first_edit.ipynb at https://github.com/schemantics-ai/semdio
-and write a standalone demo.py using only the synthetic water supply example.
-
-Insert HV-103 on Feed, move T-101 to [140, 100] and rename HV-101 to HV-102.
-Save the model to drawing.json, reload it with Semdio and validate it.
-Assert that nozzle N1 is at [180, 100] and Feed has two connected segments
-through HV-103. Print both connections and the paths to the two files.
-Run the script and report any failed checks.
+```sh
+npx skills add schemantics-ai/semdio --skill semdio
 ```
 
-Expected connections after reopening the file
+The [Semdio skill](skills/semdio/SKILL.md) includes a [working example](skills/semdio/scripts/feed.py) and a [drawing checker](skills/semdio/scripts/check_drawing.py). Each script uses Python 3.12+ and the package below.
+
+**Try it without installing the skill.** Paste this into a coding agent with terminal access.
 
 ```text
-Feed   T-101-N1 → HV-103
-Feed   HV-103 → HV-102
+Open https://github.com/schemantics-ai/semdio and read skills/semdio/SKILL.md.
+Use a fresh Python 3.12+ environment with semdio==0.1.0a1.
+Run the synthetic Feed example in a new folder and save drawing.json.
+Reopen it in a separate process. Verify that nozzle N1 is at [180, 100]
+and print both pipe connections through HV-103. Report any failed checks.
+```
+
+**Hand off the saved file** to another agent with the skill.
+
+```text
+Open drawing.json with Semdio. Rename HV-102 to HV-104 using its ID.
+Save a new revision, reload it and verify that both segment IDs and
+all endpoint IDs stayed the same. Show the before and after tags.
 ```
 
 </details>

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Semdio"
+  short_description: "Edit P&ID objects and verify pipe connections"
+  default_prompt: "Use $semdio to insert a valve on Feed and verify the connections after reopening the JSON file."
