@@ -17,6 +17,7 @@ def replay(seed):
     cmd = [
         sys.executable,
         str(Path(__file__).with_name("stress.py")),
+        "--vary-geometry",
         "--seed",
         str(seed),
         "--sequences",
@@ -50,7 +51,11 @@ def main():
             counts.update(report["operations"])
     if len(seeds) != SHARDS or counts.total() != STEPS:
         raise RuntimeError("Incomplete nightly run")
-    print(json.dumps(dict(first_seed=args.seed, steps=counts.total(), operations=counts)))
+    print(
+        json.dumps(
+            {"first_seed": args.seed, "steps": counts.total(), "operations": counts}
+        )
+    )
 
 
 if __name__ == "__main__":

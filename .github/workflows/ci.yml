@@ -40,6 +40,7 @@ jobs:
           accelerated=$!
           python tools/faults.py --models 150
           python tools/stress.py --sequences 10
+          python tools/stress.py --sequences 1 --vary-geometry
           wait "$pure"
           wait "$accelerated"
           python -m coverage combine
