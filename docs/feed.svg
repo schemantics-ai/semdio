@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="330" viewBox="0 0 1060 330" role="img" aria-labelledby="title desc">
+  <title id="title">A tank moves 40 units to the right</title>
+  <desc id="desc">The Feed line follows nozzle N1 from x 140 to x 180. The valve keeps the same ID and its tag changes from HV-101 to HV-102.</desc>
+  <defs>
+    <pattern id="grid" width="18" height="18" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.1" fill="#315261"/>
+    </pattern>
+    <g id="tank" stroke="#e3f2f4" stroke-width="3" stroke-linejoin="round">
+      <path d="M-50-50Q-50-72 0-72T50-50V50Q50 72 0 72T-50 50Z" fill="#153747"/>
+      <path d="M-48 12H48V50Q48 70 0 70T-48 50Z" fill="#1e5362" stroke="none"/>
+      <path d="M-50-48H50M-50 48H50M-35 67V82H-44M35 67V82H44" fill="none"/>
+      <path d="M50-6H62V6H50ZM62-11V11" fill="#112934" stroke="#5ce1c4"/>
+      <g font-size="18" text-anchor="middle" stroke="none" fill="#fff">
+        <text y="-9">T-101</text><text x="68" y="-22" fill="#5ce1c4">N1</text>
+      </g>
+    </g>
+    <g id="valve" stroke="#e3f2f4" stroke-width="3" stroke-linejoin="round" fill="#153747">
+      <path d="M-24-14L24 14V-14L-24 14ZM0 0V-27M-14-27H14"/>
+    </g>
+  </defs>
+  <rect width="1060" height="330" rx="16" fill="#0c2330"/>
+  <rect x="18" y="59" width="1024" height="204" fill="url(#grid)"/>
+  <path d="M530 28V302" stroke="#345463"/>
+  <g font-family="ui-monospace,monospace" font-size="18" fill="#c7dce4">
+    <text x="36" y="40" letter-spacing="2">01 / ORIGINAL</text>
+    <text x="566" y="40" letter-spacing="2" fill="#5ce1c4">02 / AFTER EDIT</text>
+    <g transform="translate(0 166)">
+      <path d="M172 0H424M754 0H954" stroke="#5ce1c4" stroke-width="4"/>
+      <use href="#tank" x="110"/><use href="#valve" x="448"/>
+      <use href="#tank" x="640" opacity=".20"/><use href="#tank" x="692"/><use href="#valve" x="978"/>
+      <path d="M640-90H692L683-96M692-90L683-84" stroke="#ffc46a" stroke-width="2.5" fill="none"/>
+      <text x="706" y="-84" fill="#ffc46a">+40</text>
+      <g text-anchor="middle">
+        <text x="298" y="-16">Feed</text><text x="854" y="-16">Feed</text>
+        <text x="448" y="-43">HV-101</text><text x="978" y="-43" fill="#ffc46a">HV-102</text>
+        <text x="448" y="50">id: valve</text><text x="978" y="50">id: valve</text>
+      </g>
+    </g>
+    <text x="36" y="302">feed.start = <tspan fill="#5ce1c4">[140, 100]</tspan></text>
+    <text x="566" y="302">feed.start = <tspan fill="#5ce1c4">[180, 100]</tspan></text>
+  </g>
+</svg>

@@ -1,0 +1,19 @@
+Schemantics
+Copyright 2026 Trillion Labs
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+The schematic symbols and the Schemantics Draft typefaces in this repository
+are original work of the project and are covered by the same license.
+
+Standards, regulations and manufacturer manuals are cited by identifier, edition
+and link. Their text, tables and figures are not included. Names of standards,
+organizations and products belong to their owners. Their use here identifies
+the referenced document or product and does not imply certification, approval
+or endorsement.
+
+The DEXPI 2.0.1 class and property metadata in schemantics/standards/data/dexpi_2.json
+is derived from the DEXPI Specification 2.0.1, DEXPI Initiative (DEXPI e.V.),
+https://dexpi.org/specification/2.0.1/html/index.html, licensed under CC BY 4.0
+(https://creativecommons.org/licenses/by/4.0/). It was converted to JSON and reduced
+to names and structure.

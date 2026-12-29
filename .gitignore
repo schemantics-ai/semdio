@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.py[cod]
+/rust/target/
+/python/dist/
+.DS_Store
+/out/

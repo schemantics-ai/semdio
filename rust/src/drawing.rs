@@ -1,0 +1,972 @@
+//! Editable single-sheet projection over Plant v1. Keep unknown fields intact.
+use crate::{check, value::Map, Error, Value};
+use std::collections::{BTreeMap, BTreeSet};
+type Result<T> = std::result::Result<T, Error>;
+const VALVES: [&str; 7] = [
+    "control_valve",
+    "gate_valve",
+    "ball_valve",
+    "globe_valve",
+    "check_valve",
+    "butterfly_valve",
+    "angle_valve",
+];
+fn invalid(path: &str, reason: &str) -> Error {
+    Error::Findings(vec![Value::Object(Map::from([
+        ("path".into(), Value::str(path)),
+        ("message".into(), Value::str(reason)),
+        ("level".into(), Value::str("error")),
+    ]))])
+}
+fn field<'a>(v: &'a Value, k: &str) -> Result<&'a Value> {
+    v.as_object()
+        .and_then(|m| m.get(k))
+        .ok_or_else(|| invalid(k, "Required field missing"))
+}
+fn text<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    field(v, k)?
+        .as_str()
+        .ok_or_else(|| invalid(k, "Expected text"))
+}
+fn map(v: &Value) -> Result<&Map> {
+    v.as_object().ok_or(Error::Structure)
+}
+fn at<'a>(mut v: &'a mut Value, path: &[&str]) -> Result<&'a mut Value> {
+    for k in path {
+        let Value::Object(m) = v else {
+            return Err(Error::Structure);
+        };
+        v = m
+            .get_mut(*k)
+            .ok_or_else(|| invalid(k, "Unknown field or ID"))?;
+    }
+    Ok(v)
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Point(f64, f64);
+impl Point {
+    fn read(v: &Value) -> Result<Self> {
+        let a = v.as_array().ok_or(Error::Structure)?;
+        let num = |i| match a.get(i) {
+            Some(Value::Int(x)) if x.unsigned_abs() <= 1 << 53 => Ok(*x as f64),
+            Some(Value::Float(x)) if x.is_finite() => Ok(*x),
+            _ => Err(Error::Structure),
+        };
+        Ok(Self(num(0)?, num(1)?))
+    }
+    fn pair(v: &Value) -> Result<Self> {
+        if v.as_array().is_none_or(|a| a.len() != 2) {
+            return Err(Error::Structure);
+        }
+        Self::read(v)
+    }
+    fn plus(self, b: Self) -> Self {
+        Self(self.0 + b.0, self.1 + b.1)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ObjectId<'a>(&'a str);
+struct Nozzle<'a> {
+    owner: ObjectId<'a>,
+    name: &'a str,
+    offset: Point,
+}
+#[derive(Clone, Copy)]
+struct PortRef<'a> {
+    object: ObjectId<'a>,
+    socket: &'a str,
+}
+struct Segment<'a> {
+    ends: [PortRef<'a>; 2],
+}
+struct Graph<'a> {
+    sheet: &'a Value,
+    segments: BTreeMap<&'a str, Segment<'a>>,
+    nozzles: BTreeMap<ObjectId<'a>, Nozzle<'a>>,
+}
+fn alias(s: &str, id: &str) -> String {
+    if s.is_empty() {
+        return id.to_string();
+    }
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+fn part<'a>(objects: &'a Value, id: &str) -> Result<&'a Value> {
+    field(field(objects, id)?, "drawing")
+}
+impl<'a> Graph<'a> {
+    fn read(p: &'a Value) -> Result<Self> {
+        Self::read_with_ports(p, false)
+    }
+    fn read_with_ports(p: &'a Value, index_ports: bool) -> Result<Self> {
+        let errors: Vec<_> = check(p)
+            .into_iter()
+            .filter(|f| f.is_error())
+            .map(|f| f.to_value())
+            .collect();
+        if !errors.is_empty() {
+            return Err(Error::Findings(errors));
+        }
+        let objects = field(p, "objects")?;
+        let sheets = field(p, "sheets")?;
+        if map(sheets)?.len() != 1 {
+            return Err(invalid("sheets", "Expected single sheet D01"));
+        }
+        let sheet = field(sheets, "D01")?;
+
+        let mut segments = BTreeMap::new();
+        let mut nozzles = BTreeMap::new();
+        let mut names = BTreeSet::new();
+        let mut sockets = BTreeSet::new();
+        let mut mounts = BTreeMap::new();
+        for (k, obj) in map(objects)? {
+            let id = ObjectId(k);
+            let pos = Point::read(field(sheet, k)?)?;
+
+            let d = field(obj, "drawing")?;
+            let tag = text(d, "tag")?;
+            let stored = text(obj, "tag")?;
+            if stored != tag || tag.is_empty() {
+                let key = alias(tag, k);
+                if stored != key
+                    && !stored
+                        .strip_prefix(&format!("{key}_{k}_"))
+                        .is_some_and(|v| !v.is_empty() && v.bytes().all(|c| c.is_ascii_digit()))
+                {
+                    return Err(invalid(k, "Tag conflicts with drawing"));
+                }
+            }
+            let group = text(d, "group")?;
+            let kind = text(obj, "kind")?;
+            if VALVES.contains(&kind) != (group == "valve")
+                || (group == "nozzle" && kind != "nozzle")
+                || (kind == "nozzle" && !matches!(group, "nozzle" | "fitting"))
+            {
+                return Err(invalid(k, "Kind conflicts with drawing group"));
+            }
+            if group == "valve"
+                && map(d)?.contains_key("state")
+                && !matches!(text(d, "state")?, "FC" | "FO" | "FL" | "")
+            {
+                return Err(invalid(k, "Invalid valve state"));
+            }
+            if group == "nozzle" {
+                let owner = ObjectId(text(d, "owner")?);
+                let parent = part(objects, owner.0)?;
+                let name = text(d, "name")?;
+                let offset = Point::pair(field(d, "offset")?)?;
+                let bits = |x: f64| if x == 0.0 { 0 } else { x.to_bits() };
+                if text(parent, "group")? != "equipment"
+                    || name.trim().is_empty()
+                    || !names.insert((owner, name))
+                    || !sockets.insert((owner, bits(pos.0), bits(pos.1)))
+                    || tag != format!("{}-{name}", text(parent, "tag")?)
+                    || Point::read(field(sheet, owner.0)?)?.plus(offset) != pos
+                {
+                    return Err(invalid(k, "Invalid nozzle owner, name or position"));
+                }
+                mounts.insert(format!("bind_{k}"), (owner.0, k.as_str()));
+                nozzles.insert(
+                    id,
+                    Nozzle {
+                        owner,
+                        name,
+                        offset,
+                    },
+                );
+            }
+        }
+        for (k, line) in map(field(p, "lines")?)? {
+            let [stream] = field(line, "streams")?
+                .as_array()
+                .ok_or(Error::Structure)?
+                .as_slice()
+            else {
+                return Err(invalid(k, "Expected a single line group"));
+            };
+            let stream = stream.as_str().ok_or(Error::Structure)?;
+            let a = text(line, "start")?;
+            let b = text(line, "end")?;
+            if stream == "mount" {
+                if !mounts
+                    .remove(k)
+                    .is_some_and(|pair| pair == (a, b) || pair == (b, a))
+                    || map(line)?.contains_key("route")
+                {
+                    return Err(invalid(k, "Unexpected nozzle attachment"));
+                }
+                continue;
+            }
+            let g = field(field(field(p, "streams")?, stream)?, "drawing")?;
+            if text(g, "mode")? != text(line, "mode")? {
+                return Err(invalid(k, "Incompatible stream mode"));
+            }
+            valid_tag(field(g, "tag")?)?;
+            if index_ports {
+                segments.insert(
+                    k.as_str(),
+                    Segment {
+                        ends: [
+                            PortRef {
+                                object: ObjectId(a),
+                                socket: text(line, "sourcePort")?,
+                            },
+                            PortRef {
+                                object: ObjectId(b),
+                                socket: text(line, "targetPort")?,
+                            },
+                        ],
+                    },
+                );
+            }
+            let route = map(line)?
+                .get("route")
+                .ok_or_else(|| invalid(k, "Missing route"))?;
+            if let Some(tol) = map(route)?.get("skewTolerance") {
+                if !(0.0..=1.0).contains(&number(tol)?) {
+                    return Err(invalid(k, "Expected a skew ratio"));
+                }
+            }
+            for xy in field(route, "via")?.as_array().ok_or(Error::Structure)? {
+                Point::pair(xy)?;
+            }
+            for (id, side, label) in [(a, "start", "sourceName"), (b, "end", "targetName")] {
+                let offset = Point::pair(field(route, side)?)?;
+                if text(part(objects, id)?, "group")? == "equipment" {
+                    return Err(invalid(k, "Connect equipment through a nozzle"));
+                }
+                if let Some(n) = nozzles.get(&ObjectId(id)) {
+                    if offset != Point(0., 0.)
+                        || map(route)?
+                            .get(label)
+                            .is_some_and(|v| v.as_str() != Some(n.name))
+                    {
+                        return Err(invalid(k, "Route endpoint conflicts with nozzle"));
+                    }
+                }
+            }
+        }
+        if let Some((k, _)) = mounts.first_key_value() {
+            return Err(invalid(k, "Missing nozzle attachment"));
+        }
+        Ok(Self {
+            sheet,
+            nozzles,
+            segments,
+        })
+    }
+}
+fn place(p: &mut Value, id: &str, pt: Point) -> Result<()> {
+    let Value::Array(coords) = at(p, &["sheets", "D01", id])? else {
+        return Err(Error::Structure);
+    };
+    let [x, y, ..] = coords.as_mut_slice() else {
+        return Err(Error::Structure);
+    };
+    *x = Value::Float(pt.0);
+    *y = Value::Float(pt.1);
+    Ok(())
+}
+fn set_tag(p: &mut Value, id: &str, tag: &str) -> Result<()> {
+    *at(p, &["objects", id, "tag"])? = Value::Str(alias(tag, id));
+    *at(p, &["objects", id, "drawing", "tag"])? = Value::str(tag);
+    Ok(())
+}
+fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
+    let k = text(cmd, "id")?;
+    let id = ObjectId(k);
+    match text(cmd, "op")? {
+        "remove_inline" => {
+            Graph::read(p)?;
+            return remove_inline(p, k);
+        }
+        "branch" | "reconnect" => return link(p, cmd),
+        _ => {}
+    }
+    let graph = Graph::read(p)?;
+    let value = field(cmd, "value")?;
+    let stream = map(field(p, "streams")?)?.contains_key(k);
+    let op = text(cmd, "op")?;
+    if let Some(n) = graph.nozzles.get(&id) {
+        let parent = part(field(p, "objects")?, n.owner.0)?;
+        match op {
+            "slide" => {
+                let d = part(field(p, "objects")?, k)?;
+                let v = number(value)?;
+                if v.abs() > number(field(d, "limit")?)? {
+                    return Err(invalid(k, "Outside equipment"));
+                }
+                let offset = match field(d, "axis")? {
+                    Value::Int(0) => Point(v, n.offset.1),
+                    Value::Int(1) => Point(n.offset.0, v),
+                    _ => return Err(Error::Structure),
+                };
+                let pos = Point::read(field(graph.sheet, n.owner.0)?)?.plus(offset);
+                *at(p, &["objects", k, "drawing", "offset"])? = offset.value();
+                place(p, k, pos)?;
+            }
+            "nozzle" => {
+                let name = valid_tag(value)?;
+                let tag = format!("{}-{name}", text(parent, "tag")?);
+                *at(p, &["objects", k, "drawing", "name"])? = value.clone();
+                set_tag(p, k, &tag)?;
+                for line in mutable(p, &["lines"])?.values_mut() {
+                    if !map(line)?.contains_key("route") {
+                        continue;
+                    }
+                    for (side, label) in [("start", "sourceName"), ("end", "targetName")] {
+                        if text(line, side)? == k {
+                            mutable(line, &["route"])?.insert(label.into(), value.clone());
+                        }
+                    }
+                }
+            }
+            _ => return Err(invalid(k, "Use a nozzle command")),
+        }
+        return Ok(());
+    }
+    if (!map(graph.sheet)?.contains_key(k) && !stream) || k == "mount" {
+        return Err(invalid(k, "Select an editable object or stream"));
+    }
+    match op {
+        "state" | "replace"
+            if !stream && text(part(field(p, "objects")?, k)?, "group")? == "valve" =>
+        {
+            if op == "replace" {
+                if !value.as_str().is_some_and(|kind| VALVES.contains(&kind)) {
+                    return Err(invalid(k, "Unknown valve kind"));
+                }
+                *at(p, &["objects", k, "kind"])? = value.clone();
+            } else {
+                mutable(p, &["objects", k, "drawing"])?.insert("state".into(), value.clone());
+            }
+        }
+        "offset" | "insert" | "split" if stream => return edit_route(p, cmd),
+        "rename" => {
+            let tag = value.as_str().ok_or(Error::Structure)?;
+            if tag.trim().is_empty() || tag.chars().any(char::is_control) {
+                return Err(invalid(k, "Invalid tag"));
+            }
+            for group in ["objects", "streams"] {
+                for (other, obj) in map(field(p, group)?)? {
+                    if other != k
+                        && !(group == "streams" && other == "mount")
+                        && text(field(obj, "drawing")?, "tag")? == tag
+                    {
+                        return Err(invalid(k, "Duplicate tag"));
+                    }
+                }
+            }
+            if stream {
+                *at(p, &["streams", k, "drawing", "tag"])? = value.clone()
+            } else {
+                let children: Vec<_> = graph
+                    .nozzles
+                    .iter()
+                    .filter(|(_, n)| n.owner == id)
+                    .map(|(child, n)| (child.0.to_owned(), n.name.to_owned()))
+                    .collect();
+                set_tag(p, k, tag)?;
+                for (child, name) in children {
+                    set_tag(p, &child, &format!("{tag}-{name}"))?;
+                }
+            }
+        }
+        _ => return Err(invalid(k, "Unsupported drawing operation")),
+    }
+    Ok(())
+}
+/// A move only changes coordinates. Validate the complete source once, then
+/// check every affected coordinate and nozzle pair, even for overwritten moves.
+/// Coincident objects on different owners are warnings in the Plant contract.
+fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
+    let graph = Graph::read(p)?;
+    let streams = map(field(p, "streams")?)?;
+    let mut owned: BTreeMap<ObjectId, Vec<(&str, Point)>> = BTreeMap::new();
+    for (id, n) in &graph.nozzles {
+        owned.entry(n.owner).or_default().push((id.0, n.offset));
+    }
+    let mut updates = BTreeMap::new();
+    let mut sockets = BTreeSet::new();
+    for cmd in commands {
+        let k = text(cmd, "id")?;
+        let id = ObjectId(k);
+        if !map(graph.sheet)?.contains_key(k)
+            || graph.nozzles.contains_key(&id)
+            || streams.contains_key(k)
+            || k == "mount"
+        {
+            return Err(invalid(k, "Move an object or a nozzle owner"));
+        }
+        let pos = Point::pair(field(cmd, "value")?)?;
+        check_position(k, pos)?;
+        updates.insert(k.to_owned(), pos);
+        if let Some(children) = owned.get(&id) {
+            sockets.clear();
+            for &(child, offset) in children {
+                let point = pos.plus(offset);
+                check_position(child, point)?;
+                // Rounding at large coordinates can collapse distinct offsets.
+                if !sockets.insert((point.0.to_bits(), point.1.to_bits())) {
+                    return Err(invalid(child, "Invalid nozzle owner, name or position"));
+                }
+                updates.insert(child.to_owned(), point);
+            }
+        }
+    }
+    for (k, pt) in updates {
+        place(p, &k, pt)?;
+    }
+    Ok(())
+}
+
+fn check_position(id: &str, pt: Point) -> Result<()> {
+    if !pt.0.is_finite() || !pt.1.is_finite() || pt.0 <= 0.0 || pt.1 <= 0.0 {
+        return Err(invalid(
+            id,
+            "Sheet coordinate must be a finite positive number.",
+        ));
+    }
+    Ok(())
+}
+
+/// Own the input so no partially applied revision can escape on failure.
+pub fn transaction(mut plant: Value, commands: Option<Value>) -> Result<Value> {
+    let mut validated = false;
+    if let Some(commands) = commands {
+        let mut rest = commands.as_array().ok_or(Error::Structure)?.as_slice();
+        while let Some((cmd, next)) = rest.split_first() {
+            if text(cmd, "op")? == "move" {
+                let count = 1 + next
+                    .iter()
+                    .take_while(|cmd| text(cmd, "op").ok() == Some("move"))
+                    .count();
+                move_batch(&mut plant, &rest[..count])?;
+                rest = &rest[count..];
+                validated = true;
+            } else {
+                apply(&mut plant, cmd)?;
+                rest = next;
+                validated = false;
+            }
+        }
+    }
+    if !validated {
+        Graph::read(&plant)?;
+    }
+    Ok(plant)
+}
+
+fn number(v: &Value) -> Result<f64> {
+    match v {
+        Value::Int(x) if x.unsigned_abs() <= 1 << 53 => Ok(*x as f64),
+        Value::Float(x) if x.is_finite() => Ok(*x),
+        _ => Err(Error::Structure),
+    }
+}
+fn valid_tag(v: &Value) -> Result<&str> {
+    v.as_str()
+        .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+        .ok_or_else(|| invalid("value", "Invalid tag"))
+}
+fn mutable<'a>(p: &'a mut Value, path: &[&str]) -> Result<&'a mut Map> {
+    if let Value::Object(m) = at(p, path)? {
+        Ok(m)
+    } else {
+        Err(Error::Structure)
+    }
+}
+impl Point {
+    fn value(self) -> Value {
+        Value::Array(vec![Value::Float(self.0), Value::Float(self.1)])
+    }
+    fn scaled(self, k: f64) -> Self {
+        Self(self.0 * k, self.1 * k)
+    }
+}
+fn path(p: &Value, line: &Value) -> Result<Vec<Point>> {
+    let sheet = field(field(p, "sheets")?, "D01")?;
+    let r = field(line, "route")?;
+    let end = |key| -> Result<Point> {
+        Ok(Point::read(field(sheet, text(line, key)?)?)?.plus(Point::pair(field(r, key)?)?))
+    };
+    let tol = map(r)?
+        .get("skewTolerance")
+        .map(number)
+        .transpose()?
+        .unwrap_or(0.);
+    if !(0.0..=1.0).contains(&tol) {
+        return Err(invalid("skewTolerance", "Expected a ratio"));
+    }
+    let mut pts = vec![end("start")?];
+    for via in field(r, "via")?.as_array().ok_or(Error::Structure)? {
+        pts.push(Point::pair(via)?)
+    }
+    pts.push(end("end")?);
+    let mut out = vec![pts[0]];
+    for (i, pair) in pts.windows(2).enumerate() {
+        let (Point(x, y), Point(u, v)) = (pair[0], pair[1]);
+        let (dx, dy) = ((x - u).abs(), (y - v).abs());
+        if dx.min(dy) > dx.max(dy) * tol {
+            let horiz = dx >= dy;
+            if pts.len() == 2 {
+                let (mx, my) = (x.midpoint(u), y.midpoint(v));
+                out.extend(if horiz {
+                    [Point(mx, y), Point(mx, v)]
+                } else {
+                    [Point(x, my), Point(u, my)]
+                });
+            } else {
+                out.push(if horiz == (i == 0) {
+                    Point(u, y)
+                } else {
+                    Point(x, v)
+                })
+            }
+        }
+        if out.last() != Some(&pair[1]) {
+            out.push(pair[1]);
+        }
+    }
+    Ok(out)
+}
+fn fresh(prefix: &str, keys: &BTreeSet<&str>) -> String {
+    let mut i = keys.len();
+    while keys.contains(format!("{prefix}{i}").as_str()) {
+        i += 1;
+    }
+    format!("{prefix}{i}")
+}
+fn edit_route(p: &mut Value, cmd: &Value) -> Result<()> {
+    let k = text(cmd, "id")?;
+    let lid = text(cmd, "line")?;
+    let e = field(field(p, "lines")?, lid)?;
+    let value = field(cmd, "value")?;
+    if field(e, "streams")?
+        .as_array()
+        .and_then(|a| a.first())
+        .and_then(Value::as_str)
+        != Some(k)
+    {
+        return Err(invalid(lid, "Wrong stream"));
+    }
+    let pts = path(p, e)?;
+    let Value::Int(index) = field(cmd, "segment")? else {
+        return Err(Error::Structure);
+    };
+    let i = usize::try_from(*index).map_err(|_| Error::Structure)?;
+    if i >= pts.len() - 1 {
+        return Err(invalid(lid, "Invalid segment"));
+    }
+    let (a, b) = (pts[i], pts[i + 1]);
+    let delta = Point(b.0 - a.0, b.1 - a.1);
+    let length = (delta.0 * delta.0 + delta.1 * delta.1).sqrt();
+    if length < 60. || !length.is_finite() {
+        return Err(invalid(lid, "Segment too short"));
+    }
+    let dir = Point(delta.0 / length, delta.1 / length);
+    let mut before: Vec<_> = pts[1..i + 1].iter().map(|x| x.value()).collect();
+    let after = pts[i + 1..pts.len() - 1].iter().map(|x| x.value());
+    if text(cmd, "op")? == "offset" {
+        let v = number(value)?;
+        if v == 0. {
+            return Err(invalid(lid, "Zero offset"));
+        }
+        let shift = if delta.0.abs() < delta.1.abs() {
+            Point(v, 0.)
+        } else {
+            Point(0., v)
+        };
+        let (c, h) = (a.plus(dir.scaled(20.)), b.plus(dir.scaled(-20.)));
+        before.extend([c, c.plus(shift), h.plus(shift), h].map(Point::value));
+        before.extend(after);
+        *at(p, &["lines", lid, "route", "via"])? = Value::Array(before);
+        return Ok(());
+    }
+    let split = text(cmd, "op")? == "split";
+    let kind = if split {
+        "pipe_tee"
+    } else if map(cmd)?.contains_key("kind") {
+        text(cmd, "kind")?
+    } else {
+        "gate_valve"
+    };
+    if length < 100. || text(e, "mode")? != "pipe" || (!split && !VALVES.contains(&kind)) {
+        return Err(invalid(lid, "Invalid insertion"));
+    }
+    let tag = valid_tag(value)?;
+    let mut keys = BTreeSet::new();
+    for group in ["objects", "streams"] {
+        for (id, obj) in map(field(p, group)?)? {
+            if group == "streams" && id == "mount" {
+                continue;
+            }
+            keys.insert(id.as_str());
+            if text(field(obj, "drawing")?, "tag")? == tag {
+                return Err(invalid(id, "Duplicate tag"));
+            }
+        }
+    }
+    let uid = fresh("NEW", &keys);
+    let tail_id = fresh(
+        "edge",
+        &map(field(p, "lines")?)?
+            .keys()
+            .map(String::as_str)
+            .collect(),
+    );
+    let mut tail = e.clone();
+    let off = dir.scaled(if split { 0. } else { 24. });
+    let mid = a.plus(b).scaled(0.5);
+    // Use the same atan2 implementation for native and WASM, even at rounding ties.
+    let angle = (libm::atan2(delta.1, delta.0).to_degrees() * 1e9).round() / 1e9;
+    let d = Map::from([
+        (
+            "group".into(),
+            Value::str(if split { "junction" } else { "valve" }),
+        ),
+        ("tag".into(), value.clone()),
+        ("angle".into(), Value::Float(angle)),
+        ("width".into(), Value::Int(48)),
+        ("height".into(), Value::Int(36)),
+        ("added".into(), Value::Bool(true)),
+        ("state".into(), Value::str("")),
+    ]);
+    let valve = Map::from([
+        ("drawing".into(), Value::Object(d)),
+        ("kind".into(), Value::str(kind)),
+        ("tag".into(), Value::Str(alias(tag, &uid))),
+        ("model".into(), Value::str("generic")),
+        (
+            "ports".into(),
+            Value::Array(if split {
+                vec![Value::str("in"), Value::str("out"), Value::str("branch")]
+            } else {
+                vec![Value::str("in"), Value::str("out")]
+            }),
+        ),
+        ("refs".into(), Value::Array(vec![])),
+        ("values".into(), Value::Object(Map::new())),
+    ]);
+    mutable(p, &["objects"])?.insert(uid.clone(), Value::Object(valve));
+    mutable(p, &["sheets", "D01"])?.insert(
+        uid.clone(),
+        Value::Array(vec![
+            Value::Float(mid.0),
+            Value::Float(mid.1),
+            Value::Int(0),
+        ]),
+    );
+    let head = at(p, &["lines", lid])?;
+    *at(head, &["end"])? = Value::str(&uid);
+    *at(head, &["targetPort"])? = Value::str("in");
+    *at(head, &["route", "end"])? = off.scaled(-1.).value();
+    *at(head, &["route", "via"])? = Value::Array(before);
+    *at(&mut tail, &["start"])? = Value::str(&uid);
+    *at(&mut tail, &["sourcePort"])? = Value::str("out");
+    *at(&mut tail, &["route", "start"])? = off.value();
+    *at(&mut tail, &["route", "via"])? = Value::Array(after.collect());
+    if map(field(head, "route")?)?.contains_key("targetName") {
+        *at(head, &["route", "targetName"])? = Value::str("in");
+        mutable(&mut tail, &["route"])?.insert("sourceName".into(), Value::str("out"));
+    } else {
+        mutable(&mut tail, &["route"])?.remove("sourceName");
+    }
+    mutable(p, &["lines"])?.insert(tail_id, tail);
+    Ok(())
+}
+
+/// Resolved physical routes, keyed by stable segment ID.
+pub fn routes(plant: &Value) -> Result<Value> {
+    Graph::read(plant)?;
+    let mut routes = Map::new();
+    for (key, line) in map(field(plant, "lines")?)? {
+        if map(line)?.contains_key("route") {
+            routes.insert(
+                key.clone(),
+                Value::Array(path(plant, line)?.into_iter().map(Point::value).collect()),
+            );
+        }
+    }
+    Ok(Value::Object(routes))
+}
+
+/// A new connection requires a declared, unoccupied socket. The legacy
+/// equipment-to-nozzle relation never consumes a process socket.
+fn socket(graph: &Graph, p: &Value, id: &str, port: &str) -> Result<String> {
+    let obj = field(field(p, "objects")?, id)?;
+    let d = field(obj, "drawing")?;
+    let role = text(d, "group")?;
+    if role == "equipment"
+        || !field(obj, "ports")?
+            .as_array()
+            .ok_or(Error::Structure)?
+            .iter()
+            .any(|v| v.as_str() == Some(port))
+    {
+        return Err(invalid(id, "Choose an available declared socket"));
+    }
+    if graph
+        .segments
+        .values()
+        .flat_map(|s| s.ends)
+        .any(|end| end.object.0 == id && (role == "nozzle" || end.socket == port))
+    {
+        return Err(invalid(id, "Port is occupied"));
+    }
+    Ok(if role == "nozzle" {
+        text(d, "name")?
+    } else {
+        port
+    }
+    .to_owned())
+}
+// A route owns the sheet-space offset while connected. Park it on the
+// object while the socket is vacant, so moves and JSON reloads preserve it.
+// Nozzles carry their own placement and name independently of any route.
+fn take_contact(
+    p: &mut Value,
+    id: &str,
+    port: &str,
+    default_name: String,
+) -> Result<(String, Value)> {
+    let drawing = mutable(p, &["objects", id, "drawing"])?;
+    let default = (default_name, Point(0., 0.).value());
+    if drawing.get("group").and_then(Value::as_str) == Some("nozzle") {
+        return Ok(default);
+    }
+    let Some(cache) = drawing.get_mut("vacantSockets") else {
+        return Ok(default);
+    };
+    let Value::Object(records) = cache else {
+        return Err(invalid(id, "Invalid vacant sockets"));
+    };
+    let Some(entry) = records.remove(port) else {
+        return Ok(default);
+    };
+    if records.is_empty() {
+        drawing.remove("vacantSockets");
+    }
+    let offset = field(&entry, "offset")?;
+    Point::pair(offset)?;
+    Ok((text(&entry, "name")?.to_owned(), offset.clone()))
+}
+
+fn park_contact(
+    p: &mut Value,
+    id: &str,
+    key: &str,
+    side: &str,
+    attr: &str,
+    name: &str,
+) -> Result<()> {
+    let edge = field(field(p, "lines")?, key)?;
+    let port = text(edge, attr)?.to_owned();
+    let route = field(edge, "route")?;
+    let label = map(route)?
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| Value::str(&port));
+    let offset = field(route, side)?.clone();
+    let drawing = mutable(p, &["objects", id, "drawing"])?;
+    let cache = drawing
+        .entry("vacantSockets".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Value::Object(records) = cache else {
+        return Err(invalid(id, "Invalid vacant sockets"));
+    };
+    if records.contains_key(&port) {
+        return Err(invalid(id, "Socket already marked vacant"));
+    }
+    records.insert(
+        port,
+        Value::Object(Map::from([
+            ("name".into(), label),
+            ("offset".into(), offset),
+        ])),
+    );
+    Ok(())
+}
+
+fn link(p: &mut Value, cmd: &Value) -> Result<()> {
+    let k = text(cmd, "id")?;
+    let target = text(cmd, "value")?;
+    let port = text(cmd, "port")?;
+    let graph = Graph::read_with_ports(p, true)?;
+    let label = socket(&graph, p, target, port)?;
+    if text(cmd, "op")? == "branch" {
+        let lid = text(cmd, "line")?;
+        let g = text(cmd, "group")?;
+        if k == target
+            || map(field(p, "lines")?)?.contains_key(lid)
+            || text(field(field(p, "objects")?, k)?, "kind")? != "pipe_tee"
+        {
+            return Err(invalid(k, "Expected a tee and fresh line ID"));
+        }
+        let source_label = socket(&graph, p, k, "branch")?;
+        let stream = field(field(p, "streams")?, g)?;
+        if text(field(stream, "drawing")?, "mode")? != "pipe" {
+            return Err(invalid(g, "Expected a pipe group"));
+        }
+        let medium = field(stream, "medium")?.clone();
+        let (source_label, start) = take_contact(p, k, "branch", source_label)?;
+        let (label, end) = take_contact(p, target, port, label)?;
+        let route = Value::Object(Map::from([
+            ("start".into(), start),
+            ("end".into(), end),
+            ("via".into(), Value::Array(vec![])),
+            ("sourceName".into(), Value::Str(source_label)),
+            ("targetName".into(), Value::Str(label)),
+            ("review".into(), Value::str("Verify new branch")),
+        ]));
+        let edge = Value::Object(Map::from([
+            ("start".into(), Value::str(k)),
+            ("end".into(), Value::str(target)),
+            ("sourcePort".into(), Value::str("branch")),
+            ("targetPort".into(), Value::str(port)),
+            ("streams".into(), Value::Array(vec![Value::str(g)])),
+            ("mode".into(), Value::str("pipe")),
+            ("medium".into(), medium),
+            ("route".into(), route),
+        ]));
+        mutable(p, &["lines"])?.insert(lid.to_owned(), edge);
+    } else {
+        let side = text(cmd, "side")?;
+        let (attr, name, opposite) = match side {
+            "start" => ("sourcePort", "sourceName", "end"),
+            "end" => ("targetPort", "targetName", "start"),
+            _ => return Err(invalid(k, "Select start or end")),
+        };
+        let old_id = text(field(field(p, "lines")?, k)?, side)?.to_owned();
+        let old = field(field(p, "objects")?, &old_id)?;
+        let role = text(field(old, "drawing")?, "group")?;
+        let pending = role == "boundary"
+            && map(field(old, "drawing")?)?
+                .get("resolution")
+                .and_then(Value::as_str)
+                == Some("unresolved");
+        if pending
+            && graph
+                .segments
+                .values()
+                .flat_map(|s| s.ends)
+                .filter(|end| end.object.0 == old_id)
+                .count()
+                != 1
+        {
+            return Err(invalid(k, "Shared pending endpoint"));
+        }
+        let old_port = text(field(field(p, "lines")?, k)?, attr)?;
+        let free = !pending
+            && role != "nozzle"
+            && graph
+                .segments
+                .values()
+                .flat_map(|s| s.ends)
+                .filter(|end| end.object.0 == old_id && end.socket == old_port)
+                .count()
+                == 1;
+        if free {
+            park_contact(p, &old_id, k, side, attr, name)?;
+        }
+        let (label, offset) = take_contact(p, target, port, label)?;
+        let e = at(p, &["lines", k])?;
+        if text(e, opposite)? == target || !map(e)?.contains_key("route") {
+            return Err(invalid(k, "Invalid reconnection"));
+        }
+        *at(e, &[side])? = Value::str(target);
+        *at(e, &[attr])? = Value::str(port);
+        *at(e, &["route", side])? = offset;
+        let route = mutable(e, &["route"])?;
+        route.insert(name.into(), Value::Str(label));
+        let earlier = route.get("review").and_then(Value::as_str).unwrap_or("");
+        let review = format!("Verify reconnection of {side} from {old_id}. {earlier}");
+        route.insert("review".into(), Value::Str(review));
+        if pending {
+            let removed = mutable(p, &["objects"])?
+                .remove(&old_id)
+                .ok_or(Error::Structure)?;
+            let placement = mutable(p, &["sheets", "D01"])?
+                .remove(&old_id)
+                .ok_or(Error::Structure)?;
+            let data = mutable(p, &["lines", k, "route"])?;
+            let Value::Array(history) = data
+                .entry("resolvedEndpoints".to_owned())
+                .or_insert_with(|| Value::Array(vec![]))
+            else {
+                return Err(Error::Structure);
+            };
+            history.push(Value::Object(Map::from([
+                ("id".into(), Value::Str(old_id)),
+                ("object".into(), removed),
+                ("placement".into(), placement),
+                ("side".into(), Value::str(side)),
+            ])));
+        }
+    }
+    Ok(())
+}
+
+fn remove_inline(p: &mut Value, id: &str) -> Result<()> {
+    let obj = field(field(p, "objects")?, id)?;
+    let d = field(obj, "drawing")?;
+    if !matches!(field(d, "added")?, Value::Bool(true))
+        || !matches!(text(d, "group")?, "valve" | "junction")
+    {
+        return Err(invalid(id, "Only inserted inline parts can be removed"));
+    }
+    let mut incoming = Vec::new();
+    let mut outgoing = Vec::new();
+    for (key, e) in map(field(p, "lines")?)? {
+        if text(e, "end")? == id {
+            incoming.push(key.clone())
+        }
+        if text(e, "start")? == id {
+            outgoing.push(key.clone())
+        }
+    }
+    let ([a], [b]) = (incoming.as_slice(), outgoing.as_slice()) else {
+        return Err(invalid(id, "Expected two inline segments"));
+    };
+    let lines = mutable(p, &["lines"])?;
+    let tail = lines.remove(b).ok_or(Error::Structure)?;
+    let head = lines.get_mut(a).ok_or(Error::Structure)?;
+    let mut joined = tail.clone();
+    for k in ["start", "sourcePort", "end", "targetPort"] {
+        *at(&mut joined, &[k])? = field(head, k)?.clone();
+    }
+    for key in ["via", "start", "end", "sourceName", "targetName"] {
+        let data = map(field(head, "route")?)?.get(key).cloned();
+        let r = mutable(&mut joined, &["route"])?;
+        if let Some(v) = data {
+            r.insert(key.into(), v);
+        } else {
+            r.remove(key);
+        }
+    }
+    if !crate::value::py_eq(head, &joined) || text(head, "start")? == text(&tail, "end")? {
+        return Err(invalid(id, "Cannot merge different streams or metadata"));
+    }
+    for k in ["end", "targetPort"] {
+        *at(head, &[k])? = field(&tail, k)?.clone();
+    }
+    let route = field(&tail, "route")?;
+    let Value::Array(pts) = at(head, &["route", "via"])? else {
+        return Err(Error::Structure);
+    };
+    pts.extend_from_slice(field(route, "via")?.as_array().ok_or(Error::Structure)?);
+    *at(head, &["route", "end"])? = field(route, "end")?.clone();
+    if let Some(name) = map(route)?.get("targetName") {
+        mutable(head, &["route"])?.insert("targetName".into(), name.clone());
+    }
+    mutable(p, &["objects"])?.remove(id);
+    mutable(p, &["sheets", "D01"])?.remove(id);
+    Ok(())
+}
