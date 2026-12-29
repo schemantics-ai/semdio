@@ -22,7 +22,7 @@ def digest(data):
 
 
 def new(name):
-    """Create an empty version 1 plant."""
+    """Create an empty Semdio JSON document (version 1)."""
     return dict(
         version=1,
         name=name,
@@ -36,12 +36,12 @@ def new(name):
 
 
 def load(path):
-    """Read a plant file and migrate version 0. Raises VERSION for other versions."""
+    """Read a Semdio JSON file and migrate version 0. Raises VERSION for other versions."""
     return load_data(json.loads(Path(path).read_text(encoding="utf8")), path, stacklevel=3)
 
 
 def load_data(data, path="plant", *, stacklevel=2):
-    """Return a version 1 plant from parsed JSON, migrating version 0 in memory.
+    """Return a Semdio JSON document (version 1) from parsed data, migrating version 0 in memory.
 
     The root must be an object (``OBJECT_REQUIRED``) and ``version`` the
     integer 0 or 1 (``VERSION``); ``true``, ``1.0`` and other values that

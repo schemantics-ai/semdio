@@ -1,4 +1,4 @@
-//! Editable single-sheet projection over Plant v1. Keep unknown fields intact.
+//! Editable single-sheet projection over Semdio JSON. Keep unknown fields intact.
 use crate::{check, value::Map, Error, Value};
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, Error>;

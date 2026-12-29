@@ -1,6 +1,6 @@
 # Semdio
 
-Edit piping and instrumentation diagrams (P&IDs) with Python and Rust. Semdio uses the Schemantics Plant v1 JSON model. IDs keep equipment, nozzles, valves and line segments connected when tags or positions change.
+Edit piping and instrumentation diagrams (P&IDs) with Python and Rust. Both languages read and write **Semdio JSON**. IDs keep equipment, nozzles, valves and line segments connected when tags or positions change.
 
 **First alpha** · Single-sheet editing · Apache-2.0
 

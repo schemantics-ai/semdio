@@ -1,9 +1,9 @@
-"""Move plant files and plugin data between format versions, one step at a time.
+"""Move Semdio JSON files and plugin data between format versions, one step at a time.
 
-Plant format versions (the top-level ``version`` integer):
+Semdio JSON versions (the top-level ``version`` integer):
 
 - 0: objects listed in an ``equipment`` array of ``add()`` arguments.
-- 1: the current format, ``schemantics/plant.schema.json``.
+- 1: the current Semdio JSON format.
 
 ``upgrade`` walks forward and ``downgrade`` walks back, one registered step per
 version. Each call works on a copy, so the input never changes. A step back that
@@ -60,10 +60,10 @@ class Step:
 
 @dataclass(frozen=True)
 class Format:
-    """A versioned data format: the plant model or one plugin's documents.
+    """A versioned data format: Semdio JSON or one plugin's documents.
 
     ``steps[n]`` moves version n to n + 1. ``plant`` is the inclusive range of
-    plant format versions the plugin reads; ``None`` for the plant itself.
+    Semdio JSON versions the plugin reads; ``None`` for the plant itself.
     """
 
     name: str
@@ -126,7 +126,7 @@ def v0_to_v1(data):
     from .core import add, new
 
     if "name" not in data:
-        raise _invalid("/name", "a version 0 plant needs a name")
+        raise _invalid("/name", "a version 0 Semdio JSON document needs a name")
     if data["name"] is not None and not isinstance(data["name"], str):
         raise _invalid("/name", "must be a string")
     old = data.pop("equipment", None)
@@ -160,7 +160,7 @@ def v1_to_v0(p):
     lost = losses.append
     equipment = []
     sheets = {name: dict(places) for name, places in p.get("sheets", {}).items()}
-    # Canonical plant JSON sorts keys, so equipment follows uid order.
+    # Canonical Semdio JSON sorts keys, so equipment follows uid order.
     for uid, obj in sorted(p.get("objects", {}).items()):
         where = f"/objects/{uid}"
         item = {"uid": uid, "tag": obj.get("tag"), "kind": obj.get("kind")}
@@ -353,19 +353,19 @@ def migrate(doc, to=None, name=PLANT, allow_loss=False):
 
 
 def check_plugin(name, plant_version):
-    """Refuse with ``PLUGIN_VERSION`` when a plugin cannot read this plant version."""
+    """Refuse with ``PLUGIN_VERSION`` when a plugin cannot read this Semdio JSON version."""
     fmt = _format(name)
     low, high = fmt.plant or (PLANT_FORMAT.oldest, PLANT_FORMAT.current)
     if not low <= plant_version <= high:
         raise MigrationError(
             "PLUGIN_VERSION",
-            f"{name} reads plant versions {low}-{high}, not {plant_version}",
+            f"{name} reads Semdio JSON versions {low}-{high}, not {plant_version}",
         )
 
 
 def suggestion(path, version):
     return (
-        f"{path} uses plant format version {version}; it was migrated in memory only. "
+        f"{path} uses Semdio JSON version {version}; it was migrated in memory only. "
         f"Save it as version {PLANT_FORMAT.current} with: "
         f"python -m schemantics migrate {path} --output NEW.json"
     )

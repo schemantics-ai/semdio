@@ -29,7 +29,7 @@ pub const OPS: [&str; 11] = [
 /// |---|---|---|---|
 /// | canon | value | | the value |
 /// | digest | value | | SHA-256 hex string |
-/// | load | plant | | loaded plant (version 0 migrated) |
+/// | load | plant | | loaded Semdio JSON (version 0 migrated) |
 /// | check | value | | findings list |
 /// | diff | a, b | | changes |
 /// | patch | a, b | | `{base, changes}` |

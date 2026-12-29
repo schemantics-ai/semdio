@@ -28,7 +28,7 @@ VERSION|The model version is not supported.|Migrate a version 0 file with the mi
 MIGRATION_LOSS|Rolling back would drop values the older format cannot hold.|Review the reported paths, then pass allow_loss=True or --allow-loss to accept the loss.
 MIGRATION_INVALID_SOURCE|The document to migrate is malformed for its version.|Correct the field at the reported JSON path, then migrate again.
 MIGRATION_SAME_FILE|A migration would overwrite its own source file.|Write the migrated document to a new path.
-PLUGIN_VERSION|A plugin's data format or plant version range is not supported.|Upgrade the SDK or the plugin, or migrate the plugin data with schemantics.migrate.
+PLUGIN_VERSION|A plugin's data format or Semdio JSON version range is not supported.|Upgrade the SDK or the plugin, or migrate the plugin data with schemantics.migrate.
 INVALID_PACK|The updated references make the model invalid.|Correct the reference record reported by check().
 REVISION_REQUIRED|A reference changed while its revision stayed the same.|Record the new revision of the source.
 PROVENANCE_FIELD|A provenance record has a missing, unknown or invalid field.|Pass the fields schemantics.provenance documents: source, outcome, value with unit, evidence keys.
@@ -218,7 +218,7 @@ TAG_COLUMN_REQUIRED|The confirmed index mapping has no tag column.|Name the tag 
 UNKNOWN_FIELD|The mapping names a field the review does not know.|Use tag, kind, model, sheet, status, updated, service or value:NAME.
 UNKNOWN_HEADER|The mapping names a header that is not in the index file.|Copy the header exactly as it appears in the index.
 UNSUPPORTED_INDEX|The instrument index format is not supported.|Save the index as XLSX or CSV.
-UNSUPPORTED_PLANT|The P&ID input format is not supported for index review.|Import the drawing as a plant JSON, DEXPI XML or DXF first.
+UNSUPPORTED_PLANT|The P&ID input format is not supported for index review.|Import the drawing as Semdio JSON, DEXPI XML or DXF first.
 DECISION_ROW_UNKNOWN|A decision names a row that is not in the review.|Read decisions from the workbook returned for this review.
 FORM_COLUMNS|The register columns do not match the named form.|Choose the form the file was written with, or restore its header row.
 RIGHTS_COLUMNS|The rights register does not have the expected columns.|Use the columns listed in schemantics.rights.

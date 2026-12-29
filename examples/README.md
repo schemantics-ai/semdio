@@ -45,4 +45,4 @@ Feed: HV-103 -> HV-101
 
 - Change the move command's ID to `outlet`. An owned nozzle cannot move independently of its equipment. Move the tank or use a nozzle slide along the equipment edge.
 - Change the Python insertion tag to `HV-101`. The edit rejects the duplicate tag.
-- Use `Drawing.validate()` for a single snapshot. Use `inspect_drawing(after, before)` with two plant dictionaries for edits expected to preserve connectivity. An insertion deliberately changes the graph, so validate its new endpoints explicitly.
+- Use `Drawing.validate()` for a single snapshot. Use `inspect_drawing(after, before)` with two Semdio JSON documents parsed as dictionaries for edits expected to preserve connectivity. An insertion deliberately changes the graph, so validate its new endpoints explicitly.

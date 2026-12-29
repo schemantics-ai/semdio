@@ -9,7 +9,7 @@
   <a href="https://pypi.org/project/semdio/0.1.0a1/"><img height="26" alt="PyPI 0.1.0a1" src="docs/pypi.svg"></a>
   <a href="https://crates.io/crates/semdio/0.1.0-alpha.1"><img height="26" alt="crates.io 0.1.0-alpha.1" src="docs/crate.svg"></a>
   <a href="LICENSE"><img height="26" alt="License Apache 2.0" src="docs/license.svg"></a>
-  <a href="#model"><img height="26" alt="Model JSON" src="docs/model.svg"></a>
+  <a href="#model"><img height="26" alt="Semdio JSON" src="docs/model.svg"></a>
 </p>
 
 <p align="center">
@@ -143,7 +143,7 @@ Semdio saves one P&ID sheet in a JSON file. It records equipment positions, whic
 <details>
 <summary><strong>File compatibility</strong> · Public alpha</summary>
 
-Python and Rust share Semdio’s own file format for piping and instrumentation diagrams (P&IDs). Its technical name is **Schemantics Plant v1 JSON**.
+Python and Rust share the same file format, **Semdio JSON**.
 
 | Format | Read | Write |
 | --- | --- | --- |
