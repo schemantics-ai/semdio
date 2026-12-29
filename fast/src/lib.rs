@@ -196,5 +196,6 @@ fn _semdio_fast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<core::Network>()?;
     m.add_function(wrap_pyfunction!(core::transaction, m)?)?;
     m.add_function(wrap_pyfunction!(core::assess_xml, m)?)?;
+    m.add_function(wrap_pyfunction!(core::review_revision, m)?)?;
     m.add_function(wrap_pyfunction!(try_edit, m)?)
 }

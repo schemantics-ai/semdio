@@ -209,3 +209,91 @@ class CoreTests(unittest.TestCase):
         for invalid in ("[]", "{}", cmds[:-1] + ",{}]", '[{"id":"a","id":"b"}]'):
             with self.assertRaises(ValueError):
                 Drawing.rust_transaction(text, invalid)
+
+
+class RevisionTests(unittest.TestCase):
+    def test_evidence_and_types(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+
+        d = feed()
+        m = Drawing(deepcopy(d.plant))
+        m.parts["valve"]["review"] = "check"
+        m.parts["valve"]["sourceObservation"] = {"note": "unverified"}
+        m.plant["lines"]["feed"]["route"]["scanEvidence"] = "image"
+        m.plant["lines"]["feed"]["route"]["a/b.c"] = None
+        m.plant["sheets"]["D01"]["tank"][0] = 100.0
+        m.plant["name"] = "Other"
+        m.groups["water"]["review"] = "check"
+        report = d.diff(m)
+        with patch("semdio.revision._native_review", None):
+            self.assertEqual(report, d.diff(m))
+            self.assertFalse(d.diff(d).fields)
+        self.assertEqual(report.backend, d.index().backend)
+        self.assertFalse(report.moved)
+        self.assertEqual(report.tables.lines.changed, ("feed",))
+        self.assertFalse(report.tables.coordinates.changed)
+        self.assertFalse(report.tables.routes.changed)
+        self.assertEqual(report.tables.streams.changed, ("water",))
+        self.assertEqual(report.tables.objects.changed, ("valve",))
+        self.assertEqual(len(report.review_changes), 4)
+        rows = {c.path: c for c in report.fields}
+        self.assertEqual(len(rows), 7)
+        self.assertIn(("name",), rows)
+        c = rows[("lines", "feed", "route", "a/b.c")]
+        self.assertIsNone(c.before_json)
+        self.assertEqual(c.after_json, "null")
+        self.assertEqual(
+            [(x.path, x.before_json, x.after_json) for x in report.fields],
+            [(x.path, x.after_json, x.before_json) for x in m.diff(d).fields],
+        )
+        self.assertIn('data-review="true"', report.to_svg())
+        self.assertNotIn("unverified", report.to_svg())
+        m.parts["valve"]["review"] = "different"
+        self.assertEqual(
+            rows[("objects", "valve", "drawing", "review")].after_json, '"check"'
+        )
+
+    def test_highlight(self):
+        from xml.etree import ElementTree as ET
+
+        d = feed()
+        with self.assertRaises(LookupError):
+            d.highlight("unknown")
+        with self.assertRaises(ValueError):
+            d.highlight("valve", color="url(https://invalid)")
+        d.add("other", "A & B", "ball_valve", 600, 80, "valve")
+        view = d.highlight("valve", color="red")
+        svg = view.to_svg()
+        root = ET.fromstring(svg)
+        selected = root.findall(".//{*}g[@stroke='red']")
+        self.assertEqual({g.get("data-id") for g in selected}, {"valve", "other"})
+        self.assertIn("A &amp; B", svg)
+        d.parts["other"]["tag"] = "changed"
+        self.assertEqual(view.to_svg(), svg)
+
+    def test_revision_svg(self):
+        from xml.etree import ElementTree as ET
+
+        d = feed()
+        m, key = d.edit("insert", "water", "HV-103", line="feed", segment=0)
+        m, _ = m.edit("rename", "valve", "HV-102")
+        m, _ = m.edit("move", "tank", [140, 100])
+        change = d.diff(m)
+        self.assertIn("feed", change.tables.routes.changed)
+        root = ET.fromstring(change.to_svg())
+        self.assertEqual(root.find(".//{*}g[@data-status='added']").get("data-id"), key)
+        self.assertIn("was HV-101", list(root.itertext()))
+        self.assertIn("HV-103", list(root.itertext()))
+        self.assertIsNotNone(root.find(".//{*}polyline[@data-status='added']"))
+        back = ET.fromstring(m.diff(d).to_svg())
+        self.assertEqual(
+            back.find(".//{*}g[@data-status='removed']").get("data-id"), key
+        )
+        self.assertIsNotNone(back.find(".//{*}polyline[@data-status='removed']"))
+        empty = Drawing.create("Empty")
+        with self.assertRaisesRegex(ValueError, "D01"):
+            empty.diff(d)
+        empty.plant["sheets"]["D01"] = {}
+        self.assertFalse(empty.diff(empty).fields)
+        ET.fromstring(empty.diff(empty).to_svg())

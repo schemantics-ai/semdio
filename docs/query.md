@@ -60,7 +60,45 @@ pid.valves.to_csv("valves.csv", columns=["id", "tag", "kind"])
 
 Both CSV and XLSX require a new file. CSV prefixes formula-like strings with an apostrophe. Excel writes strings as text. Install `python -m pip install "./python[tables]"` for `pid.valves.to_excel("valves.xlsx")` and `pid.valves.to_dataframe()`.
 
-Compare revisions of the same drawing with stable IDs. `added` and `removed` contain parts. `renamed`, `moved` and `replaced` contain before/after pairs for tags, positions and kinds. `reconnected` compares ordered endpoints and ports by segment ID. Connection pairs preserve duplicate counts. `unchanged_routes` covers geometry only. This comparison includes external signal segments and omits nozzle mounts. It does not compare arbitrary metadata, line labels or operating states. It cannot infer identity across independently digitized drawings.
+Compare revisions of the same drawing with stable IDs. `added` and `removed` contain parts. `renamed`, `moved` and `replaced` contain before/after pairs for tags, positions and kinds. `reconnected` compares ordered endpoints and ports by segment ID. Connection pairs preserve duplicate counts. `unchanged_routes` covers geometry only. The segment lists include external signals and exclude nozzle mounts. Stable IDs require shared lineage across revisions.
+
+## Audit fields and view changes
+
+```python
+from pathlib import Path
+
+review = pid.diff(after)
+print(review.backend, review.tables.objects.changed)
+print(review.tables.routes.changed)
+for change in review.review_changes:
+    print(change.path, change.before_json, change.after_json)
+with Path("revision.svg").open("x", encoding="utf-8") as output:
+    output.write(review.to_svg())
+with Path("valves.svg").open("x", encoding="utf-8") as output:
+    output.write(pid.highlight("valve", color="red").to_svg())
+```
+
+The optional Rust core and Python fallback compare the same five tables.
+Each of `objects`, `coordinates`, `streams`, `lines` and `routes` exposes
+`added`, `changed` and `removed` IDs. Stored lines include mounts. Coordinates
+and resolved routes use numeric equality. A review edit can change a line
+without moving its route.
+
+Use `fields` for the complete document comparison, including project name,
+history and arbitrary metadata. Paths are tuples of literal keys. Arrays and
+new or deleted subtrees are returned as units. Values are canonical JSON
+strings. Python `None` means absent and the string `"null"` means present.
+Treat the report as sensitive. The `review_changes` shortcut selects known
+review and source keys on existing records. Inspect `fields` for custom data.
+These reports compare snapshots and cannot establish reviewer approval.
+
+The SVG preview shows the revised layout, prior tags and removed objects at
+their former positions. It uses simplified symbols. Dashed lines include
+signals, review candidates and removals. Inspect `data-mode`, `data-review`
+and `data-status` on the segments to distinguish them. Hover for line tags.
+Dense labels may overlap. Project-only changes have no graphic representation.
+Use the field audit for complete comparisons. Highlight accepts an exact
+group name and a basic color name or six-digit hex color.
 
 ## Development
 

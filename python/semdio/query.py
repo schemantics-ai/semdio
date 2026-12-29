@@ -5,12 +5,15 @@ from __future__ import annotations
 import csv
 from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterator, Sequence
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from fnmatch import fnmatchcase
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+
+from .diagram import Diagram, diagram
+from .revision import FieldChange, RevisionTables, review
 
 _native: ModuleType | None
 try:
@@ -242,6 +245,34 @@ class RevisionDiff:
     removed_connections: tuple[tuple[str, str], ...]
     added_connections: tuple[tuple[str, str], ...]
 
+    tables: RevisionTables
+    fields: tuple[FieldChange, ...]
+    backend: Literal["rust", "python"] = field(compare=False)
+
+    _diagram: Diagram = field(repr=False)
+
+    def to_svg(self) -> str:
+        """Show the revised sheet with removed items and previous tags."""
+        return self._diagram.to_svg()
+
+    @property
+    def review_changes(self) -> tuple[FieldChange, ...]:
+        """Changes to review, mapping and source evidence fields on existing records."""
+        keys = {
+            "review",
+            "resolution",
+            "sourceHandle",
+            "sourceObservation",
+            "recoveryEvidence",
+            "scanEvidence",
+            "signalLinks",
+            "sourceTag",
+            "connectionKind",
+        }
+        return tuple(
+            change for change in self.fields if keys.intersection(change.path[2:])
+        )
+
     @property
     def segment_delta(self) -> int:
         return len(self.added_segments) - len(self.removed_segments)
@@ -252,8 +283,11 @@ def compare(old: Drawing, new: Drawing) -> RevisionDiff:
     new.validate()
     a = {p.id: p for p in old.selection}
     b = {p.id: p for p in new.selection}
-    changes = [Change(a[k], b[k]) for k in sorted(a.keys() & b.keys())]
     left, right = old.routes(), new.routes()
+    tables, raw, backend = review(old, new, left, right)
+    ids = sorted(set(tables.objects.changed) | set(tables.coordinates.changed))
+    changes = [Change(a[k], b[k]) for k in ids]
+    rerouted = set(tables.routes.changed)
     both = sorted(left.keys() & right.keys())
 
     def endpoints(d: Drawing, k: str) -> tuple[str, ...]:
@@ -261,21 +295,27 @@ def compare(old: Drawing, new: Drawing) -> RevisionDiff:
         return tuple(edge[f] for f in ("start", "sourcePort", "end", "targetPort"))
 
     def connections(d: Drawing) -> Counter[tuple[str, str]]:
-        return Counter((r["start"], r["end"]) for r in d.connections())
+        return Counter(
+            (r["start"], r["end"]) for r in d.plant["lines"].values() if "route" in r
+        )
 
     before, after = connections(old), connections(new)
     return RevisionDiff(
+        _diagram=diagram(new, right, old=old, prior=left, tables=tables),
+        tables=tables,
+        fields=raw,
+        backend=backend,
         removed_connections=tuple(sorted((before - after).elements())),
         added_connections=tuple(sorted((after - before).elements())),
-        added=Selection(b[k] for k in sorted(b.keys() - a.keys())),
-        removed=Selection(a[k] for k in sorted(a.keys() - b.keys())),
+        added=Selection(b[k] for k in tables.objects.added),
+        removed=Selection(a[k] for k in tables.objects.removed),
         renamed=tuple(c for c in changes if c.before.tag != c.after.tag),
         moved=tuple(c for c in changes if c.before.position != c.after.position),
         replaced=tuple(c for c in changes if c.before.kind != c.after.kind),
-        added_segments=tuple(sorted(right.keys() - left.keys())),
-        removed_segments=tuple(sorted(left.keys() - right.keys())),
+        added_segments=tables.routes.added,
+        removed_segments=tables.routes.removed,
         reconnected=tuple(k for k in both if endpoints(old, k) != endpoints(new, k)),
-        unchanged_routes=tuple(k for k in both if left[k] == right[k]),
+        unchanged_routes=tuple(k for k in both if k not in rerouted),
     )
 
 

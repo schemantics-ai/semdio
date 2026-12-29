@@ -9,6 +9,7 @@ from typing import Literal
 
 from ._strict import parse_strict
 from .core import add, connect, load_data, new
+from .diagram import Diagram, diagram
 from .query import (
     CheckReport,
     DrawingSummary,
@@ -250,6 +251,13 @@ class Drawing:
             ),
             uncertain,
         )
+
+    def highlight(self, group: str, *, color: str = "#0062be") -> Diagram:
+        """Highlight every occurrence of an exact drawing group on a detached view."""
+        self.validate()
+        if not group or not any(p["group"] == group for p in self.parts.values()):
+            raise LookupError(f"Unknown or empty group: {group}")
+        return diagram(self, self.routes(), group=group, color=color)
 
     def diff(self, revised: "Drawing") -> RevisionDiff:
         """Compare parts and segments by stable ID on the same drawing lineage."""

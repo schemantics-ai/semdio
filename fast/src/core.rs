@@ -100,3 +100,29 @@ pub fn assess_xml(
     let report = assess(&parts, &edges, open);
     (report.blocked_items, report.blocked_lines, report.open)
 }
+
+type FieldRow = (Vec<String>, Option<String>, Option<String>);
+
+#[pyfunction]
+pub fn review_revision(
+    py: Python<'_>,
+    before: String,
+    after: String,
+) -> PyResult<(String, Vec<FieldRow>)> {
+    py.detach(move || {
+        let run = || -> Result<_, semdio::Error> {
+            let a = semdio::parse_strict(&before)?;
+            let b = semdio::parse_strict(&after)?;
+            let report = semdio::revision::review(&a, &b)?;
+            Ok((
+                semdio::dump(&report.tables.to_value())?,
+                report
+                    .fields
+                    .into_iter()
+                    .map(|c| (c.path, c.before_json, c.after_json))
+                    .collect(),
+            ))
+        };
+        run().map_err(|e| PyValueError::new_err(e.to_string()))
+    })
+}
