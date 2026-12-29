@@ -86,7 +86,7 @@ configurations in order. The combined report includes every Python module
 in semdio. Rust code needs separate tests.
 
 ```sh
-python -m pip install "./python[exchange,schema]" "coverage==7.18.1"
+python -m pip install "./python[exchange,schema,evidence,tables,graph]" "coverage==7.18.1"
 python -m coverage run --branch --source=semdio -m unittest discover -s tests
 python -m pip install ./fast
 python -m coverage run --append --branch --source=semdio -m unittest discover -s tests

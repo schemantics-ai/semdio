@@ -88,7 +88,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install "./python[exchange,schema]"
+      - run: python -m pip install "./python[exchange,schema,evidence,tables,graph]"
       - run: cargo test --release --locked --manifest-path rust/Cargo.toml
       - run: cargo build --release --locked --manifest-path rust/Cargo.toml --example replay
       - run: python -m unittest discover -s tests -v

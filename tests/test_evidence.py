@@ -1,5 +1,6 @@
 import json
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -38,6 +39,9 @@ def pdf(labels, *, size=400):
     ).encode()
 
 
+@unittest.skipUnless(
+    find_spec("pypdfium2") and find_spec("PIL"), "requires evidence extra"
+)
 class EvidenceTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
@@ -79,6 +83,7 @@ class EvidenceTests(unittest.TestCase):
         with patch("pypdfium2.PdfTextPage.get_text_range", return_value="HV-102"):
             self.assertFalse(open_source(self.path).find_all("HV-101"))
 
+    @unittest.skipUnless(find_spec("ezdxf"), "requires exchange extra")
     def test_link(self):
         self.path.write_bytes(pdf(["HV-101"]))
         source = open_source(self.path)
