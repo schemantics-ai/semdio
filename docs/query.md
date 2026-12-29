@@ -137,3 +137,27 @@ Use `Drawing.rust_transaction(drawing_json, commands_json)` to apply a nonempty
 JSON command array through Rust. It returns a validated Drawing and raises
 if the extension is unavailable or the batch fails. The regular Python
 `transaction` method still accepts a list of dictionaries.
+
+## Place new symbols without changing imported coordinates
+
+```python
+from semdio import Drawing
+
+d = Drawing.create("Draft")
+d.add("a", "V1", "gate_valve", group="valve")
+d.add("b", "V2", "gate_valve", group="valve")
+slots = d.layout()
+assert slots["a"] != slots["b"]
+assert d.check().draft_positions == ("a", "b")
+```
+
+Omit both coordinates to create a draft. The drawing stores its generated
+coordinates in `drawing.draftPosition`. A manual move clears that marker.
+Use explicit coordinates for mapped symbols and `nozzle()` for owner offsets.
+
+`layout()` updates the drawing in place and returns the eligible IDs and positions.
+Rust assigns connected drafts to grid slots with a Python fallback.
+Nozzles follow their owners. Existing fixed symbols and route waypoints stay put.
+The layout is a schematic starting point. Check labels, crossings and clearance
+before use. XML preflight flags generated coordinates as `generated_position`
+on supported parts because XML export loses the draft marker.

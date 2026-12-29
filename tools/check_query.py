@@ -7,7 +7,11 @@ xml = [
     f"python/semdio/{name}.py"
     for name in ("exchange", "projection", "proteus", "dexpi_review")
 ]
-review_modules = ["python/semdio/revision.py", "python/semdio/diagram.py"]
+review_modules = [
+    "python/semdio/revision.py",
+    "python/semdio/diagram.py",
+    "python/semdio/layout.py",
+]
 files = [
     "python/semdio/__init__.py",
     "python/semdio/editable.py",

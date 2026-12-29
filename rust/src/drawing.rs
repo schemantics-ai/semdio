@@ -617,6 +617,10 @@ fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
             }
         }
     }
+    for cmd in commands {
+        let id = text(cmd, "id")?;
+        mutable(p, &["objects", id, "drawing"])?.remove("draftPosition");
+    }
     for (k, pt) in updates {
         place(p, &k, pt)?;
     }

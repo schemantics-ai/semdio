@@ -126,3 +126,11 @@ pub fn review_revision(
         run().map_err(|e| PyValueError::new_err(e.to_string()))
     })
 }
+
+#[pyfunction]
+pub fn layout_slots(
+    ids: Vec<String>,
+    links: Vec<(String, String)>,
+) -> std::collections::BTreeMap<String, (usize, usize)> {
+    semdio::layout::slots(&ids, &links)
+}

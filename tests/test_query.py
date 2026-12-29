@@ -297,3 +297,64 @@ class RevisionTests(unittest.TestCase):
         empty.plant["sheets"]["D01"] = {}
         self.assertFalse(empty.diff(empty).fields)
         ET.fromstring(empty.diff(empty).to_svg())
+
+
+class LayoutTests(unittest.TestCase):
+    def test_drafts(self):
+        from semdio.core import dump
+        from semdio.projection import review_exchange
+
+        d = Drawing.create("Draft")
+        d.add("tank", "T-01", "tank", group="equipment", width=80, height=100)
+        d.nozzle("n", "tank", "N1", [40, 0])
+        d.add("v", "V1", "gate_valve", group="valve")
+        d.add("a", "V2", "gate_valve", group="valve")
+        d.connect("run", "n", "v", "g", "Line")
+        initial = d.position("tank")
+        plan = d.layout()
+        self.assertNotEqual(initial, d.position("tank"))
+        x, y = plan["tank"]
+        self.assertEqual(d.position("n"), [x + 40, y])
+        self.assertLess(x, plan["v"][0])
+        self.assertEqual(d.check().draft_positions, ("a", "tank", "v"))
+        self.assertIn(
+            "generated_position", review_exchange(d, "dexpi")["part_losses"]["v"]
+        )
+        m = Drawing.from_json(dump(d.plant))
+        self.assertEqual(m.layout(), plan)
+        if m.index().backend == "rust":
+            pinned = Drawing.rust_transaction(
+                dump(m.plant), '[{"op":"move","id":"v","value":[600,300]}]'
+            )
+            self.assertNotIn("draftPosition", pinned.parts["v"])
+            self.assertNotIn("v", pinned.layout())
+        m, _ = m.edit("move", "v", [600, 300])
+        self.assertNotIn("v", m.layout())
+        self.assertEqual(m.position("v"), [600, 300])
+        m.parts["n"]["sourceHandle"] = "1A"
+        self.assertEqual(set(m.layout()), {"a"})
+
+    def test_anchors(self):
+        d = feed()
+        self.assertEqual(d.layout(), {})
+        for meta in [
+            dict(x=5, group="valve"),
+            {},
+            dict(group="nozzle"),
+            dict(group="valve", sourceHandle="A"),
+            dict(group="valve", width=0),
+            dict(group="valve", draftPosition=[0, 0]),
+        ]:
+            with self.assertRaises(ValueError):
+                d.add("a", "V1", "gate_valve", **meta)
+        d.plant["lines"]["feed"]["route"]["via"] = [[800, 100]]
+        d.add("a", "V1", "gate_valve", group="valve")
+        self.assertGreater(d.layout()["a"][0], 800)
+
+    def test_grid(self):
+        from semdio.layout import _slots
+
+        self.assertEqual(
+            _slots(["b", "a", "c"], [("a", "b"), ("b", "a"), ("fixed", "a")]),
+            {"a": (0, 1), "b": (1, 1), "c": (0, 0)},
+        )

@@ -10,6 +10,7 @@ from typing import Literal
 from ._strict import parse_strict
 from .core import add, connect, load_data, new
 from .diagram import Diagram, diagram
+from .layout import drafts, positions, provisional
 from .query import (
     CheckReport,
     DrawingSummary,
@@ -250,6 +251,7 @@ class Drawing:
                 lambda p: p.id in ids or p.kind_status == "unconfirmed"
             ),
             uncertain,
+            tuple(sorted(drafts(self))),
         )
 
     def highlight(self, group: str, *, color: str = "#0062be") -> Diagram:
@@ -309,8 +311,27 @@ class Drawing:
         return self.plant["sheets"]["D01"][key][:2]
 
     def add(
-        self, key: str, tag: str, kind: str, x: float, y: float, group: str, **meta
+        self,
+        key: str,
+        tag: str,
+        kind: str,
+        x: float | None = None,
+        y: float | None = None,
+        group: str | None = None,
+        **meta,
     ):
+        """Omit both coordinates for a generated draft position. Set the group explicitly."""
+        if "draftPosition" in meta:
+            raise ValueError("Reserved draftPosition")
+        if not group or (x is None) != (y is None):
+            raise ValueError("Provide a group and either both coordinates or neither")
+        if x is None:
+            if group == "nozzle" or meta.get("sourceHandle"):
+                raise ValueError(
+                    "Nozzles and mapped entities require explicit placement"
+                )
+            x, y = provisional(self, tag, meta)
+            meta["draftPosition"] = [x, y]
         if key in self.groups or key in self.parts:
             raise ValueError("Duplicate drawing ID")
         safe = self._safe_tag(tag, key)
@@ -319,6 +340,23 @@ class Drawing:
         self.plant["objects"][key]["drawing"] = self.parts[key] = dict(
             tag=tag, group=group, **meta
         )
+
+    def layout(self) -> dict[str, tuple[float, float]]:
+        """Place generated drafts in connected bands. Preserve manual positions and waypoints."""
+        self.validate()
+        plan = positions(self)
+        if plan:
+            staged = Drawing(deepcopy(self.plant))
+            for k, point in plan.items():
+                staged._apply("move", k, point)
+                staged.parts[k]["draftPosition"] = list(point)
+            staged.validate()
+            for k, part in self.parts.items():
+                if k in plan or part.get("owner") in plan:
+                    self.plant["sheets"]["D01"][k][:2] = staged.position(k)
+            for k, point in plan.items():
+                self.parts[k]["draftPosition"] = list(point)
+        return plan
 
     def _safe_tag(self, tag, key):
         safe = re.sub(r"[^A-Za-z0-9_-]", "_", tag) or key
@@ -871,6 +909,7 @@ class Drawing:
             x, y = value
             if self.parts[key]["group"] == "nozzle" or not all(map(_finite, [x, y])):
                 raise ValueError("Invalid move")
+            self.parts[key].pop("draftPosition", None)
             loc[key][:2] = [x, y]
             for uid, t in self.parts.items():
                 if t.get("owner") == key:

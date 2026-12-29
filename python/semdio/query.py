@@ -221,6 +221,7 @@ class CheckReport:
     warnings: tuple[str, ...]
     review: Selection
     uncertain_segments: tuple[str, ...]
+    draft_positions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

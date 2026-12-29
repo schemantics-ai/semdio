@@ -7,6 +7,7 @@ pub mod exchange;
 mod fx;
 #[rustfmt::skip]
 mod generated;
+pub mod layout;
 pub mod ops;
 pub mod query;
 pub mod registers;
