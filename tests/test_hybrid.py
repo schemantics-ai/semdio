@@ -214,6 +214,18 @@ class DwgAuditTests(unittest.TestCase):
         self.assertEqual(report["differences"]["text_or_name"], 2)
         self.assertFalse(compare(raw, fixture("missing"))["record_equal"])
 
+    def test_group_code_counts(self):
+        from tools.probe_dwg import field_counts
+
+        a = {
+            "1": ("TEXT", [(1, "private"), (10, 1), (20, 1)]),
+            "2": ("TEXT", [(1, "other")]),
+        }
+        b = {"1": ("TEXT", [(1, "updated"), (10, 2), (40, 1), (40, 2)]), "2": a["2"]}
+        self.assertEqual(
+            field_counts(a, b), {"added": {"TEXT/40": 2}, "removed": {"TEXT/20": 1}}
+        )
+
     def test_dwg_versions(self):
         from shutil import which
 

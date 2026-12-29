@@ -264,3 +264,10 @@ This path supports one TEXT per primary occurrence. It cannot replace
 outlines, hatch geometry, MTEXT or split labels. Without eligible text
 the proposal remains pending. Route it to the recognition and CAD review
 workflow. Do not place new text over the old graphics.
+
+The DWG probe also reports `field_counts.added` and `field_counts.removed`.
+Keys combine entity type and DXF group code. Counts cover occurrences on
+matching handles after parsing with ezdxf. Attached attributes are counted
+with their parent INSERT. A new explicit default can change these counts.
+Inspect the changed fields before judging graphic fidelity. A matching
+count alone does not establish identical values or ordering.

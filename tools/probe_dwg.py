@@ -57,6 +57,25 @@ def changes(a, b):
     return dict(result)
 
 
+def field_counts(a, b):
+    """Count group-code occurrences added or removed on matching entity handles."""
+    added, removed = Counter(), Counter()
+    for key in a.keys() & b.keys():
+        if a[key] == b[key]:
+            continue
+        old = Counter(code for code, _ in a[key][1])
+        new = Counter(code for code, _ in b[key][1])
+        for target, kind, delta in (
+            (added, b[key][0], new - old),
+            (removed, a[key][0], old - new),
+        ):
+            for code, count in delta.items():
+                target[f"{kind}/{code}"] += count
+    return dict(
+        added=dict(sorted(added.items())), removed=dict(sorted(removed.items()))
+    )
+
+
 def compare(source: bytes, result: bytes):
     before = Hybrid(source)
     old = ezdxf.read(io.StringIO(source.decode(), newline=None))
@@ -99,6 +118,7 @@ def compare(source: bytes, result: bytes):
         added=len(b.keys() - a.keys()),
         changed=dict(changed),
         differences=changes(a, b),
+        field_counts=field_counts(a, b),
         errors=len(audit.errors),
         fixes=len(audit.fixes),
     )
