@@ -1,0 +1,164 @@
+import csv
+import unittest
+from importlib.util import find_spec
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from semdio import Drawing, Selection
+
+
+def feed():
+    d = Drawing.from_json(
+        (Path(__file__).resolve().parents[1] / "rust/examples/tank.json").read_text()
+    )
+    d.add("out", "OP-10", "coupling", 550, 100, "boundary")
+    d.connect("tail", "valve", "out", "water", "Feed")
+    return d
+
+
+class QueryTests(unittest.TestCase):
+    def test_snapshot_and_lookup(self):
+        d = feed()
+        old = d.find("HV-*")
+        self.assertEqual(old.one().id, "valve")
+        self.assertFalse(d.find("hv-*"))
+        self.assertEqual(d.equipment.one().tag, "T-101")
+        self.assertEqual(d.nozzles.filter(owner="tank").one().position, (140, 100))
+        self.assertFalse(d.instruments)
+        d.add("other", "HV-101", "ball_valve", 500, 200, "valve")
+        self.assertEqual(old.ids, ("valve",))
+        self.assertEqual(d.valves.filter(kind="ball_valve").ids, ("other",))
+        self.assertEqual(d.selection.where(lambda p: p.y > 100).tags, ("HV-101",))
+        self.assertFalse(d.valves.filter(state="FO"))
+        with self.assertRaisesRegex(LookupError, "valve.*other"):
+            d.get("HV-101")
+        with self.assertRaisesRegex(LookupError, "got 0"):
+            d.get("HV-*")
+        with self.assertRaises(LookupError):
+            d.find("HV-*").one()
+        d.add("literal", "X[1]", "gate_valve", 600, 200, "valve")
+        self.assertEqual(d.get("X[1]").id, "literal")
+
+    def test_register_match_and_check(self):
+        d = feed()
+        self.assertEqual(d.missing("size").filter(group="valve").tags, ("HV-101",))
+        self.assertEqual(d.selection.match_tags(["HV-101"]).ids, ("valve",))
+        self.assertFalse(d.valves.match_tags({"HV-101"}, exclude=True))
+        with self.assertRaises(TypeError):
+            d.selection.match_tags("HV-101")
+        d.add("other", "HV-101", "ball_valve", 500, 200, "valve")
+        d.parts["out"]["resolution"] = "unresolved"
+        report = d.check()
+        self.assertEqual(report.review.ids, ("valve", "other"))
+        self.assertEqual(report.uncertain_segments, ("tail",))
+        self.assertFalse(report.errors)
+        d.plant["lines"]["feed"]["end"] = "absent"
+        self.assertTrue(d.check().errors)
+
+    def test_signal_is_not_a_pipe(self):
+        d = feed()
+        d.add("i", "PI-1", "pressure_indicator", 300, 300, "instrument")
+        d.connect("signal1", "valve", "i", "signal", "Status", mode="signal")
+        self.assertEqual(d.instruments.ids, ("i",))
+        self.assertFalse(d.path("HV-101", "PI-1"))
+        self.assertEqual(len(d.pipes), 2)
+
+    @unittest.skipUnless(find_spec("networkx"), "requires graph extra")
+    def test_networkx(self):
+        d = feed()
+        graph = d.graph().to_networkx()
+        self.assertEqual(graph.number_of_edges(), 2)
+        self.assertEqual(graph["tank"]["valve"]["feed"]["pipe"].start.id, "outlet")
+        self.assertEqual(graph.nodes["valve"]["part"].tag, "HV-101")
+
+    def test_paths(self):
+        self.assertEqual(feed().summary().segments, 2)
+        d = feed()
+        self.assertEqual(d.pipes.counts, {"Feed": 2})
+        self.assertEqual(d.pipes.length, 410)
+        self.assertEqual(d.pipes.from_to, (("T-101-N1", "HV-101"), ("HV-101", "OP-10")))
+        g = d.graph()
+        self.assertEqual(set(g.terminals.ids), {"tank", "out"})
+        self.assertEqual(d.path("OP-10", "T-101").ids, ("out", "valve", "tank"))
+        self.assertFalse(d.path("T-101", "OP-10", exclude=("HV-101",)))
+        self.assertFalse(g.path("tank", "valve", exclude=("tank",)))
+        self.assertEqual(g.path("valve", "valve").ids, ("valve",))
+        with self.assertRaises(KeyError):
+            g.path("tank", "missing")
+        with self.assertRaisesRegex(ValueError, "owner"):
+            g.path("outlet", "out")
+        d.parts["out"]["resolution"] = "unresolved"
+        self.assertFalse(d.path("T-101", "OP-10"))
+        self.assertTrue(d.graph(include_uncertain=True).path("out", "tank"))
+        self.assertTrue(g.path("out", "tank"))
+
+    def test_no_transit_through_equipment(self):
+        d = feed()
+        d.nozzle("n", "tank", "N2", [-40, 0], True)
+        d.add("left", "V2", "gate_valve", 15, 100, "valve")
+        d.connect("inlet", "left", "n", "water", "Feed")
+        self.assertFalse(d.path("V2", "OP-10"))
+        self.assertTrue(d.path("V2", "T-101"))
+        d.plant["lines"]["feed"]["route"]["scanEvidence"] = True
+        self.assertFalse(d.path("T-101", "HV-101"))
+
+    def test_missing_line_help(self):
+        with self.assertRaisesRegex(ValueError, "line ID and segment index"):
+            feed().edit("insert", "water", "HV-103", segment=0)
+
+    def test_revision(self):
+        d = feed()
+        m, k = d.edit("insert", "water", "HV-103", line="feed", segment=0)
+        m, _ = m.edit("rename", "valve", "HV-102")
+        m, _ = m.edit("move", "tank", [140, 100])
+        m, _ = m.edit("replace", "valve", "ball_valve")
+        diff = d.diff(m)
+        self.assertEqual(diff.added.ids, (k,))
+        self.assertEqual(m.valves.filter(added=True).ids, (k,))
+        self.assertEqual(m.diff(d).removed.tags, ("HV-103",))
+        self.assertEqual(diff.renamed[0].before.tag, "HV-101")
+        self.assertEqual(diff.renamed[0].after.tag, "HV-102")
+        self.assertEqual(diff.replaced[0].after.kind, "ball_valve")
+        self.assertEqual([x.after.id for x in diff.moved], ["outlet", "tank"])
+        self.assertEqual(diff.segment_delta, 1)
+        self.assertEqual(diff.removed_connections, (("outlet", "valve"),))
+        self.assertEqual(diff.reconnected, ("feed",))
+        self.assertEqual(diff.unchanged_routes, ("tail",))
+        self.assertEqual(
+            m.path("T-101", "OP-10").filter(group="valve").tags, ("HV-103", "HV-102")
+        )
+
+    def test_csv(self):
+        d = feed()
+        d.add("formula", "=1+2", "gate_valve", 500, 200, "valve")
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "v.csv"
+            with self.assertRaises(ValueError):
+                d.valves.to_csv(p, columns=["bad"])
+            d.valves.to_csv(p, columns=["tag", "x"])
+            with p.open(encoding="utf-8") as f:
+                self.assertEqual(
+                    list(csv.reader(f)),
+                    [["tag", "x"], ["HV-101", "400"], ["'=1+2", "500"]],
+                )
+            with self.assertRaises(FileExistsError):
+                d.valves.to_csv(p)
+
+    @unittest.skipUnless(
+        find_spec("pandas") and find_spec("openpyxl"), "requires tables extra"
+    )
+    def test_tables(self):
+        import openpyxl
+
+        d = feed()
+        d.add("formula", "=1+2", "gate_valve", 500, 200, "valve")
+        self.assertEqual(list(d.valves.to_dataframe().tag), ["HV-101", "=1+2"])
+        self.assertIn("tag", Selection().to_dataframe().columns)
+        with TemporaryDirectory() as tmp:
+            p = Path(tmp) / "v.xlsx"
+            d.valves.to_excel(p)
+            sheet = openpyxl.load_workbook(p).worksheets[0]
+            self.assertEqual(sheet["B3"].data_type, "s")
+            self.assertEqual(sheet["B3"].value, "=1+2")
+            with self.assertRaises(FileExistsError):
+                d.valves.to_excel(p)

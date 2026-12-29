@@ -18,6 +18,8 @@
 
 <p align="center"><strong>Semdio</strong> lets you edit piping and instrumentation diagrams (P&amp;IDs) in Python and Rust.</p>
 
+**Python source preview** · [Query by tag, trace a pipe path and compare revisions](docs/query.md) · [Runnable example](examples/query.py)
+
 ## Use cases
 
 **Which valve is new?** The revised drawing shows two unfamiliar tags. Only one valve needs a new row in the register.

@@ -4,10 +4,40 @@ import math
 import re
 from collections import Counter, defaultdict
 from copy import deepcopy
+from itertools import pairwise
+from typing import Literal
 
-from . import check
-from .core import add, connect, load_data, new
 from ._strict import parse_strict
+from .core import add, connect, load_data, new
+from .query import (
+    CheckReport,
+    DrawingSummary,
+    Part,
+    Pipe,
+    PipeGraph,
+    Pipes,
+    RevisionDiff,
+    Selection,
+    compare,
+)
+from .rules import check
+
+type EditOperation = Literal[
+    "move",
+    "rename",
+    "regroup",
+    "nozzle",
+    "slide",
+    "state",
+    "replace",
+    "insert",
+    "offset",
+    "split",
+    "branch",
+    "reconnect",
+    "remove_inline",
+]
+
 
 VALVES = (
     "control_valve",
@@ -61,7 +91,7 @@ class Drawing:
         }
 
     @classmethod
-    def create(cls, name: str):
+    def create(cls, name: str) -> "Drawing":
         return cls(new(name))
 
     @classmethod
@@ -70,7 +100,7 @@ class Drawing:
         m = cls.create(name)
         incoming = {e["b"] for e in edges}
         endpoints = {}
-        used = Counter()
+        used: Counter[str] = Counter()
         for k, n in nodes.items():
             x, y, w, h = n["box"]
             x += w / 2
@@ -88,7 +118,7 @@ class Drawing:
                     endpoints[name] = (uid, [0, 0])
                 else:
                     endpoints[name] = (k, off)
-        groups = {}
+        groups: dict[tuple[str, str], str] = {}
         issues = defaultdict(set)
 
         def resolve(name, start):
@@ -125,7 +155,122 @@ class Drawing:
         m.validate()
         return m
 
-    def position(self, key: str) -> list:
+    def summary(self) -> DrawingSummary:
+        """Count occurrences and segments without counting nozzle attachment links."""
+        return DrawingSummary(len(self.parts), len(self.routes()), len(self.groups))
+
+    @property
+    def selection(self) -> Selection:
+        """Take a snapshot of all occurrences using their display tags."""
+        return Selection(
+            Part(
+                k,
+                p["tag"],
+                self.plant["objects"][k]["kind"],
+                p["group"],
+                self.plant["sheets"]["D01"][k][0],
+                self.plant["sheets"]["D01"][k][1],
+                p.get("owner"),
+                p.get("name"),
+                p.get("state"),
+                bool(p.get("added")),
+            )
+            for k, p in self.parts.items()
+        )
+
+    @property
+    def valves(self) -> Selection:
+        return self.selection.filter(group="valve")
+
+    @property
+    def equipment(self) -> Selection:
+        return self.selection.filter(group="equipment")
+
+    @property
+    def nozzles(self) -> Selection:
+        return self.selection.filter(group="nozzle")
+
+    @property
+    def instruments(self) -> Selection:
+        return self.selection.filter(group="instrument")
+
+    def find(self, pattern: str) -> Selection:
+        """Return all occurrences matching a case-sensitive tag glob."""
+        return self.selection.find(pattern)
+
+    def get(self, tag: str) -> Part:
+        """Resolve an exact display tag or raise LookupError with matching IDs."""
+        matches = self.selection.filter(tag=tag)
+        if len(matches) != 1:
+            raise LookupError(
+                f"Expected one part for tag {tag!r}, got {len(matches)}. Matching IDs: {matches.ids}"
+            )
+        return matches[0]
+
+    def missing(self, field: str) -> Selection:
+        """Occurrences missing a drawing metadata field. Zero and False are present."""
+        return self.selection.where(lambda p: self.parts[p.id].get(field) in (None, ""))
+
+    def check(self) -> CheckReport:
+        """Combine validation and review hints. Invalid models have no trusted index."""
+        from ._integrity import inspect_drawing
+
+        issues = check(self.plant)
+        warnings = tuple(i["message"] for i in issues if i["level"] != "error")
+        try:
+            index = inspect_drawing(self.plant)
+        except (ValueError, KeyError, TypeError, IndexError) as exc:
+            errors = tuple(i["message"] for i in issues if i["level"] == "error")
+            return CheckReport(errors or (str(exc),), warnings, Selection(), ())
+        ids = {
+            k for a in index["assets"] if a["status"] != "single" for k in a["members"]
+        }
+        uncertain = tuple(
+            e["id"] for e in index["lines"] if e["pending"] or e["inferred"]
+        )
+        return CheckReport(
+            (), warnings, self.selection.where(lambda p: p.id in ids), uncertain
+        )
+
+    def diff(self, revised: "Drawing") -> RevisionDiff:
+        """Compare parts and segments by stable ID on the same drawing lineage."""
+        return compare(self, revised)
+
+    @property
+    def pipes(self) -> Pipes:
+        """Read validated pipe segments with literal endpoints and sheet lengths."""
+        from ._integrity import inspect_drawing
+
+        rows = inspect_drawing(self.plant)["lines"]
+        parts = {p.id: p for p in self.selection}
+        return Pipes(
+            Pipe(
+                e["id"],
+                e["tag"],
+                parts[e["start"]],
+                parts[e["end"]],
+                e["inferred"],
+                e["pending"],
+                sum(math.dist(a, b) for a, b in pairwise(self.route(e["id"]))),
+            )
+            for e in rows
+        )
+
+    def graph(self, *, include_uncertain: bool = False) -> PipeGraph:
+        """Build a snapshot for repeated queries. Nozzle endpoints resolve to owners."""
+        return PipeGraph(
+            self.selection, self.pipes, include_uncertain=include_uncertain
+        )
+
+    def path(self, start: str, end: str, *, exclude: tuple[str, ...] = ()) -> Selection:
+        """Shortest undirected pipe path by exact tags. Exclude tags to test reachability."""
+        return self.graph().path(
+            self.get(start).id,
+            self.get(end).id,
+            exclude=tuple(self.get(t).id for t in exclude),
+        )
+
+    def position(self, key: str) -> list[float]:
         return self.plant["sheets"]["D01"][key][:2]
 
     def add(
@@ -288,7 +433,7 @@ class Drawing:
         ]
         return {"parts": deepcopy(parts), "connections": self.connections()}
 
-    def validate(self):
+    def validate(self) -> None:
         errors = [r for r in check(self.plant) if r["level"] == "error"]
         if errors:
             raise ValueError(str(errors[:3]))
@@ -589,7 +734,7 @@ class Drawing:
         return incoming[0]
 
     @classmethod
-    def from_json(cls, text: str, *, commands=None):
+    def from_json(cls, text: str, *, commands=None) -> "Drawing":
         """Open a strict JSON drawing, optionally applying one atomic batch."""
         plant = load_data(parse_strict(text))
         try:
@@ -602,7 +747,7 @@ class Drawing:
             raise ValueError("Malformed drawing") from exc
         return drawing
 
-    def transaction(self, commands):
+    def transaction(self, commands: list[dict]) -> "Drawing":
         """Return a new drawing. All commands must succeed, in order."""
         working = Drawing(deepcopy(self.plant))
         working._run_commands(commands)
@@ -625,7 +770,9 @@ class Drawing:
             except (KeyError, ValueError, TypeError, IndexError) as exc:
                 raise ValueError(f"Command {i} failed: {exc}") from exc
 
-    def edit(self, op: str, key: str, value=None, **options):
+    def edit(
+        self, op: EditOperation, key: str, value: object = None, **options: object
+    ) -> tuple["Drawing", str]:
         d = Drawing(deepcopy(self.plant))
         d.validate()
         return d, d._edit_checked(op, key, value, **options)
@@ -743,6 +890,8 @@ class Drawing:
             else:
                 raise ValueError("Invalid valve option")
         elif op in ("insert", "split", "offset"):
+            if not isinstance(line, str):
+                raise ValueError(f"{op} requires a line ID and segment index")
             e = self.plant["lines"][line]
             ps = self.route(line)
             if (
