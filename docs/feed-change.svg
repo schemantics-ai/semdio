@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="168" viewBox="0 0 960 168" role="img" aria-labelledby="title desc">
+  <title id="title">Feed line revision</title>
+  <desc id="desc">Before, T-101-N1 connects to HV-101. After, HV-103 is inserted between them and HV-101 is renamed HV-102.</desc>
+  <rect width="960" height="168" rx="18" fill="#191c20"/>
+  <g fill="none" stroke="#888e94" stroke-width="2">
+    <path d="M280 47H757M280 119H441M569 119H757"/>
+    <path d="M153 84H910" stroke="#33373b" stroke-width="1"/>
+  </g>
+  <g font-family="Arial,Helvetica,sans-serif" font-size="22" fill="#eef1f4" text-anchor="middle">
+    <g text-anchor="start" font-size="19" fill="#c2c8cf">
+      <text x="30" y="54">Before</text><text x="30" y="126">After</text>
+    </g>
+    <g fill="#282c31" stroke="#474c53">
+      <rect x="146" y="24" width="134" height="46" rx="10"/>
+      <rect x="146" y="96" width="134" height="46" rx="10"/>
+      <rect x="757" y="24" width="134" height="46" rx="10"/>
+    </g>
+    <text x="213" y="55">T-101-N1</text><text x="213" y="127">T-101-N1</text>
+    <text x="824" y="55">HV-101</text>
+    <rect x="441" y="96" width="128" height="46" rx="10" fill="#def78b"/>
+    <rect x="757" y="96" width="134" height="46" rx="10" fill="#252b20" stroke="#def78b" stroke-width="1.5"/>
+    <text x="505" y="127" fill="#171c12" font-weight="bold">HV-103</text>
+    <text x="824" y="127" fill="#def78b">HV-102</text>
+    <text x="505" y="37" font-size="17" fill="#c2c8cf">Feed</text>
+    <g font-size="15" fill="#def78b"><text x="505" y="160">Added</text><text x="824" y="160">Renamed</text></g>
+  </g>
+</svg>

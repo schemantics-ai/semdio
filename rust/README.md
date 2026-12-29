@@ -1,8 +1,10 @@
 # Semdio for Rust
 
+Edit piping and instrumentation diagrams (P&IDs) with Python and Rust. Both languages read and write **Semdio JSON**. IDs keep equipment, nozzles, valves and line segments connected when tags or positions change.
+
 **0.1.0-rc.3 · Internal release candidate · Unpublished**
 
-Edit a single P&ID sheet in Schemantics Plant v1 JSON. A pipe connects to object IDs, so a valve can change tags without losing its connections. Moving a tank moves its nozzles and updates the connected pipe geometry.
+Moving a tank moves its nozzles and updates the connected pipe geometry.
 
 ## Run from source
 

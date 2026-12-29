@@ -1,4 +1,4 @@
-"""Single-sheet object and route editing for Plant v1."""
+"""Single-sheet object and route editing for Semdio JSON."""
 
 import math
 import re

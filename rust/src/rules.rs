@@ -1,4 +1,4 @@
-//! `schemantics.rules.check`: deterministic validation of the version 1 plant.
+//! `schemantics.rules.check`: deterministic validation of Semdio JSON version 1.
 //! Findings come out in the same order, with the same codes, paths, levels,
 //! messages and fixes as the Python implementation.
 

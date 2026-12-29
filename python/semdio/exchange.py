@@ -368,7 +368,8 @@ def open_drawing(path):
 
         import ezdxf
 
-        doc = ezdxf.read(io.StringIO(raw.decode("utf-8")))
+        # Normalize CRLF for the parser only, after verifying the original bytes.
+        doc = ezdxf.read(io.StringIO(raw.decode("utf-8"), newline=None))
         if doc.header.custom_vars.get("Semdio") != token or doc.audit().errors:
             raise ValueError("CONFLICT: DXF")
         m = doc.modelspace()

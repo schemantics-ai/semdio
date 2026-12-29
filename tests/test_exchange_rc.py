@@ -1,6 +1,7 @@
 """Synthetic exchange checks with independent consumers."""
 
 import csv
+import hashlib
 import json
 import unittest
 from pathlib import Path
@@ -91,6 +92,21 @@ class Exchange(unittest.TestCase):
         m.delete_entity(lines[0])
         doc.saveas(path)
         with self.assertRaisesRegex(ValueError, "CONFLICT"):
+            open_drawing(path)
+
+    @unittest.skipUnless(ezdxf, "requires ezdxf")
+    def test_dxf_windows_newlines(self):
+        export_drawing(self.d, self.out, formats=("dxf",))
+        path = self.out / "drawing.dxf"
+        side = self.out / "drawing.dxf.json"
+        meta = json.loads(side.read_bytes())
+        raw = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        path.write_bytes(raw)
+        meta["sha256"] = hashlib.sha256(raw).hexdigest()
+        side.write_bytes(json.dumps(meta).encode())
+        self.assertEqual(open_drawing(path).plant, self.d.plant)
+        path.write_bytes(raw.replace(b"\r\n", b"\n"))
+        with self.assertRaisesRegex(ValueError, "changed file or model"):
             open_drawing(path)
 
     def test_unknown_format(self):

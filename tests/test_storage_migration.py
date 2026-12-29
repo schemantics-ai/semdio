@@ -138,7 +138,7 @@ class MigrationTests(unittest.TestCase):
             )
             self.assertEqual(migrate.formats()["sample"].supported(), (1, 2, 3))
             migrate.check_plugin(fmt.name, 1)
-            with self.assertRaisesRegex(migrate.MigrationError, "reads plant versions"):
+            with self.assertRaisesRegex(migrate.MigrationError, "reads Semdio JSON versions"):
                 migrate.check_plugin(fmt.name, 0)
             with self.assertRaisesRegex(migrate.MigrationError, "document format"):
                 migrate.upgrade(self.old, fmt.name)

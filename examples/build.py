@@ -1,4 +1,4 @@
-"""Write a synthetic tank, outlet and valve to standard output as Plant v1 JSON."""
+"""Write a synthetic tank, outlet and valve to standard output as Semdio JSON."""
 
 import json
 import sys

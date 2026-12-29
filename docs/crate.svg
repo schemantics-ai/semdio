@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="170" height="26" role="img" aria-label="crates.io 0.1.0-alpha.1">
+ <rect width="170" height="26" rx="7" fill="#21252b"/>
+ <path d="M8 9l7-4 7 4v8l-7 4-7-4z M8 9l7 4 7-4 M15 13v8" stroke="#def888" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+ <path d="M86 5v16" stroke="#454951"/>
+ <g font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="600">
+ <text x="29" y="17" fill="#fff">crates.io</text><text x="128.0" y="17" text-anchor="middle" fill="#def888">0.1.0-alpha.1</text></g></svg>

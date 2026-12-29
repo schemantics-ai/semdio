@@ -1,31 +1,81 @@
-# Semdio
+<a href="examples/first_edit.ipynb">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/semdio-dark.gif">
+    <img width="100%" src="docs/semdio-light.gif" alt="Semdio for Python and Rust. Insert HV-103, move T-101 with its nozzle, then rename HV-101 to HV-102. Both pipe segments stay connected.">
+  </picture>
+</a>
 
-**Edit piping and instrumentation diagrams (P&IDs) in Python and Rust.** Semdio keeps equipment, nozzles, valves and pipe segments connected through stable IDs in a shared JSON model.
+<p align="center">
+  <a href="https://pypi.org/project/semdio/0.1.0a1/"><img height="26" alt="PyPI 0.1.0a1" src="docs/pypi.svg"></a>
+  <a href="https://crates.io/crates/semdio/0.1.0-alpha.1"><img height="26" alt="crates.io 0.1.0-alpha.1" src="docs/crate.svg"></a>
+  <a href="LICENSE"><img height="26" alt="License Apache 2.0" src="docs/license.svg"></a>
+  <a href="#model"><img height="26" alt="Semdio JSON" src="docs/model.svg"></a>
+</p>
 
-[Python on PyPI](https://pypi.org/project/semdio/0.1.0a1/) · [Rust on crates.io](https://crates.io/crates/semdio/0.1.0-alpha.1) · [Rust API](https://docs.rs/semdio/0.1.0-alpha.1/semdio/) · [Examples](examples/README.md) · [Apache-2.0](LICENSE)
+<p align="center">
+  <a href="examples/first_edit.ipynb"><strong>Open notebook</strong></a>　 ·　 <a href="#use-cases">Use cases</a>　 ·　 <a href="#quick-start">Quick start</a>　 ·　 <a href="https://docs.rs/semdio/0.1.0-alpha.1/semdio/">Rust API</a>
+</p>
 
-![Before and after moving T-101. Nozzle N1 moves 40 units along with the tank. The valve stays in place and gets a new tag.](docs/feed.svg)
+<p align="center"><strong>Semdio</strong> lets you edit piping and instrumentation diagrams (P&amp;IDs) in Python and Rust.</p>
 
-Move `T-101` to the right. Its nozzle follows, so the Feed line starts at **[180, 100]**. Rename `HV-101` to `HV-102` and the same line still ends at `valve`. The examples below perform both edits and check the result after a JSON round trip.
+## Use cases
 
-## Local RC.3 candidate
+**Which valve is new?** The revised drawing shows two unfamiliar tags. Only one valve needs a new row in the register.
 
-The working tree includes Python Session and Project, 13 shared single-sheet edit operations, and optional [drawing exchange](docs/exchange.md). See the [pilot protocol](docs/pilot.md) and [two-sheet example](examples/pilot.py). Install the candidate from this checkout with `python -m pip install "./python[exchange]"`. The registry links below refer to the earlier alpha.
+[![Feed before and after. HV-103 is new. The existing HV-101 is now HV-102.](docs/feed-change.svg)](examples/README.md#revision)
 
-RC.3 adds [visual observation retries](docs/recovery.md) and [opt-in adjacency tracing](docs/trace.md). It retains [source review and handoff](docs/review.md), [limited DXF change proposals](docs/cad_review.md) and [partial XML diagnostics](docs/dexpi_review.md). Python provides the review workflow. Rust compares two revisions by stable ID.
+| Task | Result |
+| --- | --- |
+| [Update a valve list](examples/results/valves.csv) | Add HV-103 and update the existing row for HV-101. |
+| [Export pipe connections](examples/results/connections.csv) | See both segments of Feed and where they meet. |
+| [Check a layout change](examples/first_edit.ipynb) | Move T-101 and check that its pipe still starts at nozzle N1. |
+| [Hand off a drawing](examples/README.md#rust-handoff) | Save in Python, edit in Rust and reopen in Python with the same IDs. |
 
-## Install
+[Run the example](examples/README.md#revision) · [See the code](examples/revision.py) · [File exchange preview](docs/interop-preview.md)
 
-| Language | First alpha | Command |
-| --- | --- | --- |
-| Python 3.12+ | `0.1.0a1` | `python -m pip install semdio==0.1.0a1` |
-| Rust 1.85+ | `0.1.0-alpha.1` | `cargo add semdio@0.1.0-alpha.1` |
+<details>
+<summary><strong>Use with AI agents</strong> · Install the skill or copy a prompt</summary>
 
-Each package works independently. Python can construct drawings from scratch. Rust can apply a batch of commands to an existing model. Both read and write Schemantics Plant v1 JSON.
+**Install once** in a project that uses Codex, Claude Code or another [Skills CLI](https://github.com/vercel-labs/skills) client.
 
-## Python · build, edit and reopen
+```sh
+npx skills add schemantics-ai/semdio --skill semdio
+```
 
-Paste this into a Python file after installation. All coordinates are in sheet units.
+The [Semdio skill](skills/semdio/SKILL.md) includes a [working example](skills/semdio/scripts/feed.py) and a [drawing checker](skills/semdio/scripts/check_drawing.py). Each script uses Python 3.12+ and the package below.
+
+**Try it without installing the skill.** Paste this into a coding agent with terminal access.
+
+```text
+Open https://github.com/schemantics-ai/semdio and read skills/semdio/SKILL.md.
+Use a fresh Python 3.12+ environment with semdio==0.1.0a1.
+Run the synthetic Feed example in a new folder and save drawing.json.
+Reopen it in a separate process. Verify that nozzle N1 is at [180, 100]
+and print both pipe connections through HV-103. Report any failed checks.
+```
+
+**Hand off the saved file** to another agent with the skill.
+
+```text
+Open drawing.json with Semdio. Rename HV-102 to HV-104 using its ID.
+Save a new revision, reload it and verify that both segment IDs and
+all endpoint IDs stayed the same. Show the before and after tags.
+```
+
+</details>
+
+## Quick start
+
+```sh
+python -m pip install semdio==0.1.0a1
+```
+
+```sh
+cargo add semdio@0.1.0-alpha.1
+```
+
+<details>
+<summary><strong>Python 3.12+</strong> · Build, move and rename</summary>
 
 ```python
 import json
@@ -49,9 +99,12 @@ assert reopened.parts["valve"]["tag"] == "HV-102"
 assert inspect_drawing(reopened.plant, d.plant)["lines"][0]["end"] == "valve"
 ```
 
-`edit` returns a new drawing and the selected ID. The original is available for comparison. Pass the original plant to `inspect_drawing` to check that a move or rename preserved identity and connectivity. Omit the baseline when intentionally changing topology, such as [inserting a valve](examples/insert_valve.py).
+[Insert a valve](examples/insert_valve.py) · [Before and after](docs/feed.svg)
 
-## Rust · apply the same edits
+</details>
+
+<details>
+<summary><strong>Rust 1.85+</strong> · Apply a transaction</summary>
 
 In a Cargo project, add the dependency above, save [tank.json](rust/examples/tank.json) next to `src/main.rs`, and use the following as `src/main.rs`. Run `cargo run --quiet` to print the updated JSON.
 
@@ -73,7 +126,10 @@ fn main() -> Result<(), Error> {
 }
 ```
 
-## Try both languages together
+</details>
+
+<details>
+<summary><strong>Python + Rust</strong> · Export connections to CSV</summary>
 
 From a checkout with Python and Cargo available, run these commands in a POSIX shell. The Python scripts write and read JSON through a Rust process. Only the last step prints CSV.
 
@@ -93,7 +149,45 @@ feed,Feed,outlet,valve,HV-102,180.0,100.0
 
 The tank owns the nozzle. That attachment does not add a second pipe to the register.
 
-## How the model works
+</details>
+
+## Model
+
+**Semdio JSON** stores one sheet. Each pipe connects to object IDs, so changing a valve’s display tag keeps its connections intact.
+
+<details>
+<summary><strong>File compatibility</strong> · Public alpha</summary>
+
+Python and Rust read and write the same file format.
+
+| Format | Read | Write |
+| --- | --- | --- |
+| Semdio JSON | Yes | Yes |
+| CSV | No | [Valve and connection lists](examples/README.md#revision) |
+| DEXPI XML and Proteus XML | No | No |
+| DXF and DWG | No | No |
+
+The alpha does not convert scans or simulate flow.
+
+</details>
+
+<details>
+<summary><strong>In development</strong> · DEXPI, Proteus and DXF</summary>
+
+These workflows are local prototypes. The public alpha supports Semdio JSON and the CSV examples above.
+
+| Workflow | What we tested |
+| --- | --- |
+| Review an external P&ID | Search tags, highlight symbols and inspect the source XML in an offline viewer. |
+| Update equipment tags | Edit linked labels in DEXPI 2.0.1 and Proteus 4.1.1 XML. Reversing the edit restored the original bytes on all seven sheets tested. |
+| Review CAD changes | Compare a modified DXF against the original Semdio export and its companion JSON before accepting changes. |
+
+[Read the test scope and limitations](docs/interop-preview.md)
+
+</details>
+
+<details>
+<summary>Objects, ports and connectivity</summary>
 
 | Concept | Example | Behavior |
 | --- | --- | --- |
@@ -105,8 +199,20 @@ The tank owns the nozzle. That attachment does not add a second pipe to the regi
 
 **Scope.** The shared model covers single-sheet edits. Python also supports project-level references and review. The Python connectivity index separates signals from piping and reports undirected pipe continuity through valves regardless of state. It cannot determine flow, verify real plant conditions or establish the accuracy of a recovered scan. Scan recognition, native CAD editing and a graphical editor are outside these packages.
 
-## Development
+</details>
 
-Use the environment above. Run `python -m unittest discover -s tests -v` and `cargo test --locked --manifest-path rust/Cargo.toml`. The [example guide](examples/README.md) includes a topology edit and common failure cases.
+<details>
+<summary>Build the RC.3 candidate from source</summary>
+
+The registry links above point to the published alpha. Run `python -m pip install "./python[exchange]"` from this checkout to try the candidate. Start with [batch editing and optional Rust acceleration](docs/batch.md), the [pilot protocol](docs/pilot.md) or the [two-sheet example](examples/pilot.py).
+
+Python supports [review and handoff](docs/review.md), [recovery](docs/recovery.md), [adjacency tracing](docs/trace.md) and [drawing exchange](docs/exchange.md). See the limits on [DXF change proposals](docs/cad_review.md) and [XML diagnostics](docs/dexpi_review.md). Rust compares revisions by stable ID.
+
+</details>
+
+<details>
+<summary>Development and reporting issues</summary>
+
+Use the environment from the Python + Rust example. Run `python -m unittest discover -s tests -v` and `cargo test --locked --manifest-path rust/Cargo.toml`. The [example guide](examples/README.md) includes a topology edit and common failure cases.
 
 [Distribution checksums](docs/SHA256SUMS) cover only the alpha.1 registry archives. The repository also includes integration examples and tests. To report a bug, open an [issue](https://github.com/schemantics-ai/semdio/issues) with a small synthetic drawing, the commands, package versions and expected result. Keep customer drawings and plant records private.
