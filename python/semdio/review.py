@@ -91,6 +91,8 @@ class Review:
         tag = row["tag"]
         if tag.strip() in ("", "?") or tag.strip().upper().startswith("TMP"):
             flags.append("temporary")
+        if "pendingCadTag" in row:
+            flags.append("pending_source_update")
         if row.get("review"):
             flags.append("source_review")
         if len(row.get("vertices", ())) == 1:
@@ -104,6 +106,8 @@ class Review:
                 "owner": row.get("owner"),
                 "symbol": self._drawing.plant["objects"][key]["kind"],
             }
+        if "pendingCadTag" in row:
+            details["pendingCadTag"] = deepcopy(row["pendingCadTag"])
         self._items[kind, key] = dict(
             kind=kind,
             id=key,
@@ -129,6 +133,11 @@ class Review:
         )
         if key not in self._items or status not in allowed:
             raise ValueError("Invalid review decision")
+        if (
+            status == "approved"
+            and "pending_source_update" in self._items[key]["flags"]
+        ):
+            raise ValueError("Reconcile the source CAD label before approval")
         if status == "approved" and "temporary" in self._items[key]["flags"]:
             raise ValueError("Resolve temporary identifiers before approval")
         self._log.append(

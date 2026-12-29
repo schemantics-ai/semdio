@@ -153,3 +153,52 @@ when the baseline, contested values or conflict membership changes. Supplying
 a partial set still blocks the batch. Resolve an explicit request to revert
 a changed CAD label to its original value in CAD before retrying. Unrelated
 geometry, unsupported edits and duplicate tags still block the batch.
+
+## Propose changes when the source has no editable text
+
+Some converters represent labels with hatches and lines. Editing a review
+attribute leaves those source graphics unchanged. Check the binding first.
+
+```python
+from pathlib import Path
+from semdio.hybrid import Hybrid
+
+baseline = Path("baseline.dxf").read_bytes()
+hybrid = Hybrid(baseline)
+print(hybrid.native_text_count, hybrid.binding_status())
+print(hybrid.editable_ids)  # native TEXT
+print(hybrid.overlay_ids)   # review copies only
+```
+
+`native_text_count` counts model-space TEXT and MTEXT. A count of zero says
+nothing about lettering inside other geometry. `binding_status()` reports
+native text, missing or stale overlays, dependent nozzles, unsafe bindings,
+missing text, unmapped parts and pending updates. Use the ID lists to
+determine what can be edited in the current revision.
+
+```python
+# Choose an occurrence from overlay_ids. Use baseline for an agent-only edit.
+draft = hybrid.stage_overlay(cad=baseline, tags={"valve": "HV-202"})
+print(draft.pending_ids)
+with Path("review-only.dxf").open("xb") as out:
+    out.write(draft.data)
+review = Hybrid(draft.data)
+print(review.snapshot().parts["valve"]["pendingCadTag"])
+```
+
+Use a separate copy for every proposal. The baseline must have a unique
+matching RC3 TAG and group on the hidden, non-plotting SEMDIO_REVIEW layer,
+with no native label link for the occurrence. Equipment requires eligible
+dependent nozzle overlays. For an engineer edit, change a review TAG on a
+copy and restore the layer state before exporting. Pass those bytes as
+`cad`. The same batch conflict decisions and resave restrictions apply.
+Ordinary `merge` and the AutoCAD plugin never switch to this mode implicitly.
+
+The review copy carries proposed semantic tags and hidden attributes.
+It retains the original visible lettering. Each changed part records the
+baseline hash, original tag, CAD input, agent request, proposed value,
+attribute handle and any owner dependency. `Drawing.check()` lists pending
+objects. `Review` blocks approval and XML preflight flags the missing source
+update. A pending copy cannot serve as a new edit baseline. Return to the
+original to discard or revise the proposal. Reconcile the visible source
+and mapping independently before establishing a fresh trusted baseline.

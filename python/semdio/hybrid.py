@@ -12,6 +12,7 @@ from typing import Literal
 
 from ._strict import parse_strict
 from .editable import Drawing
+from .query import native_transaction
 
 _RECORD = "SEMDIO_RC3"
 _LIMIT = 32 * 1024 * 1024
@@ -167,6 +168,7 @@ class Merge:
     agent_ids: tuple[str, ...]
     resaved: tuple[str, ...]
     derived_ids: tuple[str, ...] = ()
+    pending_ids: tuple[str, ...] = ()
 
 
 class Hybrid:
@@ -188,11 +190,32 @@ class Hybrid:
             raise ValueError("Non-contiguous snapshot")
         self._data = _decode(record.tags)
         self._drawing = Drawing.from_json(json.dumps(self._data["plant"]))
+        self.native_text_count = len(doc.modelspace().query("TEXT MTEXT"))
+        layer = "SEMDIO_REVIEW"
+        hidden = (
+            layer in doc.layers
+            and doc.layers.get(layer).is_off()
+            and not doc.layers.get(layer).dxf.plot
+        )
+        isolated = set()
         overlays: dict[str, list[Attrib | AttDef | None]] = {}
         for e in doc.modelspace().query("INSERT"):
             if isinstance(e, Insert) and e.dxf.name == _RECORD and e.has_xdata(_RECORD):
                 key = e.get_xdata(_RECORD)[0].value
-                overlays.setdefault(key, []).append(e.get_attrib("TAG"))
+                attrs = [a for a in e.attribs if a.dxf.tag.upper() == "TAG"]
+                attr = attrs[0] if len(attrs) == 1 else None
+                overlays.setdefault(key, []).append(attr)
+                if (
+                    hidden
+                    and attr is not None
+                    and e.dxf.layer == layer
+                    and attr.dxf.layer == layer
+                    and not attr.has_embedded_mtext_entity
+                    and key in self._drawing.parts
+                    and [x.value for x in e.get_xdata(_RECORD)]
+                    == [key, self._drawing.parts[key]["group"]]
+                ):
+                    isolated.add(key)
         self._overlay = {
             key: attrs[0].dxf.handle
             for key, attrs in overlays.items()
@@ -238,6 +261,69 @@ class Hybrid:
             ):
                 self._bindings[key] = Binding(handles, self._overlay[key])
 
+        self._pending_ids = tuple(
+            k for k, p in self._drawing.parts.items() if "pendingCadTag" in p
+        )
+        unsafe = unsafe_owners | {
+            p["owner"]
+            for k, p in self._drawing.parts.items()
+            if p.get("owner") and k not in isolated
+        }
+        self._drafts = {
+            k: Binding((self._overlay[k],), self._overlay[k])
+            for k, p in self._drawing.parts.items()
+            if k in isolated
+            and k in self._overlay
+            and k not in self._data["links"]
+            and k not in unsafe
+            and not p.get("owner")
+        }
+
+    @property
+    def pending_ids(self) -> tuple[str, ...]:
+        """Objects whose proposed labels have not been reconciled with source graphics."""
+        return self._pending_ids
+
+    @property
+    def overlay_ids(self) -> tuple[str, ...]:
+        """Eligible for a review copy only. Source graphics stay unchanged."""
+        return () if self.pending_ids else tuple(self._drafts)
+
+    def binding_status(self) -> dict[str, str]:
+        """One disposition per part. Counts refer to model-space TEXT and MTEXT."""
+
+        pending = set(self.pending_ids)
+
+        def status(key, part):
+            if key in pending:
+                return "pending_source_update"
+            if key not in self._overlay:
+                return "missing_or_stale_overlay"
+            if part.get("owner"):
+                return "dependent"
+            if key in self._bindings:
+                return "native_text"
+            if key in self._data["links"]:
+                return "unsafe_binding"
+            if not self.native_text_count:
+                return "no_modelspace_text"
+            return "unmapped"
+
+        return {k: status(k, p) for k, p in self._drawing.parts.items()}
+
+    def stage_overlay(
+        self,
+        *,
+        cad: bytes,
+        tags: dict[str, str],
+        allow_resave: bool = False,
+        decisions: tuple[Decision, ...] = (),
+    ) -> Merge:
+        """Prepare an unresolved semantic and review-layer revision for unmapped labels."""
+        return self._merge(
+            cad, tags, self.overlay_ids, allow_resave, decisions, overlay=True
+        )
+
     def _matches(self, entity, key, label, part):
         return (
             entity is not None
@@ -254,7 +340,7 @@ class Hybrid:
 
     @property
     def editable_ids(self) -> tuple[str, ...]:
-        return tuple(self._bindings)
+        return () if self.pending_ids else tuple(self._bindings)
 
     def snapshot(self) -> Drawing:
         """Embedded model only. The caller must establish trust in the baseline."""
@@ -282,8 +368,15 @@ class Hybrid:
         keys: tuple[str, ...],
         allow_resave: bool,
         decisions: tuple[Decision, ...] = (),
+        *,
+        overlay: bool = False,
     ) -> Merge:
-        if (set(keys) | set(tags)) - self._bindings.keys():
+        if self.pending_ids:
+            raise ValueError(
+                "Pending source update: restart from the reviewed baseline"
+            )
+        bindings = self._drafts if overlay else self._bindings
+        if (set(keys) | set(tags)) - bindings.keys():
             raise ValueError("Unsupported or ambiguous binding")
         raw, newline = _normalize(cad)
         lines = raw.split(b"\n")
@@ -300,7 +393,7 @@ class Hybrid:
         cad_ids = []
         agent_ids = []
         for key in keys:
-            binding = self._bindings[key]
+            binding = bindings[key]
             positions = [self._fields[h][0] for h in binding.text]
             changes.difference_update(positions)
             old = self._drawing.parts[key]["tag"]
@@ -340,7 +433,8 @@ class Hybrid:
                 raise ValueError("Preserve tag split")
             for pos, piece in zip(positions, pieces, strict=True):
                 lines[pos] = piece.encode()
-            lines[self._fields[binding.overlay][0]] = new.encode()
+            if not overlay:
+                lines[self._fields[binding.overlay][0]] = new.encode()
             edits.append(dict(op="rename", id=key, value=new))
         if not allow_resave and (changes or newline != self._newline):
             raise ValueError("Unreviewed CAD changes")
@@ -353,12 +447,33 @@ class Hybrid:
             raise TagConflicts(tuple(conflicts))
         if not edits:
             return Merge(cad, (), (), meta)
-        revised = self._drawing.transaction(edits)
+        if overlay and native_transaction is not None:
+            revised = Drawing.rust_transaction(
+                json.dumps(self._data["plant"]), json.dumps(edits)
+            )
+        else:
+            revised = self._drawing.transaction(edits)
         derived = []
         for key, part in revised.parts.items():
             if part.get("owner") and part["tag"] != self._drawing.parts[key]["tag"]:
                 lines[self._fields[self._overlay[key]][0]] = part["tag"].encode()
                 derived.append(key)
+        pending = []
+        if overlay:
+            incoming = raw.split(b"\n")
+            for key, part in revised.parts.items():
+                old = self._drawing.parts[key]["tag"]
+                if part["tag"] != old:
+                    pending.append(key)
+                    part["pendingCadTag"] = dict(
+                        baseline=self._digest,
+                        before=old,
+                        proposed=part["tag"],
+                        overlay=self._overlay[key],
+                        cad=incoming[self._fields[self._overlay[key]][0]].decode(),
+                        agent=tags.get(key),
+                        derivedFrom=part.get("owner"),
+                    )
         payload = json.dumps(dict(self._data, plant=revised.plant), allow_nan=False)
         blob = base64.b64encode(zlib.compress(payload.encode()))
         code = lines[self._record[0] - 1]
@@ -366,5 +481,10 @@ class Hybrid:
             item for i in range(0, len(blob), 200) for item in (code, blob[i : i + 200])
         ]
         return Merge(
-            newline.join(lines), tuple(cad_ids), tuple(agent_ids), meta, tuple(derived)
+            newline.join(lines),
+            tuple(cad_ids),
+            tuple(agent_ids),
+            meta,
+            tuple(derived),
+            tuple(pending),
         )

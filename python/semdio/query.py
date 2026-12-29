@@ -68,6 +68,7 @@ def kind_status(part: dict[str, Any]) -> Literal["unconfirmed", "unspecified"]:
     if (
         part.get("review")
         or part.get("recoveryEvidence")
+        or "pendingCadTag" in part
         or part.get("sourceObservation")
         or part["tag"].strip().upper().startswith(("TMP", "?"))
     ):
@@ -264,6 +265,7 @@ class RevisionDiff:
             "resolution",
             "sourceHandle",
             "sourceObservation",
+            "pendingCadTag",
             "recoveryEvidence",
             "scanEvidence",
             "signalLinks",

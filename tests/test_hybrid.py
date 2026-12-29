@@ -393,3 +393,140 @@ class ConflictTests(unittest.TestCase):
         (c,) = error.exception.conflicts
         with self.assertRaisesRegex(ValueError, "Revert"):
             h.merge(cad=cad, tags=tags, decisions=(c.choose("agent"),))
+
+
+def review_copy(*, visible=False, plot=False, duplicate=False, extra=False):
+    import ezdxf
+
+    doc = ezdxf.read(io.StringIO(fixture("multi").decode()))
+    m = doc.modelspace()
+    for e in list(m.query("TEXT")):
+        m.delete_entity(e)
+    layer = doc.layers.add("SEMDIO_REVIEW", plot=plot)
+    if not visible:
+        layer.off()
+    for e in m.query("INSERT"):
+        if not e.has_xdata(APP):
+            continue
+        key = e.get_xdata(APP)[0].value
+        group = {"tank": "equipment", "valve": "valve", "outlet": "nozzle"}[key]
+        e.set_xdata(APP, [(1000, key), (1000, group)])
+        e.dxf.layer = layer.dxf.name
+        e.get_attrib("TAG").dxf.layer = layer.dxf.name
+        if duplicate and key == "valve":
+            e.add_attrib("TAG", "HV-101")
+    if extra:
+        m.add_mtext("Unrelated text")
+    m.add_line((0, 0), (100, 200))
+    record = doc.rootdict[APP]
+    data = json.loads(
+        zlib.decompress(base64.b64decode("".join(t.value for t in record.tags)))
+    )
+    data["links"] = {}
+    blob = base64.b64encode(zlib.compress(json.dumps(data).encode())).decode()
+    record.reset([(1, blob[i : i + 200]) for i in range(0, len(blob), 200)])
+    buffer = io.StringIO()
+    doc.write(buffer)
+    return buffer.getvalue().encode()
+
+
+@unittest.skipUnless(find_spec("ezdxf"), "requires exchange extra")
+class OverlayTests(unittest.TestCase):
+    def test_review_only(self):
+        import hashlib
+
+        from semdio import Review
+        from semdio.exchange import review_exchange
+        from semdio.hybrid import TagConflicts
+
+        raw = review_copy()
+        h = Hybrid(raw)
+        self.assertFalse(h.editable_ids)
+        self.assertEqual(set(h.overlay_ids), {"valve", "tank"})
+        self.assertEqual(
+            h.binding_status(),
+            {
+                "tank": "no_modelspace_text",
+                "outlet": "dependent",
+                "valve": "no_modelspace_text",
+            },
+        )
+        with self.assertRaisesRegex(ValueError, "binding"):
+            h.merge(cad=raw, tags={"valve": "HV-202"})
+        cad = raw.replace(b"\nHV-101\n", b"\nHV-202\n")
+        with self.assertRaises(TagConflicts) as e:
+            h.stage_overlay(cad=cad, tags={"valve": "HV-303"})
+        (c,) = e.exception.conflicts
+        result = h.stage_overlay(
+            cad=cad,
+            tags={"valve": "HV-303", "tank": "T-404"},
+            decisions=(c.choose("cad"),),
+        )
+        self.assertEqual(result.derived_ids, ("outlet",))
+        draft = Hybrid(result.data)
+        self.assertEqual(draft.pending_ids, result.pending_ids)
+        self.assertEqual(set(draft.pending_ids), {"tank", "valve", "outlet"})
+        self.assertEqual(
+            set(draft.binding_status().values()), {"pending_source_update"}
+        )
+        self.assertFalse(draft.overlay_ids or draft.editable_ids)
+        with self.assertRaisesRegex(ValueError, "Pending"):
+            draft.merge(cad=result.data, tags={})
+        d = draft.snapshot()
+        self.assertEqual(d.get("T-404-N1").id, "outlet")
+        self.assertEqual(d.get("HV-202").id, "valve")
+        self.assertEqual(d.routes(), h.snapshot().routes())
+        self.assertEqual(set(d.check().review.ids), set(result.pending_ids))
+        self.assertEqual(
+            sum("pendingCadTag" in c.path for c in h.snapshot().diff(d).review_changes),
+            3,
+        )
+        digest = hashlib.sha256(raw).hexdigest()
+        self.assertEqual(
+            d.parts["tank"]["pendingCadTag"],
+            dict(
+                before="T-101",
+                proposed="T-404",
+                overlay=h._overlay["tank"],
+                cad="T-101",
+                agent="T-404",
+                derivedFrom=None,
+                baseline=digest,
+            ),
+        )
+        gate = Review(d, digest)
+        rows = {r["id"]: r for r in gate.report()["items"] if r["kind"] == "object"}
+        self.assertEqual(rows["valve"]["pendingCadTag"]["agent"], "HV-303")
+        self.assertEqual(rows["valve"]["pendingCadTag"]["cad"], "HV-202")
+        self.assertEqual(rows["outlet"]["pendingCadTag"]["derivedFrom"], "tank")
+        only = h.stage_overlay(cad=raw, tags={"valve": "HV-402"})
+        self.assertEqual(only.pending_ids, ("valve",))
+        self.assertEqual(Hybrid(only.data).snapshot().get("T-101").id, "tank")
+        with self.assertRaisesRegex(ValueError, "Reconcile"):
+            gate.decide("object", "tank", "approved", "reviewer", "review")
+        self.assertIn(
+            "pending_source_update", review_exchange(d, "dexpi")["part_losses"]["tank"]
+        )
+        self.assertEqual(h.stage_overlay(cad=raw, tags={}).data, raw)
+        self.assertEqual(h.snapshot().get("T-101").id, "tank")
+        self.assertEqual(draft._data["extra"], "retained")
+
+    def test_reject_unsafe_or_visible(self):
+        self.assertFalse(Hybrid(review_copy(visible=True)).overlay_ids)
+        self.assertFalse(Hybrid(review_copy(plot=True)).overlay_ids)
+        dup = Hybrid(review_copy(duplicate=True))
+        self.assertNotIn("valve", dup.overlay_ids)
+        self.assertEqual(dup.binding_status()["valve"], "missing_or_stale_overlay")
+        self.assertEqual(
+            Hybrid(review_copy(extra=True)).binding_status()["valve"], "unmapped"
+        )
+        self.assertEqual(Hybrid(fixture()).binding_status()["valve"], "native_text")
+        self.assertEqual(
+            Hybrid(fixture("shared")).binding_status()["valve"], "unsafe_binding"
+        )
+        raw = review_copy()
+        with self.assertRaisesRegex(ValueError, "Unreviewed"):
+            Hybrid(raw).stage_overlay(
+                cad=raw.replace(b"\nT-101-N1\n", b"\nT-202-N1\n"),
+                tags={"tank": "T-202"},
+            )

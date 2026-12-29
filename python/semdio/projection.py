@@ -146,6 +146,8 @@ def _report(
         flags = []
         if meta.get("draftPosition") == drawing.position(key):
             flags.append("generated_position")
+        if "pendingCadTag" in meta:
+            flags.append("pending_source_update")
         if "sourceObservation" in meta:
             flags.append("source_observation")
         if kind_status(meta) == "unconfirmed":
