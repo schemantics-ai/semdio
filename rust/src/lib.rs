@@ -3,6 +3,7 @@
 pub mod core;
 pub mod drawing;
 pub mod error;
+pub mod exchange;
 mod fx;
 #[rustfmt::skip]
 mod generated;

@@ -10,27 +10,8 @@ from ._atomic import publish_set
 from ._integrity import inspect_drawing
 from .editable import Drawing
 from .exchange import _dexpi, _json, _sha
+from .projection import _KINDS, _report, assess
 
-# Deliberately closed allowlist. The strict serializer also checks the subset.
-_KINDS = {
-    "equipment": {
-        "tank",
-        "centrifugal_pump",
-        "vertical_vessel",
-        "horizontal_vessel",
-        "heat_exchanger",
-        "filter",
-    },
-    "valve": {
-        "gate_valve",
-        "ball_valve",
-        "check_valve",
-        "globe_valve",
-        "control_valve",
-        "butterfly_valve",
-    },
-    "fitting": {"coupling", "reducer"},
-}
 _XML = "review.partial.xml"
 _AUDIT = "review.audit.json"
 
@@ -71,7 +52,9 @@ def _project(drawing):
         for flag in ("pending", "inferred"):
             if row[flag]:
                 skipped[row["id"]].add(flag)
-    used, retained, trimmed = set(), set(), set()
+    used: set[str] = set()
+    retained: set[str] = set()
+    trimmed: set[str] = set()
     kept = []
     for line in records["connections"]:
         lid, stream = line["id"], line["group"]
@@ -119,6 +102,8 @@ def _project(drawing):
             "Conceptual profile only. Third-party interoperability unverified.",
         ],
     }
+    included = _report(d, graph, subset, "dexpi", assess(subset, "dexpi", False))
+    report["included_part_losses"] = included["part_losses"]
     raw = None
     if subset["parts"]:
         raw = _dexpi(plant, subset, digest)

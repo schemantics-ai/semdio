@@ -67,3 +67,36 @@ pub fn transaction(py: Python<'_>, text: String, commands: String) -> PyResult<S
         run().map_err(|e| PyValueError::new_err(e.to_string()))
     })
 }
+
+type Reasons = std::collections::BTreeMap<String, std::collections::BTreeSet<String>>;
+type ItemRow = (String, String, String, bool, Option<String>);
+type LineRow = (String, String, String, String);
+#[pyfunction]
+pub fn assess_xml(
+    items: Vec<ItemRow>,
+    lines: Vec<LineRow>,
+    open: bool,
+) -> (Reasons, Reasons, std::collections::BTreeSet<String>) {
+    use semdio::exchange::{assess, Connection, Item};
+    let parts: Vec<_> = items
+        .into_iter()
+        .map(|(id, group, kind, supported, owner)| Item {
+            id,
+            group,
+            kind,
+            supported,
+            owner,
+        })
+        .collect();
+    let edges: Vec<_> = lines
+        .into_iter()
+        .map(|(id, start, end, mode)| Connection {
+            id,
+            start,
+            end,
+            mode,
+        })
+        .collect();
+    let report = assess(&parts, &edges, open);
+    (report.blocked_items, report.blocked_lines, report.open)
+}
