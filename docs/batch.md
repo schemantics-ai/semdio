@@ -92,3 +92,36 @@ python -m pip install ./fast
 python -m coverage run --append --branch --source=semdio -m unittest discover -s tests
 python -m coverage report --fail-under=100 --show-missing
 ```
+
+## Continuous verification
+
+A pull request starts two jobs. Linux runs the Rust suite, the full Python
+suite with and without the accelerator, the combined 100% branch coverage
+gate, 4,500 damaged inputs, 1,000 edit attempts and a native output check.
+Windows exercises file publication and exchange, including both DXF newline
+conventions. A newer commit supersedes an older run on the same PR. The
+60-second target includes the slower job. Hosted runner queues can add time.
+
+Pushes to main and manual checks also run the full Linux, Windows and macOS
+matrix on Python 3.12 and 3.13, the examples, fixed stress seeds and the
+1,000-pipe native check. The platform jobs can finish independently.
+
+[Nightly edit parity](../.github/workflows/nightly.yml) runs on the default
+branch at 17:37 UTC (02:37 KST the following day). It uses the workflow run
+ID as the first of 40 consecutive seeds. Each seed generates 250 sequences
+of 100 commands on the synthetic feed network. Every step compares the two
+implementations and reopens the model to check geometry and topology. Each
+sequence also checks a batch replay in both languages. The million counts
+commands, including repeated assignments. Batch replays and the separate
+100,020 damaged inputs do not contribute to that count.
+
+Use the first seed from the run log for a manual dispatch or local run.
+To reproduce one failing worker, use its individual seed with stress.py.
+Build the release replay example first and run from this checkout.
+
+```sh
+export PYTHONPATH=python
+python tools/nightly.py --seed 20261230
+python tools/stress.py --seed 20261231 --sequences 250 --vary-geometry
+python tools/faults.py --models 3334
+```

@@ -35,7 +35,7 @@ def fixture(i):
     )
 
 
-def command(d, rng, i):
+def command(d, rng, i, *, vary_geometry=False):
     key, value, op = rng.choice(
         [
             ("tank", [rng.randint(90, 170), rng.randint(100, 190)], "move"),
@@ -50,10 +50,16 @@ def command(d, rng, i):
     if i in (20, 60):
         pts = d.route("line_0")
         seg = max(range(len(pts) - 1), key=lambda n: math.dist(pts[n], pts[n + 1]))
+        # Keep legacy fixed-seed sequences reproducible. Nightly runs also
+        # vary the two mandatory geometry edits in every sequence.
+        if vary_geometry:
+            value = rng.randint(15, 35) if i == 20 else f"HV-{rng.randrange(100000)}"
+        else:
+            value = 25 if i == 20 else "HV-NEW"
         return dict(
             op="offset" if i == 20 else "insert",
             id="stream_0",
-            value=25 if i == 20 else "HV-NEW",
+            value=value,
             line="line_0",
             segment=seg,
         )
@@ -79,7 +85,7 @@ def replay(proc, plant, cmds):
     return line.startswith("ok "), json.loads(line.split(" ", 1)[1])
 
 
-def run(proc, number, seed):
+def run(proc, number, seed, *, vary_geometry=False):
     rng = random.Random(seed)
     counts = Counter()
     for n in range(number):
@@ -87,7 +93,7 @@ def run(proc, number, seed):
         original = deepcopy(d.plant)
         commands = []
         for i in range(100):
-            cmd = command(d, rng, i)
+            cmd = command(d, rng, i, vary_geometry=vary_geometry)
             commands.append(cmd)
             before = deepcopy(d.plant)
             new = execute(d, cmd)
@@ -143,6 +149,7 @@ if __name__ == "__main__":
     parser.add_argument("--sequences", type=int, default=10)
     parser.add_argument("--seed", type=int, default=812)
     parser.add_argument("--rust", default="rust/target/release/examples/replay")
+    parser.add_argument("--vary-geometry", action="store_true")
     args = parser.parse_args()
     if not __debug__ or args.sequences < 1:
         raise SystemExit("Enable assertions and use a positive sequence count")
@@ -150,6 +157,8 @@ if __name__ == "__main__":
         [args.rust], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
     ) as proc:
         try:
-            run(proc, args.sequences, args.seed)
+            run(proc, args.sequences, args.seed, vary_geometry=args.vary_geometry)
         finally:
             proc.stdin.close()
+        if proc.wait() != 0:
+            raise RuntimeError("Rust replay exited unsuccessfully")
