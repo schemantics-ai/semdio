@@ -32,6 +32,19 @@ def fixture(mode="ok"):
         "tank": [{"handles": ["FFFF"], "label": 3}],
         "outlet": [],
     }
+    if mode in ("multi", "stale_nozzle"):
+        for key, tag in (("tank", "T-101"), ("outlet", "T-101-N1")):
+            ref = m.add_blockref(APP, (5, 6))
+            ref.set_xdata(APP, [(1000, key)])
+            ref.add_attrib(
+                "TAG", "stale" if key == "outlet" and mode == "stale_nozzle" else tag
+            )
+        tank = m.add_text("T-101")
+        tank.set_xdata(APP, [(1000, "tank"), (1071, 3)])
+        links["tank"][0]["handles"] = [tank.dxf.handle]
+        del links["outlet"]
+    if mode == "shared":
+        links["tank"][0]["handles"] = [text.dxf.handle]
     if mode == "split":
         from semdio import Drawing
 
@@ -92,6 +105,86 @@ class HybridTests(unittest.TestCase):
         self.assertEqual(Hybrid(result).editable_ids, ("valve",))
         with self.assertRaisesRegex(ValueError, "split"):
             h.sync("valve", cad=raw, tag="COMBINED")
+
+    def test_concurrent(self):
+        import ezdxf
+
+        raw = fixture("multi")
+        h = Hybrid(raw)
+        self.assertEqual(set(h.editable_ids), {"tank", "valve"})
+        doc = ezdxf.read(io.StringIO(raw.decode()))
+        doc.modelspace().query("TEXT").first.dxf.text = "HV-201"
+        out = io.StringIO()
+        doc.write(out)
+        cad = out.getvalue().encode().replace(b"\n", b"\r\n")
+        with self.assertRaisesRegex(ValueError, "Unreviewed"):
+            h.merge(cad=cad, tags={})
+        merged = h.merge(cad=cad, tags={"tank": "T-201"}, allow_resave=True)
+        self.assertEqual(merged.agent_ids, ("tank",))
+        self.assertEqual(merged.cad_ids, ("valve",))
+        self.assertEqual(merged.derived_ids, ("outlet",))
+        self.assertIn("line_endings", merged.resaved)
+        self.assertIn("version_guid", merged.resaved)
+        self.assertEqual(merged.data.count(b"\n"), merged.data.count(b"\r\n"))
+        r = Hybrid(merged.data)
+        self.assertEqual(set(r.editable_ids), set(h.editable_ids))
+        self.assertEqual(r.snapshot().get("HV-201").id, "valve")
+        self.assertIn(b"\r\nT-201-N1\r\n", merged.data)
+        self.assertEqual(r.merge(cad=merged.data, tags={}).data, merged.data)
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            h.merge(
+                cad=cad, tags={"tank": "T-202", "valve": "HV-202"}, allow_resave=True
+            )
+        self.assertEqual(h.snapshot().get("T-101").id, "tank")
+        self.assertNotIn("tank", Hybrid(fixture("stale_nozzle")).editable_ids)
+        self.assertFalse(Hybrid(fixture("shared")).editable_ids)
+
+    def test_review_changes(self):
+        import ezdxf
+
+        raw = fixture()
+        h = Hybrid(raw)
+        for action in ("move", "copy", "explode", "delete", "stale"):
+            doc = ezdxf.read(io.StringIO(raw.decode()))
+            m = doc.modelspace()
+            text = m.query("TEXT").first
+            if action == "move":
+                text.translate(5, 0, 0)
+            elif action == "copy":
+                m.add_entity(text.copy())
+            elif action == "explode":
+                m.query("INSERT")[-1].explode()
+            elif action == "delete":
+                m.delete_entity(text)
+            else:
+                text.set_xdata(APP, [(1000, "other"), (1071, 1)])
+            out = io.StringIO()
+            doc.write(out)
+            with (
+                self.subTest(action=action),
+                self.assertRaisesRegex(ValueError, "Unreviewed"),
+            ):
+                h.merge(
+                    cad=out.getvalue().encode(), tags={"valve": "X"}, allow_resave=True
+                )
+        lines = raw.split(b"\n")
+        lines[lines.index(b"$TDUPDATE") + 2] = b"2461234.25"
+        self.assertIn(
+            "timestamp",
+            h.merge(cad=b"\n".join(lines), tags={}, allow_resave=True).resaved,
+        )
+        owner = lines.index(b"ATTRIB") + 4
+        lines[owner] = lines[lines.index(b"SEQEND", owner) + 4]
+        with self.assertRaisesRegex(ValueError, "partial owner"):
+            h.merge(cad=b"\n".join(lines), tags={}, allow_resave=True)
+        lines[owner] = b"FFFF"
+        with self.assertRaisesRegex(ValueError, "Unreviewed"):
+            h.merge(cad=b"\n".join(lines), tags={}, allow_resave=True)
+        from unittest.mock import patch
+
+        with patch.object(ezdxf.document.Drawing, "write", return_value=None):
+            with self.assertRaisesRegex(ValueError, "Control write"):
+                h.merge(cad=b"\n".join(lines), tags={}, allow_resave=True)
 
     def test_malformed(self):
         for raw in (b"\r", fixture("missing"), fixture("gap"), fixture("truncated")):

@@ -60,13 +60,34 @@ with Path("proposed.dxf").open("xb") as output:
 ```
 
 Pass the baseline as `cad` for an agent-only edit. Omit `tag` to take the
-incoming CAD tag. Both edits must agree if both changed. Reopen the result
-as a new baseline after review. One operation updates one occurrence, its
-overlay attribute and the embedded model. Other bytes stay in place.
+incoming CAD tag. An explicit tag must agree with a changed CAD tag. Reopen
+the result as a new baseline after review. The strict `sync` operation allows
+one isolated tag edit.
 
-Only UTF-8 LF files with one exact TEXT or two space-separated TEXT fragments
-per occurrence qualify. Replacements preserve the split and use a restricted
-ASCII character set. Other incoming byte changes, including a CAD application's
-automatic header changes, block the merge. This is a byte-level prototype.
-It cannot reconcile a general CAD resave, native DWG, geometry edits, missing
-bindings or line-group labels. Use an independent review for those changes.
+For concurrent edits use a batch. Supply only the IDs the agent intends to
+change. The result lists CAD edits, agent edits, dependent nozzle updates and
+accepted categories of file changes.
+
+```python
+batch = hybrid.merge(cad=incoming, tags={"tank": "T-201"}, allow_resave=True)
+print(batch.cad_ids, batch.agent_ids, batch.derived_ids, batch.resaved)
+with Path("merged.dxf").open("xb") as output:
+    output.write(batch.data)
+```
+
+Both methods require UTF-8 with uniform LF or CRLF and one exact TEXT or two
+space-separated TEXT fragments per occurrence. Replacements preserve the split
+and use a restricted ASCII character set. Equipment renames require matching
+nozzle overlays. The batch updates the visible text, overlay attributes and
+embedded model together. A conflict aborts the batch.
+
+By default any unrelated byte change blocks the merge. Opting into
+`allow_resave` permits uniform newline conversion, selected header timestamps,
+version GUID and the ezdxf writer stamp. The handle seed and attribute owner
+rewrites must match a local control write of the trusted baseline. Accepted
+incoming bytes are preserved. Inspect the reported categories before adopting
+the revision. This check cannot authenticate the source file.
+
+Structural changes such as copy, explode or deletion, changes to geometry or
+bindings, and other unrecognized rewrites require review. The current resave
+tests use ezdxf. Native DWG and AutoCAD saves remain unqualified.
