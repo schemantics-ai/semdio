@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import re
 import subprocess
 import tempfile
 from collections import Counter, defaultdict
@@ -76,7 +77,132 @@ def field_counts(a, b):
     )
 
 
-def compare(source: bytes, result: bytes):
+def _path_zero(xml):
+    """Ignore only negative integer zero tokens in ezdxf-generated path coordinates."""
+    return re.sub(
+        r' d="[^"]*"', lambda m: re.sub(r'(?<= )-0(?= |")', "0", m.group()), xml
+    )
+
+
+def _path_changes(old, new, left, right, xa, xb):
+    """Attribute changed path coordinates only when draw order and handles agree."""
+    from xml.etree import ElementTree as ET
+
+    def paths(xml):
+        return [p.get("d") for p in ET.fromstring(_path_zero(xml)).findall(".//{*}path")]
+
+    a, b = paths(xa), paths(xb)
+    if not len(left) == len(right) == len(a) == len(b):
+        return None
+    changed = set()
+    for lrec, rrec, x, y in zip(left, right, a, b, strict=True):
+        handle = lrec.handle
+        if not handle or handle != rrec.handle:
+            return None
+        if x != y:
+            changed.add(handle)
+    kinds = Counter()
+    for key in changed:
+        before, after = old.entitydb.get(key), new.entitydb.get(key)
+        if before is None or after is None or before.dxftype() != after.dxftype():
+            return None
+        kinds[before.dxftype()] += 1
+    return dict(kinds)
+
+
+def visual_compare(old, new, pixels):
+    """Compare model space in a shared window before audit repairs."""
+    from ezdxf.addons.drawing import Frontend, RenderContext, layout, svg
+    from ezdxf.addons.drawing.config import BackgroundPolicy, Configuration, ImagePolicy
+    from ezdxf.math import BoundingBox2d
+    from PIL import Image, ImageChops
+    from resvg_py import svg_to_bytes
+
+    if not 256 <= pixels <= 8192:
+        raise ValueError("Expected a long edge from 256 to 8192 pixels")
+
+    class Monitor(Frontend):
+        def skip_entity(self, entity, msg):
+            if msg != "invisible":
+                self.skipped[entity.dxftype()] += 1
+
+        def draw_image_entity(self, entity, properties):
+            self.skipped["IMAGE"] += 1
+
+    def collect(doc):
+        out = svg.SVGBackend()
+        view = Monitor(
+            RenderContext(doc),
+            out,
+            config=Configuration(
+                background_policy=BackgroundPolicy.WHITE,
+                image_policy=ImagePolicy.IGNORE,
+            ),
+        )
+        view.skipped = Counter()
+        view.draw_layout(doc.modelspace())
+        return out, dict(view.skipped)
+
+    a, sa = collect(old)
+    b, sb = collect(new)
+    box = BoundingBox2d()
+    for backend in (a, b):
+        bounds = backend.player().bbox()
+        if bounds.has_data:
+            box.extend([bounds.extmin, bounds.extmax])
+    if not box.has_data or max(box.size) <= 0:
+        return dict(status="inconclusive", skipped=[sa, sb])
+    box.grow(max(box.size) * 0.02)
+    scale = 400 / max(box.size)
+    page = layout.Page(box.size.x * scale, box.size.y * scale)
+
+    def render(backend):
+        xml = backend.get_string(
+            page,
+            settings=layout.Settings(
+                fit_page=False, scale=scale, output_coordinate_space=1_000_000
+            ),
+            render_box=box,
+            xml_declaration=False,
+        )
+        size = {"width": pixels} if box.size.x >= box.size.y else {"height": pixels}
+        png = svg_to_bytes(
+            svg_string=xml, dpi=96, background="#ffffff", skip_system_fonts=True, **size
+        )
+        with Image.open(io.BytesIO(png)) as image:
+            return xml, image.convert("RGB")
+
+    xa, ia = render(a)
+    xb, ib = render(b)
+    diff = ImageChops.difference(ia, ib)
+    r, g, blue = diff.split()
+    delta = ImageChops.lighter(r, ImageChops.lighter(g, blue))
+    counts = delta.histogram()
+    changed = sum(counts[1:])
+    blank = [im.getextrema() == ((255, 255),) * 3 for im in (ia, ib)]
+    same_paths = xa == xb or _path_zero(xa) == _path_zero(xb)
+    status = "match"
+    if changed or not same_paths:
+        status = "different"
+    elif any(blank) or sa or sb:
+        status = "inconclusive"
+    return dict(
+        status=status,
+        path_changes={}
+        if same_paths
+        else _path_changes(old, new, a.records, b.records, xa, xb),
+        svg_equal=xa == xb,
+        svg_equal_except_signed_zero=same_paths,
+        size=ia.size,
+        blank=blank,
+        skipped=[sa, sb],
+        changed_pixels=changed,
+        delta_gt_8=sum(counts[9:]),
+        bbox=delta.getbbox(),
+    )
+
+
+def compare(source: bytes, result: bytes, *, pixels=None):
     before = Hybrid(source)
     old = ezdxf.read(io.StringIO(source.decode(), newline=None))
     new = ezdxf.read(io.StringIO(result.decode(), newline=None))
@@ -92,8 +218,10 @@ def compare(source: bytes, result: bytes):
         pass
     headers = set(old.header.varnames()) | set(new.header.varnames())
     different = {key for key in headers if old.header.get(key) != new.header.get(key)}
+    graphics = {} if pixels is None else {"visual": visual_compare(old, new, pixels)}
     audit = new.audit()
     return dict(
+        **graphics,
         model_equal=model,
         record_equal=links,
         bindings_equal=bindings,
@@ -124,7 +252,7 @@ def compare(source: bytes, result: bytes):
     )
 
 
-def probe(source: bytes, version: str):
+def probe(source: bytes, version: str, *, pixels=None):
     """Run both tools in a private temporary directory and discard all intermediate files."""
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -148,7 +276,7 @@ def probe(source: bytes, version: str):
         return dict(
             version=version,
             diagnostics=len(diagnostics),
-            **compare(source, (root / "output.dxf").read_bytes()),
+            **compare(source, (root / "output.dxf").read_bytes(), pixels=pixels),
         )
 
 
@@ -156,23 +284,32 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", type=Path, nargs="+")
     parser.add_argument("--version", choices=VERSIONS, default="r2018")
+    parser.add_argument(
+        "--pixels",
+        type=int,
+        help="Also compare model space at this long-edge resolution (256-8192)",
+    )
     args = parser.parse_args()
     review = False
     for i, path in enumerate(args.files, 1):
         try:
-            report = probe(path.read_bytes(), args.version)
-            report["review"] = not all(
-                report[k] for k in ("model_equal", "record_equal", "bindings_equal")
-            ) or any(
-                report[k]
-                for k in (
-                    "header_changes",
-                    "missing",
-                    "added",
-                    "changed",
-                    "errors",
-                    "fixes",
-                    "diagnostics",
+            report = probe(path.read_bytes(), args.version, pixels=args.pixels)
+            report["review"] = (
+                (args.pixels is not None and report["visual"]["status"] != "match")
+                or not all(
+                    report[k] for k in ("model_equal", "record_equal", "bindings_equal")
+                )
+                or any(
+                    report[k]
+                    for k in (
+                        "header_changes",
+                        "missing",
+                        "added",
+                        "changed",
+                        "errors",
+                        "fixes",
+                        "diagnostics",
+                    )
                 )
             )
         except Exception as exc:

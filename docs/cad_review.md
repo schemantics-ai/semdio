@@ -271,3 +271,32 @@ matching handles after parsing with ezdxf. Attached attributes are counted
 with their parent INSERT. A new explicit default can change these counts.
 Inspect the changed fields before judging graphic fidelity. A matching
 count alone does not establish identical values or ordering.
+
+## Compare visible model space during a DWG probe
+
+```sh
+python -m pip install "./python[visual]"
+python tools/probe_dwg.py --version r2018 --pixels 4096 baseline.dxf
+```
+
+This opt-in check renders the original and returned model spaces with
+ezdxf and resvg before running audit repairs. Both views share one window
+covering their combined extents. The long edge accepts 256 to 8192 pixels.
+The JSON report contains counts and a pixel bounding box with a top-left
+origin. It does not include paths to files, label text or rendered images.
+
+- `svg_equal` compares the generated SVG strings. The second comparison
+  ignores only the sign of integer zero in generated path coordinates.
+- `changed_pixels` counts any RGB difference. `delta_gt_8` counts pixels
+  where at least one channel differs by more than 8. Both include changes
+  caused by rendering or rounding.
+- `path_changes` counts distinct top-level entities with changed path
+  coordinates when draw records and handles align. It is null when
+  attribution is unavailable. Styles can change without a path change.
+- `different` means pixels or normalized SVG differ. Empty, blank or
+  unsupported output cannot qualify as a match. External images are skipped.
+  The structural and metadata checks can still require review after a match.
+
+This diagnostic uses the local fonts, a white background and a single
+model-space view. It cannot establish paper-space, plot or AutoCAD display
+fidelity. Keep both source files and inspect differences in the target host.
