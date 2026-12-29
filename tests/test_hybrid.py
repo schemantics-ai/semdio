@@ -230,3 +230,76 @@ class DwgAuditTests(unittest.TestCase):
                     self.assertTrue(report[field])
                 self.assertEqual(report["missing"] + report["added"], 0)
                 self.assertEqual(report["errors"], 0)
+
+
+@unittest.skipUnless(find_spec("ezdxf"), "requires exchange extra")
+class AutoCADTests(unittest.TestCase):
+    def test_reject(self):
+        from unittest.mock import patch
+
+        from semdio.autocad import plan, proposal
+
+        raw = fixture()
+        a = proposal(raw, {"valve": "HV-202"})
+        for request in (
+            proposal(b"stale", {}),
+            proposal(raw, {}),
+            proposal(raw, {"valve": 1}),
+            "[]",
+            '{"base":"test","base":"test","tags":{}}',
+        ):
+            with self.assertRaises(ValueError):
+                plan(raw, raw, request)
+        with patch("semdio.autocad.Drawing.rust_transaction") as transaction:
+            transaction.return_value.plant = {}
+            with self.assertRaisesRegex(ValueError, "Divergent"):
+                plan(raw, raw, a)
+
+    def test_plan(self):
+        from contextlib import redirect_stdout
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        from semdio import Drawing
+        from semdio.autocad import proposal, run
+
+        if (
+            Drawing.from_json(
+                (
+                    Path(__file__).resolve().parents[1] / "rust/examples/tank.json"
+                ).read_text()
+            )
+            .index()
+            .backend
+            != "rust"
+        ):
+            self.skipTest("requires Rust binding")
+        raw = fixture("multi")
+        i = raw.rindex(b"\nHV-101\n")
+        current = raw[:i] + raw[i:].replace(b"HV-101", b"HV-205", 1)
+        with TemporaryDirectory() as directory:
+            paths = [
+                Path(directory) / name
+                for name in ("base.dxf", "current.dxf", "proposal.json")
+            ]
+            paths[0].write_bytes(raw)
+            paths[1].write_bytes(current)
+            paths[2].write_text(proposal(raw, {"tank": "T-205"}))
+            output = io.StringIO()
+            with patch("sys.argv", ["run", *map(str, paths)]), redirect_stdout(output):
+                run()
+            response = json.loads(output.getvalue())
+            self.assertEqual(paths[1].read_bytes(), current)
+        cells = response["Cells"]
+        self.assertEqual(len(cells), 5)
+        self.assertEqual(
+            {c["Id"]: c["After"] for c in cells if c["Overlay"]},
+            {"valve": "HV-205", "tank": "T-205", "outlet": "T-205-N1"},
+        )
+        self.assertEqual(sum(c["Before"] == c["After"] for c in cells), 1)
+        for name, desired in [("Before", "T-101"), ("After", "T-205")]:
+            payload = json.loads(
+                zlib.decompress(base64.b64decode("".join(response[name])))
+            )
+            self.assertEqual(payload["extra"], "retained")
+            self.assertEqual(Drawing(payload["plant"]).get(desired).id, "tank")

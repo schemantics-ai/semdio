@@ -18,7 +18,7 @@
 
 <p align="center"><strong>Semdio</strong> lets you edit piping and instrumentation diagrams (P&amp;IDs) in Python and Rust.</p>
 
-[Architecture and delivery goals](ARCHITECTURE.md)
+[Architecture and delivery goals](ARCHITECTURE.md) · [AutoCAD plugin prototype and trial drawing](autocad/README.md)
 
 **Python source preview** · [Query by tag, trace a pipe path and compare revisions](docs/query.md) · [Runnable example](examples/query.py)
 
