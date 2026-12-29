@@ -31,3 +31,20 @@ jobs:
           for seed in 812 913 1014 1115; do
             python tools/stress.py --seed "$seed" --sequences 250
           done
+
+  branch-coverage:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "./python[exchange,schema]" "coverage==7.18.1"
+      - run: cargo build --release --locked --manifest-path rust/Cargo.toml --example replay
+      - run: python -m coverage run --branch --source=semdio -m unittest discover -s tests
+      - run: python -m pip install ./fast
+      - run: python -m coverage run --append --branch --source=semdio -m unittest discover -s tests
+      - run: python -m coverage report --fail-under=100 --show-missing
+      - run: python tools/bench_batch.py --require-native --repeat 3

@@ -7,6 +7,7 @@ import random
 import statistics
 import time
 
+import semdio
 from semdio import Drawing, parse_strict
 
 COMMANDS = [
@@ -39,14 +40,25 @@ def batch(raw):
     return json.dumps(d.plant, separators=(",", ":")), d.connections()
 
 
-def measure(n, repeat):
+def edit_json(raw):
+    return semdio.edit_json(raw, COMMANDS)
+
+
+def measure(n, repeat, require_native=False):
     raw = fixture(n)
     paths = [sequential]
     if hasattr(Drawing, "from_json"):
         paths.append(batch)
+    if hasattr(semdio, "edit_json"):
+        paths.append(edit_json)
     expected = sequential(raw)
     if len(expected[1]) != n + 1 or expected[1][0]["vertices"][0] != [185, 135]:
         raise AssertionError("Wrong number of segments or wrong nozzle position")
+    if require_native:
+        from _semdio_fast import try_edit
+
+        if try_edit(raw, json.dumps(COMMANDS)) != expected:
+            raise AssertionError("Native engine declined input or changed the output")
     times = {fn.__name__: [] for fn in paths}
     rng = random.Random(1066)
     for i in range(repeat + 2):
@@ -73,9 +85,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sizes", type=int, nargs="+", default=[1, 10, 100, 1000])
     parser.add_argument("--repeat", type=int, default=20)
+    parser.add_argument("--require-native", action="store_true")
     args = parser.parse_args()
     if min(*args.sizes, args.repeat) < 1:
         parser.error("Expected positive sizes and repetitions")
     print("pipes path       runs median_ms    p95_ms")
     for size in args.sizes:
-        measure(size, args.repeat)
+        measure(size, args.repeat, args.require_native)

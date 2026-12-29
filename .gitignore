@@ -5,3 +5,4 @@ __pycache__/
 /python/dist/
 .DS_Store
 /out/
+/fast/target/

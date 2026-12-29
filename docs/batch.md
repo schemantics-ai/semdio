@@ -41,3 +41,54 @@ done
 ```
 
 The benchmark measures strict decoding, two edits, connection extraction and JSON encoding. It excludes file I/O and fixture construction. It checks exact serialized output and rows for every timed call. The stress suite exercises one generated network template across many edit sequences. Per-step Python results must match Rust, then both batch paths must reproduce the final state. These checks cannot establish accuracy on real P&IDs.
+
+## Return compact JSON and connections
+
+Use `edit_json` when the consumer needs both a complete saved revision and its
+connection table. The input is JSON text. Each call parses the document anew.
+
+```python
+from semdio import edit_json
+
+saved, connections = edit_json(text, commands)
+assert connections == updated.connections()
+assert Drawing.from_json(saved).plant == updated.plant
+```
+
+The Python package works by itself. To build the optional local accelerator,
+install a Rust toolchain and run the following from this checkout in a fresh
+Python 3.12+ virtual environment.
+
+```sh
+python -m pip install ./python ./fast
+python tools/bench_batch.py --require-native --repeat 100
+cargo test --release --locked --manifest-path rust/Cargo.toml --test drawing_scale -- --ignored --nocapture
+```
+
+The extension accepts a conservative subset of compact, ordered ASCII JSON
+for one D01 sheet with generic tanks, nozzles, valves and pipe routes. It
+supports moves and simple tag changes on objects without child nozzles.
+An exact re-encoding check precedes validation. The extension validates the
+input and every intermediate revision. If it declines at any step, Python
+replays the entire request from the original text. Rich metadata, non-ASCII
+labels, other field orders and unsupported edits can all take this slower path.
+The existing Drawing methods retain their Python implementation.
+
+The benchmark compares each result with sequential edits, including the
+serialized string and the ordered connection rows. The native preflight
+fails if the accelerator declines the fixture. The separate Rust test times
+one in-memory transaction after parsing.
+
+## Reproduce Python coverage
+
+In a fresh environment, build the replay example as above, then run both
+configurations in order. The combined report includes every Python module
+in semdio. Rust code needs separate tests.
+
+```sh
+python -m pip install "./python[exchange,schema]" "coverage==7.18.1"
+python -m coverage run --branch --source=semdio -m unittest discover -s tests
+python -m pip install ./fast
+python -m coverage run --append --branch --source=semdio -m unittest discover -s tests
+python -m coverage report --fail-under=100 --show-missing
+```
