@@ -396,10 +396,11 @@ def _render(root, *, proteus_text="declared"):
             if proteus_text == "plot":
                 # Older plotted sheets use the insertion point as a left baseline.
                 just = "LeftBottom"
-                # Explicit Arial titles and scale labels use the full em.
+                # Wide ISO connector numbers use the full em like Arial titles.
                 # The observed glyph advances are about 4% narrower than
                 # our reference Arial face on the public A1 title blocks.
-                if el.get("Font") == "Arial":
+                if el.get("Font") in ("Arial", "Intergraph ISO WIDE"):
+                    font = "Arial"
                     width_factor = 0.96
                 else:
                     size *= 0.8

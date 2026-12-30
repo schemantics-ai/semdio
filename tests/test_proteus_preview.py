@@ -77,6 +77,19 @@ class Preview(unittest.TestCase):
         self.assertEqual(texts[0].attrib, texts[2].attrib)
         self.assertIn("scale(0.96 -1)", texts[0].get("transform"))
 
+    def test_wide_iso_connector_uses_plot_width_only_for_plot(self):
+        raw = SHEET.replace(
+            b'String="P1"', b'Font="Intergraph ISO WIDE" String="101" TextAngle="90"'
+        )
+        for mode in ("declared", "sheet", "plot"):
+            svg, _ = render_svg(raw, proteus_text=mode)
+            text = ET.fromstring(svg).find(".//{*}text")
+            self.assertEqual(text.text, "101")
+            self.assertEqual(float(text.get("font-size")), 0.005)
+            self.assertEqual(text.get("font-family"), "Arial,sans-serif")
+            self.assertIn("rotate(90.0)", text.get("transform"))
+            self.assertEqual("scale(0.96 -1)" in text.get("transform"), mode == "plot")
+
     def test_signal_dash_pattern_in_sheet_units(self):
         raw = SHEET.replace(b"4.0.1", b"4.1.1").replace(
             b"LineWeight=", b'LineType="2" LineWeight='

@@ -14,6 +14,13 @@ from check_reference_visual import ink, near, pinned, score
 from PIL import Image
 from semdio.xml_graphics import render_svg
 
+# Fixed pixel windows for the three ISO WIDE connector numbers on public
+# A1 plots. Diagnostic only, independent of the sheet and process gates.
+CONNECTORS = {
+    "P02V02-HEX.EX02": [(962, 1133, 995, 1150)],
+    "C01V01-HEX.EX02": [(605, 2274, 638, 2291), (4868, 2275, 4901, 2292)],
+}
+
 
 def strings(svg):
     """Count the full ordered row sequence of each label, including blank rows."""
@@ -101,6 +108,11 @@ def measure(source, folder, fonts):
             result[mode][region] = score(ink(a), ink(b))
         if mode == "plot":
             result["errors"] = error_locations(svg, faces, ref, im)
+            if stem in CONNECTORS:
+                result[mode]["connector_numbers"] = [
+                    score(ink(ref.crop(box).convert("RGB")), ink(im.crop(box)))
+                    for box in CONNECTORS[stem]
+                ]
     return result
 
 

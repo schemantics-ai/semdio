@@ -7,15 +7,27 @@ edit tests. We first ran Semdio at `2b57aea` before changing the renderer.
 
 ## New off-page connector example
 
-P02V02-HEX.EX02 was the remaining matching HEX XML/PNG stem outside our
-two earlier manifests. The 4.0.1 plot scored **98.119%** at one pixel and
-83.362% exactly. All ink falls in the existing process crop, so the
-two regions give identical scores. Default text scored 75.335%. Five
-labels and 14 placed shapes matched the source inventory. Of 194 unmatched
-pixels, 150 were within three pixels of rendered text. That proximity does
-not establish the cause. The result remained unchanged after the work
-below. P02 misses the 99% target. This is one component case from a
-familiar exporter, with no independent plant-level generalization claim.
+P02V02-HEX.EX02 is a Proteus 4.0.1 component example from the same HEX
+exporter as the earlier manifests. At `5194722` its plot scored 98.119%
+at one pixel and 83.362% exactly. The default mode scored 75.335%.
+The XML specifies Intergraph ISO WIDE for the off-page number. The plot
+fallback previously reduced its em to 80% and used Arial Narrow. The new
+fallback uses the existing full-height Arial plot metrics at 96% width
+for that font name. Regular ISO labels retain their original spacing.
+
+| Plot | Sheet F1 before → after | Process F1 before → after | Number windows before → after |
+| --- | ---: | ---: | --- |
+| P02V02-HEX.EX02 | 98.119% → 99.072% | 98.119% → 99.072% | 59.34% → 100.00% |
+| C01V01-HEX.EX02 | 97.697% → 97.707% | 96.949% → 96.991% | 60.06% → 89.63%, 60.30% → 91.47% |
+
+P02 has all its ink inside the process crop. Exact sheet F1 rose to
+84.857%. Unmatched foreground fell from 194 pixels to 95. All five
+labels and 14 placed shapes survived. Neither plot changed any RGB
+pixels outside the three number windows. The [probe](../tools/check_proteus_visual.py)
+reports these fixed windows separately. They were selected during diagnosis
+and do not affect the original sheet or process thresholds. C01 still
+misses both thresholds. This substitution is an approximation tested on
+three numeric strings from two development drawings.
 
 ## Three Proteus 4.1.1 XML and SVG pairs
 
@@ -66,9 +78,8 @@ the exact source bytes. C03 has no edit case here.
 ## Reproduce
 
 Place the eight files under their local manifest names in one directory.
-Use the [visual environment](reference-visual.md#reproduce). The first
-command passes. The second compares the default and the third records
-the P02 failure before returning a nonzero exit code.
+Use the [visual environment](reference-visual.md#reproduce). The first and third
+commands check the 99% gates. The second compares the default mode.
 
 ```sh
 export PYTHONPATH=python

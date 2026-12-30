@@ -82,8 +82,10 @@ and no pixels outside the expected windows.
 The [three published Proteus SVG pairs](proteus-pairs.md) passed the
 sheet and process gates with explicit sheet-axis alignment. Two tag edits
 also matched the independent change masks exactly. These are development
-cases. The additional P02 legacy connector plot scored 98.119% and
-remains below target.
+cases. The [P02 legacy connector plot](proteus-pairs.md#new-off-page-connector-example)
+improved from 98.119% to 99.072% with a full-height fallback for wide
+connector numbers. The same fallback also improved two numbers on C01,
+whose process area still scores 96.991%.
 
 ## 4. Interoperability
 
