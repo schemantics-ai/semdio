@@ -295,11 +295,15 @@ def _render(root, *, proteus_text="declared"):
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9 -]{0,79}", font):
                 warnings.append("Unsupported font name")
                 font = "Arial"
+            width_factor = 1
             if proteus_text == "plot":
                 # Older plotted sheets use the insertion point as a left baseline.
                 just = "LeftBottom"
                 size *= 0.8
                 font = "Arial Narrow"
+                # The fallback face has wider advances than the legacy ISO face.
+                if el.get("Font") == "Intergraph ISO":
+                    width_factor = 0.9
             centered = just.endswith("Center")
             if centered and not legacy:
                 # Center the em box in the label's local frame, before rotation.
@@ -319,11 +323,23 @@ def _render(root, *, proteus_text="declared"):
             text = ET.SubElement(
                 group,
                 "text",
-                transform=f"translate({x} {y}) rotate({angle}) scale(1 {direction})",
+                transform=f"translate({x} {y}) rotate({angle}) scale({width_factor} {direction})",
                 fill=color,
                 **attrs,
             )
-            text.text = el.get("String", _value(el, "Text", ""))
+            value = el.get("String", _value(el, "Text", ""))
+            rows = re.split(r"\r\n?|\n", value) if legacy else [value]
+            if len(rows) == 1:
+                text.text = value
+            else:
+                # Absolute local baselines preserve blank rows even when SVG
+                # engines discard empty spans. The parent rotates the whole note.
+                pitch = size * 0.8 if proteus_text == "plot" else size * 1.2
+                top = -(len(rows) - 1) / 2 if centered else 0
+                for i, row in enumerate(rows):
+                    ET.SubElement(
+                        text, "tspan", x="0", y=str((top + i) * pitch)
+                    ).text = row
             return
         if (
             legacy

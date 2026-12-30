@@ -53,3 +53,29 @@ class Preview(unittest.TestCase):
         self.assertEqual(float(text.get("font-size")), 0.004)
         with self.assertRaises(ValueError):
             render_svg(raw, proteus_text="other")
+
+    def test_multiline_rotated_notes(self):
+        raw = SHEET.replace(
+            b'String="P1"',
+            b'String="SV-1&#xD;6 bar&#xA;&#xA;DN25&#xD;&#xA;A &amp; B" TextAngle="90" Font="Intergraph ISO"',
+        )
+        for mode in ("declared", "plot"):
+            markup, _ = render_svg(raw, proteus_text=mode)
+            text = ET.fromstring(markup).find(".//{*}text")
+            self.assertEqual(
+                [e.text or "" for e in text], ["SV-1", "6 bar", "", "DN25", "A & B"]
+            )
+            self.assertIn("rotate(90.0)", text.get("transform"))
+            self.assertEqual({e.get("x") for e in text}, {"0"})
+            baselines = [float(e.get("y")) for e in text]
+            self.assertAlmostEqual(baselines[2 if mode == "declared" else 0], 0)
+            self.assertAlmostEqual(
+                baselines[-1] - baselines[0], 0.024 if mode == "declared" else 0.0128
+            )
+            self.assertEqual("scale(0.9 -1)" in text.get("transform"), mode == "plot")
+        self.assertNotIn(
+            "scale(0.9",
+            render_svg(raw.replace(b"Intergraph ISO", b"Arial"), proteus_text="plot")[
+                0
+            ],
+        )
