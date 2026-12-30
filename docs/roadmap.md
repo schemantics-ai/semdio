@@ -82,7 +82,10 @@ checks standalone DEXPI instrument memberships after external edits.
 The [Proteus 4.1 probe](proteus-schema.md) checks 144 revisions against
 two strict validators and two readers. The [QCAD move test](external-edit.md)
 recovered a block translation, propagated it to the nozzle and pipe and
-reopened the revised DXF pair. Native edits inside a plant design
+reopened the revised DXF pair. The [standalone record tests](../tests/test_contact_exchange.py)
+read physical ports, display names, ownership and joint status directly
+from CSV, SVG and DXF after removing companions. QCAD retained four of four
+identity records across both saves of the tank fixture. Native edits inside a plant design
 tool and strict validation of the 4.1.1 and 4.2 profiles remain open.
 
 ## 5. Developer and agent experience
@@ -129,7 +132,7 @@ python tools/faults.py --models 3334
 
 | Check | Local observation | Scope |
 | --- | --- | --- |
-| Python core | 2,220 of 2,220 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
+| Python core | 2,238 of 2,238 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
 | Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. 2,520 sequences include a drive, loop edits and a route label. Another 2,520 carry node and segment IDs, DN and class data. Of these, 1,280 also move a valve with a blind flange. Another 2,480 sequences edit chamber pressures. A further 2,480 exercise sensing and actuation paths. Across these groups, 2,000 carry document properties and segmented equipment tags. |
 | Invalid models | Both engines rejected 166,700 mutations and accepted 3,334 controls | 50 mutation types per control. |
 | Visual agreement | Nine synthetic revisions scored 1.000 outline F1. [Two QCAD revisions](visual-evidence.md) also passed glyph checks. | Four pixels per unit and one pixel of tolerance along each axis. No scan recognition score. |

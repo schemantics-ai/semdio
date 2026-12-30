@@ -1,5 +1,6 @@
 """Single-sheet projections with integrity-checked Semdio companions."""
 
+import base64
 import csv
 import hashlib
 import json
@@ -32,6 +33,44 @@ def _geometry(part):
     return x, y, w, h
 
 
+_APP = "SEMDIO_V1"
+_CONTACT = {"sourceName", "targetName", "start", "end", "joint"}
+
+
+def _bind(plant, records):
+    """Add source identities only to the detached projection rows."""
+    for row in records["parts"]:
+        d = row["drawing"]
+        row["binding"] = _json(
+            {
+                "id": row["id"],
+                "kind": row["kind"],
+                "ports": plant["objects"][row["id"]]["ports"],
+                "group": d["group"],
+                **{k: d[k] for k in ("owner", "name") if k in d},
+            }
+        )
+    for row in records["connections"]:
+        line = plant["lines"][row["id"]]
+        row["binding"] = _json(
+            {
+                **{k: row[k] for k in ("id", "start", "end", "group", "mode")},
+                "sourcePort": line["sourcePort"],
+                "targetPort": line["targetPort"],
+                "direct": row.get("direct", False),
+                "route": {k: v for k, v in line["route"].items() if k in _CONTACT},
+            }
+        )
+
+
+def _xdata(row):
+    # Keep each string below 255 bytes. ASCII avoids CAD codepage conversions.
+    data = base64.b64encode(row["binding"].encode()).decode("ascii")
+    if len(data) > 8192:
+        raise ValueError("DXF_UNSUPPORTED: oversized binding")
+    return [(1000, data[i : i + 240]) for i in range(0, len(data), 240)]
+
+
 def _csv(folder, records, loop_rows, formats):
     def safe(value):
         if isinstance(value, list):
@@ -61,6 +100,7 @@ def _csv(folder, records, loop_rows, formats):
                 d.get("review", ""),
                 d.get("loopIds", []),
                 d.get("positionsValve", ""),
+                part["binding"],
             ]
         )
     cols = [
@@ -73,6 +113,7 @@ def _csv(folder, records, loop_rows, formats):
         "end",
         "target",
         "vertices",
+        "binding",
     ]
     for name, header, rows in [
         (
@@ -90,6 +131,7 @@ def _csv(folder, records, loop_rows, formats):
                 "review_note",
                 "loop_ids",
                 "positions_valve",
+                "binding",
             ],
             objects,
         ),
@@ -139,17 +181,24 @@ def _svg(path, records):
     for line in records["connections"]:
         pts = line["vertices"]
         bounds.extend(pts)
-        ET.SubElement(
-            root,
-            "polyline",
-            {
-                "data-id": line["id"],
-                "points": " ".join(f"{x},{y}" for x, y in pts),
-                "fill": "none",
-                "stroke": "#096657",
-            },
-        )
         x, y = pts[0]
+        attrs = {
+            "data-id": line["id"],
+            "data-semdio": line["binding"],
+            "stroke": "#096657",
+        }
+        if len(pts) == 1:
+            ET.SubElement(
+                root, "circle", attrs, cx=str(x), cy=str(y), r="2", fill="#096657"
+            )
+        else:
+            ET.SubElement(
+                root,
+                "polyline",
+                attrs,
+                points=" ".join(f"{u},{v}" for u, v in pts),
+                fill="none",
+            )
         label(x, y - 6, line["tag"])
     for part in records["parts"]:
         x, y, w, h = _geometry(part)
@@ -159,6 +208,7 @@ def _svg(path, records):
             "rect",
             {
                 "data-id": part["id"],
+                "data-semdio": part["binding"],
                 "x": str(x - w),
                 "y": str(y - h),
                 "width": str(2 * w),
@@ -182,11 +232,15 @@ def _dxf(path, records, token):
         import ezdxf
     except ImportError as exc:
         raise ImportError("Install semdio[exchange] for DXF") from exc
+    if any(not line["vertices"] for line in records["connections"]):
+        raise ValueError("DXF_UNSUPPORTED: empty route")
     doc = ezdxf.new("R2013")
     doc.units = 0
     doc.header.custom_vars.append("Semdio", token)
+    doc.header.custom_vars.append("SemdioBindings", _APP)
     # Some CAD writers remove custom header variables but retain entity XDATA.
     doc.appids.add("SEMDIO_SOURCE")
+    doc.appids.add(_APP)
     m = doc.modelspace()
     for i, part in enumerate(records["parts"]):
         x, y, w, h = _geometry(part)
@@ -194,6 +248,7 @@ def _dxf(path, records, token):
         block.add_lwpolyline([(-w, -h), (w, -h), (w, h), (-w, h)], close=True)
         ref = m.add_blockref(block.name, (x, -y))
         ref.set_xdata("SEMDIO_SOURCE", [(1000, token), (1000, part["id"])])
+        ref.set_xdata(_APP, _xdata(part))
         ref.add_attrib(
             "TAG", part["drawing"]["tag"], (x - w, -y + h + 2), dxfattribs={"height": 3}
         )
@@ -201,12 +256,11 @@ def _dxf(path, records, token):
     doc.appids.add("SEMDIO")
     for line in records["connections"]:
         pts = [(x, -y) for x, y in line["vertices"]]
-        if not pts:
-            raise ValueError("DXF_UNSUPPORTED: empty route")
         e = m.add_point(pts[0]) if len(pts) == 1 else m.add_lwpolyline(pts)
         e.set_xdata(
             "SEMDIO", [(1000, line[c]) for c in ("id", "start", "end", "group")]
         )
+        e.set_xdata(_APP, _xdata(line))
         m.add_text(line["tag"], height=3).set_placement(pts[0])
     doc.saveas(path)
 
@@ -704,6 +758,27 @@ def open_drawing(path):
             raise ValueError("CONFLICT: DXF")
         m = doc.modelspace()
         records = d.records()
+        version = doc.header.custom_vars.get("SemdioBindings")
+        if version != (_APP if _APP in doc.appids else None):
+            raise ValueError("CONFLICT: binding version")
+        if version:
+            _bind(d.plant, records)
+            for kind, rows in (
+                ("INSERT", records["parts"]),
+                ("LWPOLYLINE POINT", records["connections"]),
+            ):
+                want = {row["id"]: _xdata(row) for row in rows}
+                for e in m.query(kind):
+                    if kind == "INSERT":
+                        uid = e.get_attrib_text("ID")
+                    else:
+                        if not e.has_xdata("SEMDIO") or not e.get_xdata("SEMDIO"):
+                            raise ValueError("CONFLICT: route identity")
+                        uid = e.get_xdata("SEMDIO")[0].value
+                    if not e.has_xdata(_APP) or list(e.get_xdata(_APP)) != want.get(
+                        uid
+                    ):
+                        raise ValueError("CONFLICT: binding")
         actual = [
             (e.get_attrib_text("ID"), e.get_attrib_text("TAG"), tuple(e.dxf.insert)[:2])
             for e in m.query("INSERT")
@@ -801,7 +876,10 @@ def _standalone(plant, fmt):
         path = _pointer("/objects", uid)
         d = obj["drawing"]
         group = d["group"]
-        unmapped(path, obj, {"drawing", "kind", "tag", "refs", "values", "model"})
+        known = {"drawing", "kind", "tag", "refs", "values", "model"}
+        if not xml:
+            known.add("ports")
+        unmapped(path, obj, known)
         for key, default in (("refs", []), ("values", {}), ("model", "generic")):
             if obj.get(key, default) != default:
                 fields[path + "/" + key] = "requires Semdio JSON"
@@ -827,7 +905,7 @@ def _standalone(plant, fmt):
             elif obj["kind"] == "control_valve":
                 fields[path + "/kind"] = "OperatedValve omits the specific control role"
         else:
-            fields[path + "/kind"] = "proxy geometry omits the component type"
+            mapped.update(("group", "owner", "name"))
         unmapped(path + "/drawing", d, mapped)
         if fmt == "dexpi":
             fields[_pointer("/sheets/D01", uid)] = "no diagram layer"
@@ -840,6 +918,7 @@ def _standalone(plant, fmt):
             ):
                 fields[path + "/drawing/tag"] = "temporary label omitted"
 
+    linked = {g for line in plant["lines"].values() for g in line["streams"]}
     for uid, stream in sorted(plant["streams"].items()):
         path = _pointer("/streams", uid)
         unmapped(path, stream, {"drawing", "medium"})
@@ -849,8 +928,8 @@ def _standalone(plant, fmt):
         unmapped(path + "/drawing", d, {"tag", "mode", "review"})
         if d.get("review"):
             fields[path + "/drawing/review"] = "stream review requires JSON"
-        if fmt == "svg" and uid != "mount":
-            fields[path] = "label text without stream identity"
+        if uid != "mount" and uid not in linked:
+            fields[path] = "no connection carries this stream"
 
     for uid, line in sorted(plant["lines"].items()):
         path = _pointer("/lines", uid)
@@ -858,15 +937,10 @@ def _standalone(plant, fmt):
             fields[path] = "attachment is not a standalone line record"
             continue
         mapped = {"route", "medium"}
-        if fmt != "svg":
-            mapped.update(("streams", "start", "end"))
-        if csv_output or xml:
-            mapped.add("mode")
+        mapped.update(("streams", "start", "end", "mode"))
+        if not xml:
+            mapped.update(("sourcePort", "targetPort"))
         route = line["route"]
-        if csv_output:
-            for side in ("source", "target"):
-                if side + "Name" not in route:
-                    mapped.add(side + "Port")
         unmapped(path, line, mapped)
         if line.get("medium", "unspecified") != "unspecified":
             fields[path + "/medium"] = "medium is not exported"
@@ -876,7 +950,7 @@ def _standalone(plant, fmt):
             unmapped(
                 path + "/route",
                 route,
-                {"sourceName", "targetName"} if csv_output else set(),
+                _CONTACT if not xml else set(),
             )
     return fields
 
@@ -993,6 +1067,8 @@ def export_drawing(
             limitations.append(
                 f"Proteus {proteus_version} subset: 1 sheet unit = 1 mm, Y up. No symbol artwork, rotation, signals, history or engineering properties."
             )
+        if formats & {"csv", "svg", "dxf", "loops"}:
+            _bind(plant, records)
         if formats & {"csv", "loops"}:
             _csv(stage, records, loops, formats)
             limitations.append(
@@ -1013,7 +1089,7 @@ def export_drawing(
                         f"DXF: {joints} direct joints use POINT with SEMDIO XDATA. They have no line length or direction."
                     )
                 limitations.append(
-                    "DXF: axis-aligned proxy blocks. Ownership, rotations and full semantics require companion JSON."
+                    "DXF: axis-aligned proxy blocks. Rotations and full semantics require companion JSON."
                 )
             else:
                 path.write_bytes(_dexpi(plant, records, token))

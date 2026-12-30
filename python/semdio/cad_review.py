@@ -5,7 +5,7 @@ from itertools import zip_longest
 from math import isclose, isfinite
 from pathlib import Path
 
-from .exchange import _json, _sha, open_drawing
+from .exchange import _APP, _json, _sha, open_drawing
 from .project import Session
 
 
@@ -268,6 +268,7 @@ def _positions(doc, token):
                 block.block.dxf.base_point,
                 _visible_record(outline),
                 outline.get_points(),
+                list(e.get_xdata(_APP)) if e.has_xdata(_APP) else None,
             )
             blocks[key] = point, locations, signature
         elif kind == "TEXT":
@@ -282,6 +283,7 @@ def _positions(doc, token):
                     kind,
                     data,
                     list(e.get_xdata("SEMDIO")),
+                    list(e.get_xdata(_APP)) if e.has_xdata(_APP) else None,
                     e.get_points() if kind == "LWPOLYLINE" else None,
                 )
             )

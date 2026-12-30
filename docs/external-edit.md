@@ -52,3 +52,16 @@ PYTHONPATH=python python tools/check_external_edit.py out/roadmap/external-edit/
 ```
 
 Inspect `results.json` for the production review outcome. The probe requires both the unchanged and translated position proposals to match the fixture. Keep local DXFs and logs private since CAD writers can embed workstation metadata.
+
+## Standalone contact records
+
+The [QCAD probe](../tools/check_external_edit.py) also decodes
+[versioned XDATA](exchange.md#read-object-and-connection-identities-without-a-companion)
+directly from the source, untouched save and translated drawing. In the
+single synthetic case, all four records survived both saves. The nozzle
+retained its tank owner and N1 name. The feed retained its outlet and
+valve references, out and in ports and contact offsets. QCAD left the
+pipe in its original position. Applying the proposed translation to the
+trusted model moved both the nozzle and the start of the route to
+(154, 108) in the reopened revision. This probe covers one CAD writer
+and one assembly. It does not establish associative editing inside QCAD.

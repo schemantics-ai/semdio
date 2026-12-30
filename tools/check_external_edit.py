@@ -1,6 +1,7 @@
 """Exercise a real QCAD save and move on one generated tank fixture."""
 
 import argparse
+import base64
 import json
 import subprocess
 from pathlib import Path
@@ -22,6 +23,11 @@ def evidence(path):
     routes = []
     labels = []
     for e in doc.modelspace():
+        if e.dxftype() in ("INSERT", "LWPOLYLINE"):
+            chunks = e.get_xdata("SEMDIO_V1")
+            binding = json.loads(
+                base64.b64decode("".join(t.value for t in chunks), validate=True)
+            )
         if e.dxftype() == "INSERT":
             key = e.get_attrib_text("ID")
             if not key or key in blocks or len(e.attribs) != 2:
@@ -30,6 +36,7 @@ def evidence(path):
             handles[key] = e.dxf.handle
             (outline,) = list(doc.blocks[e.dxf.name])
             blocks[key] = (
+                binding,
                 e.dxf.name,
                 (e.dxf.xscale, e.dxf.yscale, e.dxf.zscale, e.dxf.rotation),
                 sorted(
@@ -41,7 +48,11 @@ def evidence(path):
             )
         elif e.dxftype() == "LWPOLYLINE":
             routes.append(
-                (tuple(e.get_xdata("SEMDIO")), tuple(map(tuple, e.get_points())))
+                (
+                    binding,
+                    tuple(e.get_xdata("SEMDIO")),
+                    tuple(map(tuple, e.get_points())),
+                )
             )
         elif e.dxftype() == "TEXT":
             labels.append((e.dxf.text, tuple(e.dxf.insert)))

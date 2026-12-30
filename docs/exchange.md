@@ -88,6 +88,49 @@ that retain the checked companion, use `require_reopen=True` and review
 standalone losses separately. Read `review` and
 `limitations` as well. An empty inventory cannot certify full fidelity.
 
+### Read object and connection identities without a companion
+
+The Python proxy exporter attaches a small JSON record to each part and
+external connection. A valve replacement updates its kind. A nozzle rename
+updates the contact label while the physical port ID stays stable.
+
+| Output | Where to read the record |
+| --- | --- |
+| CSV | Parse the final `binding` column in both tables as JSON. Existing columns retain their order. |
+| SVG | Parse the `data-semdio` attribute on each part rectangle, route polyline or joint circle. |
+| DXF | Read `SEMDIO_V1` XDATA on each INSERT, LWPOLYLINE or POINT. Concatenate the group 1000 strings in order and decode Base64 as UTF-8 JSON. |
+
+For example, with ezdxf installed and a current proxy export available:
+
+```python
+import base64
+import json
+import ezdxf
+
+doc = ezdxf.readfile("drawing.dxf")
+for entity in doc.modelspace().query("INSERT LWPOLYLINE POINT"):
+    chunks = entity.get_xdata("SEMDIO_V1")
+    encoded = "".join(tag.value for tag in chunks)
+    row = json.loads(base64.b64decode(encoded, validate=True))
+    print(row["id"], row["group"])
+```
+
+Part records store the ID, kind, group, port list and any owner and name.
+Connection records store the ID, group, mode, endpoint IDs, `sourcePort`,
+`targetPort` and `direct`. The nested `route` holds the start and end offsets
+in Semdio sheet coordinates, optional contact names and any explicit
+`joint` marker. A physical port such as `out` and its visible name such as
+`N1` are separate. A [point joint](edit-safety.md) alone does not imply
+a registered direct connection.
+
+These records describe the export revision. A CAD tool can change the
+geometry independently or strip metadata. Review changes against the
+trusted source before applying them. Preserve the original JSON for
+waypoints, constraints, engineering properties and the full edit history.
+The DXF exporter rejects encoded records larger than 8,192 bytes per
+entity before publishing any files. Old proxy pairs without these records
+can still reopen when the drawing passes current validation.
+
 ### Extract a loop register
 
 ```python
@@ -117,7 +160,7 @@ the **complete plant**, including metadata and history. Treat it as sensitive
 whenever the model is sensitive. Reopening restores this JSON after checking
 the native file digest, its embedded model fingerprint and drawing integrity.
 DXF is reread with ezdxf. The reader compares block identities, tags,
-placements, polylines, line references and label text. For XML the reader
+placements, polylines, line references, versioned bindings and label text. For XML the reader
 regenerates the conceptual projection and compares its bytes.
 
 Use these pairs only with trusted local data. The fingerprints detect accidental
@@ -138,7 +181,7 @@ release.
   coincide uses a POINT with the same XDATA fields and a tag. It has no
   line length or direction. The returned limitations include the count.
   A CAD viewer may hide points depending on its display settings. Nozzle mounts are excluded. Symbol artwork,
-  rotation, process relationships and ownership require the JSON model.
+  rotation and the full process model require the JSON companion.
 - **Experimental DEXPI XML** uses the Core and Plant import URIs for 2.0.1.
   The conceptual projection nests named nozzles under equipment, groups pipe
   segments by stream, references endpoint items and nodes and places each
@@ -158,7 +201,7 @@ release.
   certification or verified third-party interoperability.
 - **SVG** shows schematic rectangles, tag text and connection vertices in
   sheet coordinates. Labels can overlap. This preview omits detailed glyphs,
-  rotation, annotation layout and model semantics.
+  rotation, annotation layout and engineering properties.
 - **CSV** writes UTF-8 `objects.csv` with IDs, categories, owner IDs, nozzle
   names, positions, kind_status and review_note, and `connections.csv` with endpoint IDs, port names,
   stream IDs, tags, modes and JSON vertex arrays. It excludes mount links.

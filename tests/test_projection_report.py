@@ -27,6 +27,9 @@ class ProjectionReport(unittest.TestCase):
         self.assertEqual(json.dumps(plant), before)
         for fmt, fields in report["losses"].items():
             with self.subTest(fmt=fmt):
+                self.assertEqual(
+                    "/lines/feed/sourcePort" in fields, fmt in ("dexpi", "proteus")
+                )
                 self.assertTrue(
                     {
                         "/objects/tank/drawing/vendor~1foo~0x",
@@ -35,7 +38,6 @@ class ProjectionReport(unittest.TestCase):
                         "/streams/water/drawing/review",
                         "/streams/water/medium",
                         "/lines/feed/medium",
-                        "/lines/feed/sourcePort",
                         "/lines/bind_outlet",
                     }
                     <= fields.keys()
@@ -47,7 +49,7 @@ class ProjectionReport(unittest.TestCase):
         self.assertIn("/sheets/D01/valve", report["losses"]["dexpi"])
         self.assertNotIn("/sheets/D01/valve", report["losses"]["proteus"])
         self.assertNotIn("/objects/outlet/drawing/owner", report["losses"]["proteus"])
-        self.assertIn("/objects/outlet/drawing/owner", report["losses"]["svg"])
+        self.assertNotIn("/objects/outlet/drawing/owner", report["losses"]["svg"])
         with TemporaryDirectory() as folder:
             path = Path(folder) / "target"
             with self.assertRaisesRegex(ValueError, "vendor~1foo~0x"):
@@ -57,11 +59,23 @@ class ProjectionReport(unittest.TestCase):
             self.assertEqual(report["losses"]["dexpi"], result["losses"]["dexpi"])
             self.assertEqual(open_drawing(path / "drawing.dexpi.xml").plant, plant)
 
+    def test_unlinked_group_is_not_preserved_by_any_connection(self):
+        plant = self.d.plant
+        plant["streams"]["spare"] = {
+            "medium": "unspecified",
+            "drawing": {"tag": "Spare", "mode": "pipe", "review": ""},
+        }
+        formats = ("csv", "svg", "dxf", "dexpi", "proteus")
+        losses = projection_report(Drawing(plant), formats)["losses"]
+        for fmt in formats:
+            self.assertIn("/streams/spare", losses[fmt])
+            self.assertNotIn("/streams/water", losses[fmt])
+
     def test_inventory_scope(self):
         d = Drawing.create("Valve")
         d.add("v", "V-1", "gate_valve", 10, 20, "valve")
         report = projection_report(d)
-        self.assertIn("/objects/v/kind", report["losses"]["dxf"])
+        self.assertNotIn("/objects/v/kind", report["losses"]["dxf"])
         self.assertNotIn("/objects/v/kind", report["losses"]["csv"])
         self.assertFalse(projection_report(d, "loops")["losses"])
         self.assertIsNone(report["companion"]["svg"])
