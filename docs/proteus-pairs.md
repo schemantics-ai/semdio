@@ -78,3 +78,60 @@ python tools/check_proteus_pairs.py out/pairs "$fonts/Arial.ttf" --mode declared
 python tools/check_proteus_visual.py out/pairs "$fonts/Arial.ttf" \
   "$fonts/Arial Narrow.ttf" out/p02 --p02 --require
 ```
+
+## Compound line labels
+
+A line number can appear between other fields. For example, in C03 the
+label `D-13L37014A-0200PB-FD120-0F000N` describes a line and its service.
+The following changes just the number and keeps the source as a separate
+revision.
+
+```python
+from pathlib import Path
+from semdio.native_xml import retag_xml
+from semdio.xml_graphics import render_svg
+
+source = Path("out/pairs/C03V04-VER.EX02.xml").read_bytes()
+updated = retag_xml(source, "PipingNetworkSystem-1", "13L37014A", "93L37014A")
+svg, warnings = render_svg(updated, proteus_text="sheet")
+assert "D-93L37014A-0200PB-FD120-0F000N" in svg
+```
+
+The editor walks a single TextStringFormatSpecification in order. It
+requires one bound LineNumber, literal fragments and supported Value
+references. Both short names and AssignmentClass names are accepted.
+Fluid code, piping class, nominal diameter representation, insulation
+type, thickness and heat tracing must reference the same system or its
+own segment. Area identification may come from an AreaIsa95 owner. The
+reader accepts PlantAreaIdentificationCode as an alias on that owner and
+rejects competing assignments. A thickness of 0.0 Millimetre may be
+displayed as 000. Other numeric values must match the stored string.
+No unit conversion is performed. A stale fragment, ambiguous owner or
+unrecognized template rejects the revision. Unbound notes are unchanged.
+
+The [line probe](../tools/check_compound_lines.py) checks the full XML tree
+against independent replacements for these pinned, unique numbers and
+compares the visible text and changed ink with the published SVG edited
+separately. pyDEXPI 2.3.0 reads both revisions. The check compares
+equipment and nozzle identities, network membership, endpoints, inline
+items, connection types and names. Both input order reversal and undo
+were checked. Undo restored the original XML bytes on all three files.
+
+| File | Systems edited | Labels changed | Reader graph records | Changed pixels | Edited sheet F1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| C01 | 11 | 12 | 172 | 1,511 | 99.968% |
+| C02 | 1 | 1 | 72 | 30 | 100% |
+| C03 | 3 | 3 | 45 | 944 | 99.997% |
+
+All three change masks matched exactly. C01 system 5 has two labels
+with different segment specifications. C03 also rejected an attempted
+rename that would have created two lines named 93L37007A. The external
+reader's original diagnostics persisted by severity, including 16 errors
+on C02 and two on C03. Preservation applies to the graph that reader
+recovered. This test does not certify source validity or a native CAD edit.
+
+```sh
+PYTHONPATH=python uv run --no-project --python 3.12 --with pydexpi==2.3.0 \
+  --with resvg-py==0.6.0 --with Pillow --with numpy \
+  python tools/check_compound_lines.py out/pairs "$fonts/Arial.ttf"
+```

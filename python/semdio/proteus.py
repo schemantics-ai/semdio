@@ -194,6 +194,86 @@ def _attribute_range(raw, start, name):
     raise ValueError("Unsupported tag attribute")
 
 
+_LINE_FIELDS = {
+    "LineNumber",
+    "FluidCode",
+    "PipingClassCode",
+    "InsulationType",
+    "InsulationThickness",
+    "NominalDiameterNumericalValueRepresentation",
+    "HeatTracingTypeRepresentation",
+    "AreaIdentificationCode",
+}
+
+
+def _line_fragment(ref, index, system, value, cursor):
+    objects, parents = index
+    name = ref.get("DependantAttribute", "")
+    if name and not len(ref) and set(ref.attrib) == {"DependantAttribute"}:
+        return name
+    key = ref.get("ItemID")
+    owner = objects.get(key)
+    field = name.removesuffix("AssignmentClass")
+    if (
+        owner is None
+        or len(ref)
+        or len(ref.attrib) != 3
+        or field not in _LINE_FIELDS
+        or ref.get("DependantAttributeContents") != "Value"
+    ):
+        raise ValueError("Unsupported line label binding")
+    names = {field}
+    if field == "AreaIdentificationCode":
+        if owner.get("ComponentClass") != "AreaIsa95":
+            raise ValueError("Unexpected area owner")
+        names.add("PlantAreaIdentificationCode")
+    elif key != system and not (
+        owner.tag == "PipingNetworkSegment" and parents[key] == system
+    ):
+        raise ValueError("Unrelated line label owner")
+    matches = [
+        el
+        for el in owner.findall("GenericAttributes/GenericAttribute")
+        if el.get("Name", "").removesuffix("AssignmentClass") in names
+    ]
+    if len(matches) != 1 or not matches[0].get("Value"):
+        raise ValueError("Missing or ambiguous line label field")
+    attr = matches[0]
+    # Preserve the observed zero-padded millimetre display without
+    # applying rounding or inferring a unit for other measurements.
+    if (
+        field == "InsulationThickness"
+        and attr.get("Value") == "0.0"
+        and attr.get("Units") == "Millimetre"
+        and value.startswith("000", cursor)
+    ):
+        return "000"
+    return attr.get("Value")
+
+
+def _line_label(text, refs, index, target, expected, replacement):
+    """Verify every fragment in source order before slicing the one bound number."""
+    specs = text.findall("TextStringFormatSpecification")
+    if len(specs) != 1 or list(specs[0]) != refs:
+        raise ValueError("Unsupported line label template")
+    value = text.get("String", "")
+    cursor = 0
+    start = None
+    for ref in refs:
+        fragment = _line_fragment(ref, index, target.get("ItemID"), value, cursor)
+        name = ref.get("DependantAttribute").removesuffix("AssignmentClass")
+        if name == "LineNumber" and ref.get("ItemID"):
+            if start is not None or ref is not target or fragment != expected:
+                raise ValueError("Ambiguous line number")
+            start = cursor
+        if not value.startswith(fragment, cursor):
+            raise ValueError("Stale compound line label")
+        cursor += len(fragment)
+    if cursor != len(value):
+        raise ValueError("Unexpected compound line suffix")
+    return value[:start] + replacement + value[start + len(expected) :]
+
+
 def retag(raw, root, offsets, targets):
     from xml.sax.saxutils import escape
 
@@ -228,7 +308,8 @@ def retag(raw, root, offsets, targets):
         if el.get(attr) != old:
             raise ValueError("Conflicting bound field")
         changes[_attribute_range(raw, offsets[el], attr)] = escape(
-            new, {'"': "&quot;", "'": "&apos;"}
+            new,
+            {'"': "&quot;", "'": "&apos;", "\r": "&#13;", "\n": "&#10;", "\t": "&#9;"},
         ).encode()
 
     for key, (expected, replacement) in targets.items():
@@ -277,6 +358,10 @@ def retag(raw, root, offsets, targets):
             name = ref.get("DependantAttribute", "").removesuffix("AssignmentClass")
             if name not in names and name != "TagNameSequenceNumber":
                 continue
+            if len(refs) > 1 and name == "LineNumber":
+                updated = _line_label(text, refs, index, ref, expected, replacement)
+                patch(text, "String", text.get("String"), updated)
+                break
             if len(refs) != 1 or name not in names:
                 raise ValueError("Compound tag label")
             patch(text, "String", expected, replacement)

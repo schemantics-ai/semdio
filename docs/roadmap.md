@@ -99,7 +99,9 @@ checks standalone DEXPI instrument memberships after external edits.
 The [external batch check](interop-preview.md#editing-after-external-conversion)
 covers 16 edits and 25 labels on three files. It records rewritten IDs,
 original reader errors and graphics warnings separately from topology.
-The [Proteus 4.1 probe](proteus-schema.md) checks 144 revisions against
+A [compound line check](proteus-pairs.md#compound-line-labels) verifies
+15 system renames and 16 visible labels against three published 4.1.1 SVGs
+and an external graph reader. The [Proteus 4.1 probe](proteus-schema.md) checks 144 revisions against
 two strict validators and two readers. The [QCAD move test](external-edit.md)
 recovered a block translation, propagated it to the nozzle and pipe and
 reopened the revised DXF pair. The [standalone record tests](../tests/test_contact_exchange.py)
