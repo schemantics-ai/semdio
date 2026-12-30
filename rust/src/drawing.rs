@@ -1615,17 +1615,8 @@ fn edit_route(p: &mut Value, cmd: &Value) -> Result<()> {
             .map(String::as_str)
             .collect(),
     );
-    check_inline_pipes(p, &[lid])?;
-    if let Some(pending) = map(p)?.get("pending") {
-        for item in pending.as_array().ok_or(Error::Structure)? {
-            if map(item)?.get("line").and_then(Value::as_str) == Some(tail_id.as_str()) {
-                return Err(invalid(
-                    &tail_id,
-                    "Generated segment conflicts with pending line",
-                ));
-            }
-        }
-    }
+    check_topology_edit(p, &[lid], true)?;
+    check_pending_line(p, &tail_id)?;
     let mut tail = e.clone();
     mutable(&mut tail, &["route"])?.remove("sourceHandle");
     let off = dir.scaled(if split { 0. } else { 24. * scale });
@@ -1724,6 +1715,7 @@ fn socket(graph: &Graph, p: &Value, id: &str, port: &str) -> Result<String> {
     let obj = field(field(p, "objects")?, id)?;
     let d = field(obj, "drawing")?;
     let role = text(d, "group")?;
+    check_pending_object(p, id, false)?;
     if role == "equipment"
         || !field(obj, "ports")?
             .as_array()
@@ -1830,6 +1822,7 @@ fn link(p: &mut Value, cmd: &Value) -> Result<()> {
         {
             return Err(invalid(k, "Expected a tee and fresh line ID"));
         }
+        check_pending_line(p, lid)?;
         let source_label = socket(&graph, p, k, "branch")?;
         let stream = field(field(p, "streams")?, g)?;
         if text(field(stream, "drawing")?, "mode")? != "pipe" {
@@ -1864,6 +1857,7 @@ fn link(p: &mut Value, cmd: &Value) -> Result<()> {
             "end" => ("targetPort", "targetName", "start"),
             _ => return Err(invalid(k, "Select start or end")),
         };
+        check_topology_edit(p, &[k], false)?;
         let old_id = text(field(field(p, "lines")?, k)?, side)?.to_owned();
         let old = field(field(p, "objects")?, &old_id)?;
         let role = text(field(old, "drawing")?, "group")?;
@@ -1882,6 +1876,9 @@ fn link(p: &mut Value, cmd: &Value) -> Result<()> {
                 != 1
         {
             return Err(invalid(k, "Shared pending endpoint"));
+        }
+        if pending {
+            check_pending_object(p, &old_id, true)?;
         }
         let old_port = text(field(field(p, "lines")?, k)?, attr)?;
         let free = !pending
@@ -1937,7 +1934,6 @@ fn link(p: &mut Value, cmd: &Value) -> Result<()> {
 // Do not drop a review or proposal, or silently transfer its evidence to
 // a different connection. Unrelated records remain attached to their IDs.
 fn check_removal(p: &Value, id: &str, head: &str, tail: &str) -> Result<()> {
-    let plant = map(p)?;
     let obj = field(field(p, "objects")?, id)?;
     let part = map(field(obj, "drawing")?)?;
     let object = map(obj)?;
@@ -1952,38 +1948,61 @@ fn check_removal(p: &Value, id: &str, head: &str, tail: &str) -> Result<()> {
     ]
     .iter()
     .any(|k| part.get(*k).is_some_and(crate::value::truthy))
-        || matches!(part.get("pending"), Some(Value::Bool(true)))
         || ["refs", "values"]
             .iter()
             .any(|k| object.get(*k).is_some_and(crate::value::truthy))
     {
         return Err(invalid(id, "Inline object carries dependent data"));
     }
-    if let Some(rows) = plant.get("pending") {
+    check_pending_object(p, id, true)?;
+    check_topology_edit(p, &[head, tail], true)
+}
+
+fn check_pending_line(p: &Value, line: &str) -> Result<()> {
+    if let Some(rows) = map(p)?.get("pending") {
         for entry in rows.as_array().ok_or(Error::Structure)? {
-            let row = map(entry)?;
-            if row.get("object").and_then(Value::as_str) == Some(id)
-                || ["start", "end"].iter().any(|key| {
-                    row.get(*key)
-                        .and_then(Value::as_array)
-                        .and_then(|v| v.first())
-                        .and_then(Value::as_str)
-                        == Some(id)
-                })
-            {
-                return Err(invalid(id, "Pending reference to inline object"));
+            if map(entry)?.get("line").and_then(Value::as_str) == Some(line) {
+                return Err(invalid(line, "Line ID reserved by pending route"));
             }
         }
     }
-    check_inline_pipes(p, &[head, tail])
+    Ok(())
 }
 
-fn check_inline_pipes(p: &Value, lines: &[&str]) -> Result<()> {
+fn check_pending_object(p: &Value, id: &str, removing: bool) -> Result<()> {
+    let obj = field(field(p, "objects")?, id)?;
+    if matches!(
+        map(field(obj, "drawing")?)?.get("pending"),
+        Some(Value::Bool(true))
+    ) {
+        return Err(invalid(id, "Pending object"));
+    }
+    if let Some(rows) = map(p)?.get("pending") {
+        for entry in rows.as_array().ok_or(Error::Structure)? {
+            let row = map(entry)?;
+            if row.get("object").and_then(Value::as_str) == Some(id)
+                || removing
+                    && ["start", "end"].iter().any(|key| {
+                        row.get(*key)
+                            .and_then(Value::as_array)
+                            .and_then(|v| v.first())
+                            .and_then(Value::as_str)
+                            == Some(id)
+                    })
+            {
+                return Err(invalid(id, "Pending reference to object"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_topology_edit(p: &Value, lines: &[&str], pipe_only: bool) -> Result<()> {
     if let Some(rows) = map(p)?.get("connectionReview") {
         for entry in rows.as_array().ok_or(Error::Structure)? {
             if let Some(key) = map(entry)?.get("line").and_then(Value::as_str) {
                 if lines.contains(&key) {
-                    return Err(invalid(key, "Inline connection requires review"));
+                    return Err(invalid(key, "Connection requires review"));
                 }
             }
         }
@@ -1991,13 +2010,13 @@ fn check_inline_pipes(p: &Value, lines: &[&str]) -> Result<()> {
     for &key in lines {
         let edge = field(field(p, "lines")?, key)?;
         let data = map(edge)?;
-        if text(edge, "mode")? != "pipe"
+        if (pipe_only && text(edge, "mode")? != "pipe")
             || data.contains_key("mediumReview")
             || data.contains_key("legacyMediumReview")
         {
             return Err(invalid(
                 key,
-                "Expected pipe segments without medium evidence",
+                "Incompatible segment or endpoint-bound medium evidence",
             ));
         }
     }

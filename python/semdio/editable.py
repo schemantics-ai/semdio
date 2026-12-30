@@ -950,6 +950,7 @@ class Drawing:
             if uid not in objects or socket not in objects[uid]["ports"]:
                 raise ValueError("Expected declared socket")
             part = self.parts[uid]
+            self._check_pending_object(uid)
             if part["group"] == "equipment" or used[uid, socket]:
                 raise ValueError("Expected available socket")
             if part["group"] == "nozzle":
@@ -973,6 +974,7 @@ class Drawing:
                 or self.groups.get(group, {}).get("mode") != "pipe"
             ):
                 raise ValueError("Expected tee, fresh line ID and pipe group")
+            self._check_pending_line(line)
             source, start = take(key, "branch")
             label, end = take(target, port)
             self.connect(
@@ -994,6 +996,7 @@ class Drawing:
 
         if side not in ("start", "end") or "route" not in lines.get(key, {}):
             raise ValueError("Select start or end of a physical line")
+        self._check_topology_edit(key, pipe_only=False)
         edge = lines[key]
         opposite, attr, name = (
             ("end", "sourcePort", "sourceName")
@@ -1008,6 +1011,7 @@ class Drawing:
         if part["group"] == "boundary" and part.get("resolution") == "unresolved":
             if sum(n for (k, _), n in used.items() if k == old) != 1:
                 raise ValueError("Shared pending endpoint")
+            self._check_pending_object(old, removing=True)
             history = route.setdefault("resolvedEndpoints", [])
             if not isinstance(history, list):
                 raise ValueError("Invalid endpoint history")
@@ -1038,18 +1042,37 @@ class Drawing:
             raise ValueError(f"Invalid {field} records")
         return rows
 
-    def _check_topology_edit(self, *keys):
+    def _check_pending_line(self, line):
+        if any(row.get("line") == line for row in self._records("pending")):
+            raise ValueError("Line ID reserved by pending route")
+
+    def _check_pending_object(self, key, *, removing=False):
+        if self.parts[key].get("pending") is True:
+            raise ValueError("Pending object")
+        for row in self._records("pending"):
+            if row.get("object") == key or (
+                removing
+                and any(
+                    isinstance(endpoint, list) and endpoint and endpoint[0] == key
+                    for endpoint in (row.get("start"), row.get("end"))
+                )
+            ):
+                raise ValueError("Pending reference to object")
+
+    def _check_topology_edit(self, *keys, pipe_only=True):
         # Review evidence belongs to the original pair of endpoints.
         if any(row.get("line") in keys for row in self._records("connectionReview")):
-            raise ValueError("Inline connection requires review")
+            raise ValueError("Connection requires review")
         for key in keys:
             edge = self.plant["lines"][key]
             if (
-                edge["mode"] != "pipe"
+                (pipe_only and edge["mode"] != "pipe")
                 or "mediumReview" in edge
                 or "legacyMediumReview" in edge
             ):
-                raise ValueError("Expected pipe segments without medium evidence")
+                raise ValueError(
+                    "Incompatible segment or endpoint-bound medium evidence"
+                )
 
     def _remove_inline(self, key):
         part = self.parts.get(key, {})
@@ -1079,17 +1102,11 @@ class Drawing:
                     "sourceHandle",
                 )
             )
-            or part.get("pending") is True
             or obj.get("refs")
             or obj.get("values")
         ):
             raise ValueError("Inline object carries dependent data")
-        for row in self._records("pending"):
-            if row.get("object") == key or any(
-                isinstance(endpoint, list) and endpoint and endpoint[0] == key
-                for endpoint in (row.get("start"), row.get("end"))
-            ):
-                raise ValueError("Pending reference to inline object")
+        self._check_pending_object(key, removing=True)
         self._check_topology_edit(incoming[0], outgoing[0])
         head, tail = lines[incoming[0]], lines[outgoing[0]]
 
@@ -1420,8 +1437,7 @@ class Drawing:
                     raise ValueError("Invalid insertion")
                 self._check_topology_edit(line)
                 second = _fresh("edge", self.plant["lines"])
-                if any(row.get("line") == second for row in self._records("pending")):
-                    raise ValueError("Generated line ID reserved by pending route")
+                self._check_pending_line(second)
                 uid = _fresh("NEW", self.parts.keys() | self.groups.keys())
                 x, y = [u / 2 + v / 2 for u, v in zip(a, b)]
                 # Reject a footprint that disappears at this sheet's precision.
