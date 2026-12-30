@@ -584,6 +584,19 @@ class Sheet:
         name = _local_key(name)
         if not isinstance(name, str) or name in self.drawing.plant.get("symbols", {}):
             raise ValueError("Expected a fresh custom symbol name")
+        # A list of vertices and individual vertex arguments are unambiguous.
+        # Store only the flat command so geometry and shell checks agree.
+        if isinstance(primitives, list):
+            primitives = [
+                [cmd[0], *cmd[1]]
+                if isinstance(cmd, list)
+                and len(cmd) == 2
+                and cmd[0] in ("polygon", "polyline")
+                and isinstance(cmd[1], list)
+                and all(_point(vertex) for vertex in cmd[1])
+                else cmd
+                for cmd in primitives
+            ]
         parse_shapes({name: primitives})
         self.drawing.plant.setdefault("symbols", {})[name] = deepcopy(primitives)
 

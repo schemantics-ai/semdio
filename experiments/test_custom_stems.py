@@ -21,6 +21,21 @@ def pump_sheet():
 
 
 class CustomStems(unittest.TestCase):
+    def test_lists_of_vertices_are_normalized_before_shell_validation(self):
+        s = Sheet()
+        vertices = [p.copy() for p in BOX[1:]]
+        s.symbol("outer", [["polygon", vertices], ["polyline", [[0, 0], [1, 1]]]])
+        vertices[0][0] = 0
+        saved = s.drawing.plant["symbols"]["outer"]
+        self.assertEqual(saved, [BOX, ["polyline", [0, 0], [1, 1]]])
+        tank = s.tank("T", at=(100, 100), shape="outer", mount_contour=0)
+        tip = tank.nozzle("N", offset=(-30, 0), port_offset=(-45, 0))
+        self.assertEqual(tip.position, (55, 100))
+        for bad in ([], [[0, 0], [1, 1]], [[0, 0], [1, 1], [2, True]], [BOX[1:]]):
+            with self.assertRaises(ValueError):
+                s.symbol("bad", [["polygon", bad]])
+            self.assertNotIn("bad", s.drawing.plant["symbols"])
+
     def test_mounted_tips_survive_move_and_reopen(self):
         s, p = pump_sheet()
         s.symbol("hx", [BOX, ["line", [-30, -40], [30, 40]], ["text", [0, 0], "H"]])

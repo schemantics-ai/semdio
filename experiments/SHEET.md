@@ -78,7 +78,10 @@ owner. Use stable IDs to track identity.
 Declare the first primitive as the shell using `mount_contour=0`. Its center
 and dimensions must match the equipment. Use a circle or an axis-aligned
 rectangular polygon, followed by open lines or polylines inside the shell.
-Text is allowed. Omit nozzle stems from the artwork. A nozzle owns its stem
+Text is allowed. For polygons and polylines, supply the vertices separately
+or as one list, for example `["polyline", [[0, 0], [5, 3], [10, 0]]]`.
+Sheet saves both forms as a flat sequence of vertices.
+Omit nozzle stems from the artwork. A nozzle owns its stem
 and the renderer draws it once. JSON uses the same field on the object.
 
 ```python
