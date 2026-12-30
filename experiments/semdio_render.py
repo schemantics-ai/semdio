@@ -1,12 +1,11 @@
 """Experimental DXF writer. Local symbol coordinates use CAD axes and degrees."""
 
 import itertools
+from copy import deepcopy
 from dataclasses import dataclass, field
 from math import cos, hypot, isfinite, radians, sin
 from statistics import median
 
-import ezdxf
-from ezdxf.enums import TextEntityAlignment as Align
 from semdio import Drawing
 
 
@@ -176,7 +175,90 @@ def _symbol(part, x, y, angle):
     return result
 
 
+def _instances(drawing, library, modern):
+    """Resolve local CAD geometry once per block, in first-use order."""
+    blocks = {}
+    mounted = {p["owner"] for p in drawing.parts.values() if p["group"] == "actuator"}
+    for uid, part in drawing.parts.items():
+        obj = drawing.plant["objects"][uid]
+        kind = obj["kind"]
+        name = part.get("shape", kind)
+        x, y = drawing.position(uid)
+        angle = part.get("angle", 0)
+        if not isfinite(angle):
+            raise ValueError("Non-finite rotation")
+        key = name
+        if modern and name not in library:
+            key = (
+                name,
+                kind,
+                part["group"],
+                uid in mounted,
+                tuple(part["offset"]) if part["group"] == "actuator" else None,
+                angle if part["group"] == "actuator" else None,
+                part.get("width"),
+                part.get("height"),
+                part.get("wallThickness"),
+                part.get("dividerOffset"),
+                part.get("bodyHeight"),
+                part.get("diaphragmDiameter"),
+                uid if part.get("outline") else None,
+            )
+        if key not in blocks:
+            symbol = library.get(name)
+            if modern and symbol is None:
+                symbol = _symbol(
+                    dict(part, kind=kind, mounted=uid in mounted), x, y, angle
+                )
+            if not symbol or not symbol.parts:
+                raise ValueError(f"Define a nonempty shape for {name!r} ({uid})")
+            blocks[key] = (f"SYM_{len(blocks)}", symbol)
+        block, symbol = blocks[key]
+        yield uid, name, x, y, angle, block, symbol
+
+
+def _connections(drawing):
+    for row in drawing.connections():
+        edge = drawing.plant["lines"][row["id"]]
+        row.update(sourcePort=edge["sourcePort"], targetPort=edge["targetPort"])
+        yield row
+
+
+def scene_geometry(plant, *, shapes=None):
+    """Detached symbol and route geometry only. No labels or sheet annotations."""
+    drawing = Drawing(plant.plant if isinstance(plant, Drawing) else plant)
+    drawing.validate()
+    library = shapes or {}
+    origins = dict(_sources(drawing, library))
+    blocks = {}
+    objects = {}
+    for uid, name, x, y, angle, block, symbol in _instances(drawing, library, True):
+        if block not in blocks:
+            blocks[block] = deepcopy(symbol.parts)
+        part = drawing.parts[uid]
+        obj = drawing.plant["objects"][uid]
+        objects[uid] = {
+            "block": block,
+            "shape": name,
+            "origin": origins[uid],
+            "kind": obj["kind"],
+            "tag": part["tag"],
+            "owner": part.get("owner"),
+            "ports": list(obj["ports"]),
+            "position": [x, y],
+            "angle": angle,
+        }
+    return {
+        "blocks": blocks,
+        "objects": objects,
+        "connections": list(_connections(drawing)),
+    }
+
+
 def _write(source, shapes, extras, require_artwork=False):
+    import ezdxf
+    from ezdxf.enums import TextEntityAlignment as Align
+
     # Never dispatch validation to a presentation adapter.
     drawing = Drawing(source.plant if isinstance(source, Drawing) else source)
     drawing.validate()
@@ -197,8 +279,7 @@ def _write(source, shapes, extras, require_artwork=False):
     if modern:
         doc.appids.add(DISPLAY)
     space = doc.modelspace()
-    blocks = {}
-    mounted = {p["owner"] for p in drawing.parts.values() if p["group"] == "actuator"}
+    blocks = set()
     labels = (extras or {}).get("texts", [])
     size = median([row[2] for row in labels] or [8])
     width = (extras or {}).get("textWidth", None)
@@ -236,43 +317,14 @@ def _write(source, shapes, extras, require_artwork=False):
     if modern:
         dash, gap = extras.get("signalDash", (size, size * 0.5))
         doc.linetypes.add("SIGNAL_DASH", pattern=[dash + gap, dash, -gap])
-    for uid, part in drawing.parts.items():
+    for uid, name, x, y, angle, block, symbol in _instances(drawing, library, modern):
         obj = drawing.plant["objects"][uid]
         kind = obj["kind"]
-        name = part.get("shape", kind)
-        x, y = drawing.position(uid)
-        angle = part.get("angle", 0)
-        if not isfinite(angle):
-            raise ValueError("Non-finite rotation")
-        key = name
-        if modern and name not in library:
-            key = (
-                name,
-                kind,
-                part["group"],
-                uid in mounted,
-                tuple(part["offset"]) if part["group"] == "actuator" else None,
-                angle if part["group"] == "actuator" else None,
-                part.get("width"),
-                part.get("height"),
-                part.get("wallThickness"),
-                part.get("dividerOffset"),
-                part.get("bodyHeight"),
-                part.get("diaphragmDiameter"),
-                uid if part.get("outline") else None,
-            )
-        if key not in blocks:
-            symbol = library.get(name)
-            if modern and symbol is None:
-                symbol = _symbol(
-                    dict(part, kind=kind, mounted=uid in mounted), x, y, angle
-                )
-            if not symbol or not symbol.parts:
-                raise ValueError(f"Define a nonempty shape for {name!r} ({uid})")
-            block = doc.blocks.new(f"SYM_{len(blocks)}")
-            symbol.draw(block)
-            blocks[key] = block.name
-        ref = space.add_blockref(blocks[key], (x, -y), dxfattribs={"rotation": -angle})
+        part = drawing.parts[uid]
+        if block not in blocks:
+            symbol.draw(doc.blocks.new(block))
+            blocks.add(block)
+        ref = space.add_blockref(block, (x, -y), dxfattribs={"rotation": -angle})
         attr = ref.add_attrib(
             "TAG", part["tag"], (x - 6, -y - 15), dxfattribs={"height": 3}
         )
@@ -322,7 +374,7 @@ def _write(source, shapes, extras, require_artwork=False):
                     "field",
                     j,
                 )
-    for row in drawing.connections():
+    for row in _connections(drawing):
         edge = drawing.plant["lines"][row["id"]]
         points = [(x, -y) for x, y in row["vertices"]]
         line = (
@@ -335,9 +387,9 @@ def _write(source, shapes, extras, require_artwork=False):
             row["id"],
             row["group"],
             row["start"],
-            edge["sourcePort"],
+            row["sourcePort"],
             row["end"],
-            edge["targetPort"],
+            row["targetPort"],
             row["mode"],
         )
         if modern:

@@ -50,6 +50,10 @@ a Python feature. Coverage of the core does not imply coverage of every adapter.
 
 ## 3. Rendering fidelity
 
+The [shared renderer and viewer plan](shared-renderer.md) covers the open
+symbol library, one geometry source for SVG, DXF, Console and Draw, and a
+read-only browser viewer. The commercial editor owns interactive editing.
+
 Run the [outline checks](../experiments/test_fidelity.py) on complete,
 synthetic inputs. Score each page independently. Require F1 of at least
 99% at the declared tolerance, verify the negative controls and audit the
