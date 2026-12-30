@@ -89,7 +89,7 @@ PYTHONPATH=python:experiments python -m unittest discover -s experiments -p "tes
    [exchange SVG](../python/semdio/exchange.py) still uses rectangles.
    Require at least 99% Visual F1 per sheet and process crop at the recorded
    tolerance, local change masks and exact identity and connection checks.
-3. **Ship a read-only viewer.** Select and highlight by object ID, query
+3. **Integrate the [offline viewer](viewer.md).** Select and highlight by object ID, query
    bounds and ports and trace pipes separately from signals. Never infer
    connectivity from crossings. Expose revision updates for hosts. Moving
    equipment must invalidate its mounts, incident routes and dependent labels.
@@ -104,5 +104,5 @@ PYTHONPATH=python:experiments python -m unittest discover -s experiments -p "tes
    synthetic reproductions for CI. Private evaluation sheets stay local,
    including their model data, geometry and screenshots.
 
-The snapshot is experimental. Browser performance and industrial SVG/DXF
-equivalence remain unmeasured for it.
+The snapshot is experimental. [Browser measurements](viewer.md#browser-check)
+cover two synthetic cases. Industrial SVG/DXF equivalence remains unmeasured.

@@ -1,0 +1,231 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  color: #163046;
+  font:
+    14px system-ui,
+    sans-serif;
+  background: white;
+}
+header,
+nav,
+footer,
+strong,
+#zoom,
+#versions,
+#modes,
+.item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+header {
+  background: #122b3d;
+  color: white;
+  padding: 0 24px;
+  height: 62px;
+}
+strong {
+  font-size: 20px;
+  letter-spacing: -0.6px;
+}
+#title {
+  border-left: 1px solid #526573;
+  padding-left: 20px;
+  margin-left: 10px;
+}
+small {
+  margin-left: auto;
+  font: 11px monospace;
+  color: #abe8dc;
+  letter-spacing: 1px;
+}
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  height: calc(100dvh - 62px);
+}
+section {
+  display: grid;
+  grid-template-rows: 62px 1fr 44px;
+  min-height: 0;
+}
+nav,
+footer {
+  justify-content: space-between;
+  padding: 0 20px;
+  border-bottom: 1px solid #d6e0e6;
+}
+footer {
+  font-size: 12px;
+  color: #536b7c;
+  border-top: 1px solid #d6e0e6;
+  gap: 4px;
+}
+button,
+select {
+  border: 1px solid #ccd9e0;
+  background: white;
+  color: inherit;
+  border-radius: 6px;
+  font: inherit;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+button:hover,
+select:hover {
+  background: #eef6f7;
+}
+button[aria-pressed="true"] {
+  background: #dff5ef;
+  color: #006653;
+  border-color: #65baaa;
+}
+#zoom,
+#versions,
+#modes {
+  gap: 5px;
+}
+#stage {
+  background:
+    radial-gradient(#dae2e7 0.7px, transparent 0.9px) 0 0/19px 19px,
+    #fbfcfd;
+  overflow: hidden;
+  position: relative;
+}
+#sheet {
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  touch-action: none;
+  cursor: grab;
+}
+#sheet [data-id],
+#sheet [data-owner] {
+  cursor: pointer;
+  pointer-events: all;
+}
+#sheet [data-mode="signal"] {
+  color: #a75700;
+}
+#sheet .traced {
+  color: #007c6e;
+  stroke-width: 1.5;
+}
+#sheet [data-id]:hover,
+#sheet .selected {
+  color: #0064d3;
+  stroke-width: 1.6;
+}
+#sheet .selected polygon,
+#sheet .selected circle {
+  fill: #cce6ff;
+  fill-opacity: 0.5;
+}
+#sheet .selected [stroke="red"],
+#sheet .traced [stroke="red"] {
+  stroke: currentColor;
+}
+aside {
+  padding: 24px 20px;
+  overflow: auto;
+  border-left: 1px solid #d6e0e6;
+}
+label,
+.heading {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 1.3px;
+  font-weight: 650;
+  color: #597284;
+  margin-bottom: 11px;
+}
+select {
+  width: 100%;
+  margin-bottom: 12px;
+}
+h2 {
+  margin: 10px 0 4px;
+  font-size: 25px;
+  letter-spacing: -0.6px;
+  overflow-wrap: anywhere;
+}
+p {
+  font-size: 13px;
+  color: #587082;
+  line-height: 1.5;
+  margin: 6px 0 14px;
+}
+.item {
+  justify-content: space-between;
+  padding: 7px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.item span:last-child {
+  font: 12px monospace;
+  text-align: right;
+}
+#details {
+  border-bottom: 1px solid #d6e0e6;
+  padding-bottom: 15px;
+  margin-bottom: 22px;
+}
+#links button {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
+  text-align: left;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#summary {
+  margin: 12px 0;
+}
+@media (max-width: 760px) {
+  main {
+    display: block;
+    height: auto;
+  }
+  section {
+    height: 56dvh;
+    min-height: 330px;
+  }
+  aside {
+    border: 0;
+    padding: 16px;
+  }
+  header,
+  nav,
+  footer {
+    padding: 0 12px;
+  }
+  #title {
+    padding-left: 10px;
+    margin: 0;
+  }
+  small {
+    font-size: 9px;
+  }
+  button {
+    padding: 6px 9px;
+  }
+  footer {
+    font-size: 11px;
+  }
+  strong {
+    font-size: 17px;
+  }
+}
+/* A standard actuator stem terminates at the valve's selection point. */
+#sheet
+  [data-kind="actuator"][data-artwork="schematic"]
+  > g:first-child
+  > polyline {
+  pointer-events: none;
+}
+#sheet [data-type="connection"] > polyline {
+  pointer-events: stroke;
+}

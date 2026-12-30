@@ -416,6 +416,7 @@ def _layout(scene, drawing, extras):
     items = scene["annotations"]
     for gid, group in drawing.groups.items():
         for i, info in enumerate(group.get("labels", [])):
+            first = len(items)
             if "routeAnchor" in info:
                 from route_labels import placed
 
@@ -437,6 +438,9 @@ def _layout(scene, drawing, extras):
                     "line-tag",
                     i,
                 )
+            if "routeAnchor" in info:
+                for annotation in items[first:]:
+                    annotation["anchorLine"] = info["routeAnchor"]["line"]
     levels = {str(v) for p in drawing.parts.values() for v in p.get("levelMarks", [])}
     for i, args in enumerate(labels):
         owned(label(*args), None, "note", i)

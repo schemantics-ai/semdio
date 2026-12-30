@@ -53,6 +53,9 @@ a Python feature. Coverage of the core does not imply coverage of every adapter.
 The [shared renderer and viewer plan](shared-renderer.md) covers the open
 symbol library, one geometry source for SVG, DXF, Console and Draw, and a
 read-only browser viewer. The commercial editor owns interactive editing.
+The [offline viewer](viewer.md) now supports selection, separate pipe and
+signal traces and incremental SVG updates. A two-revision transfer example
+matched a fresh render after replacing eight of 31 groups.
 
 Run the [outline checks](../experiments/test_fidelity.py) on complete,
 synthetic inputs. Score each page independently. Require F1 of at least

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Semdio Viewer</title><style>/*STYLE*/</style></head>
+<body>
+<header><strong><svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><path d="M3 5L29 21V5L3 21Z M3 27H29" fill="none" stroke="#6ee5cb" stroke-width="3"/></svg>Semdio</strong><span id="title"></span><small>READ ONLY</small></header>
+<main><section>
+<nav><div id="versions" aria-label="Revision"></div><div id="zoom"><button id="minus" aria-label="Zoom out">−</button><button id="fit">Fit</button><button id="plus" aria-label="Zoom in">+</button></div></nav>
+<div id="stage"><svg id="sheet" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="Process drawing" stroke="currentColor" fill="none" font-family="sans-serif"></svg></div>
+<footer><span id="count"></span><span id="changes" aria-live="polite"></span></footer>
+</section>
+<aside><label for="find">INSPECT</label><select id="find"></select><div id="details" aria-live="polite"></div>
+<div class="heading">TRACE CONNECTIONS</div>
+<div id="modes"><button data-mode="pipe">Piping</button><button data-mode="signal">Signal</button><button data-mode="">Clear</button></div>
+<p id="summary"></p><div id="links"></div>
+</aside></main>
+<script type="application/json" id="model">/*DATA*/</script><script>/*CODE*/</script>
+</body></html>

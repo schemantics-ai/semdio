@@ -67,6 +67,8 @@ def block_geometry(group, parts):
 def annotations(parent, entries):
     for entry in entries:
         attrs = {"data-role": entry["role"], "data-index": str(entry["index"])}
+        if "anchorLine" in entry:
+            attrs["data-anchor-line"] = entry["anchorLine"]
         if entry["owner"] is not None:
             attrs["data-owner"] = entry["owner"]
         g = ET.SubElement(parent, "g", attrs)
