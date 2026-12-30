@@ -67,7 +67,14 @@ def _fixed(p):
         for k, t in p.get("annotations", {}).items()
     }
     loops = {uid: tag is not None for uid, tag in p.get("controlLoops", {}).items()}
-    return parts, edges, notes, "controlLoops" in p, loops, p.get("pipingIdentity")
+    piping = {
+        table: {
+            uid: {k: v for k, v in record.items() if k != "properties"}
+            for uid, record in entries.items()
+        }
+        for table, entries in p.get("pipingIdentity", {}).items()
+    }
+    return parts, edges, notes, "controlLoops" in p, loops, piping
 
 
 def _signals(d):
@@ -236,6 +243,14 @@ def inspect_drawing(plant, baseline=None):
             _fixed(plant) == _fixed(baseline),
             "Edited immutable identity or connectivity",
         )
+        for table, entries in baseline.get("pipingIdentity", {}).items():
+            for key, old in entries.items():
+                new = plant["pipingIdentity"][table][key]
+                _require(
+                    old.get("properties", {}).keys()
+                    <= new.get("properties", {}).keys(),
+                    f"{key}: piping property removed",
+                )
     return dict(
         assets=list(_assets(d, signals)),
         loops=d._loop_records(),

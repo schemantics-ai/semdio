@@ -85,7 +85,8 @@ class PipingParity(unittest.TestCase):
         if valid:
             after = d.transaction(edits)
             self.assertEqual(after.plant, response)
-            self.assertEqual(response["pipingIdentity"], before["pipingIdentity"])
+            if not any(c["op"] == "update_piping" for c in edits):
+                self.assertEqual(response["pipingIdentity"], before["pipingIdentity"])
             reopened = Drawing.from_json(json.dumps(response))
             self.assertEqual(reopened.plant, response)
         else:
@@ -94,6 +95,80 @@ class PipingParity(unittest.TestCase):
         self.assertEqual(d.plant, before)
         if valid:
             return reopened
+
+    def test_segment_properties(self):
+        def dn(size, standard="Din2448"):
+            return {
+                "NominalDiameterNumericalValueRepresentation": size,
+                "NominalDiameterTypeRepresentation": "DN",
+                "NominalDiameterRepresentation": "DN " + size,
+                "NominalDiameterStandard": f"Plant/Enumerations.NominalDiameterStandardClassification.{standard}ObjectDn{size}",
+            }
+
+        d = model()
+        identity = d.plant["pipingIdentity"]
+        node = identity["nodes"]["N.out"]
+        segment = identity["segments"]["S"]
+        node["properties"] = dn("800", "Iso6708")
+        role = "PrimarySecondaryPipingNetworkSegment"
+        segment["properties"] = {
+            **dn("50"),
+            "FluidCode": "Qs",
+            "PipingClassCode": "A-1",
+            "SegmentNumber": "S2",
+            "InsulationType": "Q",
+            role: f"Plant/Enumerations.{role}Classification.SecondaryPipingNetworkSegment",
+        }
+        self.compare(d, MOVE, {"op": "rename", "id": "water", "value": "New"})
+        update = {"op": "update_piping", "id": "S", "value": {"PipingClassCode": "B2"}}
+        edited = self.compare(
+            d, MOVE, update, {**update, "id": "N.out", "value": dn("80")}
+        )
+        current = edited.plant["pipingIdentity"]
+        self.assertEqual(current["nodes"]["N.out"]["properties"], dn("80"))
+        self.assertEqual(
+            current["segments"]["S"]["properties"],
+            {**segment["properties"], "PipingClassCode": "B2"},
+        )
+        for bad in [
+            {"value": {}},
+            {"value": None},
+            {"id": "missing"},
+            {"line": "feed"},
+            {"value": {"NominalDiameterRepresentation": "DN 80"}},
+            {"value": {"FluidCode": None}},
+            {"id": "N.out"},
+        ]:
+            with self.subTest(bad=bad):
+                self.compare(d, MOVE, update, {**update, **bad}, valid=False)
+        segment["properties"] = {"FluidCode": "A" * 128}
+        self.compare(d)
+        for props in [
+            None,
+            {},
+            [],
+            {"Unknown": "x"},
+            {"FluidCode": 4},
+            {"FluidCode": "A" * 129},
+            {"FluidCode": "A "},
+            {"FluidCode": "B\nC"},
+            {role: "Primary"},
+            dn("800"),
+            dn("51", "Iso6708"),
+            {"NominalDiameterRepresentation": "DN 50"},
+            {**dn("50"), "NominalDiameterTypeRepresentation": "NPS"},
+            {**dn("50"), "NominalDiameterRepresentation": "DN 80"},
+            {
+                **dn("50"),
+                "NominalDiameterStandard": dn("25")["NominalDiameterStandard"],
+            },
+        ]:
+            with self.subTest(props=props):
+                segment["properties"] = props
+                self.compare(d, valid=False)
+        segment["properties"] = {"SegmentNumber": "S1"}
+        node["properties"] = {"FluidCode": "Q"}
+        self.compare(d, valid=False)
 
     def test_move_retag_and_route_preserve_ids(self):
         self.compare(

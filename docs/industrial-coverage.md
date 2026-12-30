@@ -17,7 +17,7 @@ graphics, catalogues and the surrounding engineering model are excluded.
 | Object occurrences | 214 across 38 classes | 120 source IDs exercised in 14 classes |
 | Explicit IDs | 204 | All 204 IDs and types found by Semdio's native XML index. 84 remain outside this edit probe. |
 | Anonymous objects | 10 | No source IDs assigned to them |
-| Direct data properties | 781 | 31 values compared before and after editing. 750 remain unverified. |
+| Direct data properties | 781 | 341 values compared before and after each edit. 440 remain unverified. |
 | Local object references | 234 | 68 source and target item and node links checked on 17 pipes. 166 remain unverified. |
 
 The field count uses direct `Data` children. A nested value with units
@@ -32,8 +32,10 @@ and cannot serve as persistent identifiers.
 
 The probe uses source IDs, known tags and explicit references with synthetic
 sheet coordinates. It builds a single-sheet Semdio drawing, saves and reopens
-it, then renames and moves the centrifugal pump. After a second reopen it
-checks the nozzle tag, the attached pipe endpoint and the unchanged far end.
+it, then renames and moves the centrifugal pump in separate transactions.
+It reopens the JSON after each edit. Renaming preserves the pipe route.
+After the move it checks the nozzle tag, the attached pipe endpoint and
+the unchanged far end.
 
 | Exercised records | Count | Limits |
 | --- | ---: | --- |
@@ -43,9 +45,9 @@ checks the nozzle tag, the attached pipe endpoint and the unchanged far end.
 | Ball, butterfly and globe valves | 9 | Six component names compared. Repeated names remain separate IDs. |
 | Pipe tees and reducer | 6 | Socket assignments use source node order. Port names are local conventions. |
 | Pipes | 17 | Only pairs with both endpoints present enter the graph. No inferred links. |
-| Piping network systems | 6 | Line numbers retained for included pipes. Segment metadata remains outside the subset. |
-| Piping nodes | 49 | 34 attached to projected pipes, 15 on mapped parts without a projected pipe. |
-| Piping network segments | 14 | Nine retain every connection child and five retain some. Only pipe membership and stream IDs are recorded. |
+| Piping network systems | 6 | Line numbers retained for included pipes. |
+| Piping nodes | 49 | 34 attached to projected pipes, 15 on mapped parts without a projected pipe. All 49 retain nominal diameters. |
+| Piping network segments | 14 | Nine retain every connection child and five retain some. Stream IDs, pipe membership and 114 property values checked. |
 
 Nine inline components without a component name receive explicit `TMP-`
 labels. These labels are excluded from the verified field count. Two
@@ -58,7 +60,7 @@ retains these findings without assuming that the drawing is wrong.
 
 The probe binds IDs with `with_piping_identity`. It compares the
 `piping_records()` output with XML parentage and explicit node references
-after both reopens. It repeats the field checks with only the pump tag
+after each reopen. It repeats the field checks with only the pump tag
 expected to change. Node ownership and segment membership are composition
 checks, counted separately from XML `References`.
 
@@ -71,12 +73,40 @@ Of 23 segments, nine have no projected pipe. Segments 4, 6 and 23 each
 lack one pipe in the projection. Segments 13 and 17 each lack an anonymous
 direct connection. The ledger compares `bound_pipes` with the number of
 original `Connections` children. Even complete pipe membership leaves
-segment boundary references, inline item containment and properties untested.
+segment boundary references and inline item containment untested.
+
+### Which values survive
+
+The 341 checked fields comprise 31 names and identifiers, 196 node properties
+and 114 segment properties. The probe compares values directly with the
+source XML at each reopen. Each property occurrence counts once across all
+three reads.
+
+- All 49 nodes and 14 segments retain four values together,
+  `NominalDiameterNumericalValueRepresentation`, `NominalDiameterRepresentation`,
+  `NominalDiameterStandard` and `NominalDiameterTypeRepresentation`. This
+  fixture exercises DN 25, DN 50 and DN 80.
+- Each of the 14 segments also retains `FluidCode`, `PipingClassCode`,
+  `SegmentNumber` and `PrimarySecondaryPipingNetworkSegment`. Segments 19 and
+  23 retain `InsulationType`. Their two `InsulationThickness` values include
+  units and remain unverified.
+- The `properties` maps use the original property names and exact `String`
+  text or full `DataReference` data attributes, including the
+  `Plant/Enumerations.` prefix. These comparisons establish value retention.
+  They do not check engineering compatibility between adjacent sizes,
+  materials or piping classes.
+
+For each of the 14 mapped segments the probe also edits the class, reopens
+the JSON and extracts the 17 pipe rows with their properties. It checks
+that only members of that segment report the new class. Each trial starts
+from the same moved pump revision. Partial segments still exclude missing
+connections. These trials reuse the same fields and do not increase the
+source coverage count.
 
 ## Where the model needs work
 
-- **Topology.** Extend the partial graph to direct joints, off-page links,
-  sizes, piping classes and boundary direction before claiming network equivalence.
+- **Topology.** Extend the partial graph to direct joints, off-page links
+  and boundary direction before claiming network equivalence.
 - **Equipment.** Eight chambers carry operating and material properties.
   Tube bundles, impellers, displacers, reciprocating pumps and spring-loaded
   safety valves need explicit treatment. A similar symbol cannot prove a match.
@@ -106,5 +136,8 @@ reference targets, mapping decision and unverified properties. Separate
 negative controls reject a duplicate ID, an unknown class, a dangling
 reference and a detached nozzle. Two additional controls swap a pair of
 node IDs or segment IDs. These valid graphs must fail comparison with the
-original source. The probe is specific to this revision
-of the reference drawing. It is neither a general importer nor a visual test.
+original source. Four more controls replace the complete DN set, change a
+fluid code, change a segment classification or drop the insulation type.
+Each altered drawing still opens and fails the source comparison as expected.
+The probe covers this revision of the reference drawing with synthetic
+coordinates. General import and visual fidelity remain untested.

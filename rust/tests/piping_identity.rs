@@ -101,3 +101,107 @@ fn reject_a_split_even_when_the_next_edit_would_undo_it() {
     let error = drawing::transaction(with_identity(IDENTITY), Some(commands)).unwrap_err();
     assert!(error.to_json().contains("S-1"), "{error}");
 }
+
+fn diameter(digits: &str, standard: &str) -> String {
+    format!(
+        r#"{{
+        "NominalDiameterNumericalValueRepresentation":"{digits}",
+        "NominalDiameterTypeRepresentation":"DN",
+        "NominalDiameterRepresentation":"DN {digits}",
+        "NominalDiameterStandard":"Plant/Enumerations.NominalDiameterStandardClassification.{standard}ObjectDn{digits}"
+    }}"#
+    )
+}
+
+fn properties(node: &str, segment: &str) -> String {
+    IDENTITY
+        .replace(
+            r#""object":"outlet""#,
+            &format!(r#""object":"outlet","properties":{node}"#),
+        )
+        .replace(
+            r#""stream":"water""#,
+            &format!(r#""stream":"water","sourceCount":2,"properties":{segment}"#),
+        )
+}
+
+#[test]
+fn retain_node_and_segment_properties_through_reopen() {
+    let node = diameter("15", "Din2448");
+    let segment = diameter("1600", "Iso6708");
+    for role in ["Primary", "Secondary"] {
+        let fields = format!(
+            r#""FluidCode":"CW","SegmentNumber":"{}","PipingClassCode":"A 1","InsulationType":"None","PrimarySecondaryPipingNetworkSegment":"Plant/Enumerations.PrimarySecondaryPipingNetworkSegmentClassification.{role}PipingNetworkSegment""#,
+            "X".repeat(128)
+        );
+        for props in [
+            format!("{{{fields}}}"),
+            segment.replacen('{', &format!("{{{fields},"), 1),
+        ] {
+            let identity = properties(&node, &props);
+            let commands = parse(r#"[{"op":"rename","id":"water","value":"Return"}]"#).unwrap();
+            let revised = drawing::transaction(with_identity(&identity), Some(commands)).unwrap();
+            let reopened = parse(&dump(&revised).unwrap()).unwrap();
+            drawing::routes(&reopened).unwrap();
+            assert!(py_eq(
+                &reopened.as_object().unwrap()["pipingIdentity"],
+                &parse(&identity).unwrap()
+            ));
+        }
+    }
+}
+
+#[test]
+fn reject_invalid_diameter_on_either_record() {
+    let dn = diameter("50", "Iso6708");
+    for bad in [
+        "null".into(),
+        "{}".into(),
+        "[]".into(),
+        r#"{"NominalDiameterRepresentation":"DN 50"}"#.into(),
+        diameter("250", "Din2448"),
+        diameter("201", "Iso6708"),
+        diameter("1800", "Iso6708"),
+        diameter("0", "Iso6708"),
+        diameter("01", "Iso6708"),
+        diameter("100000", "Iso6708"),
+        diameter("５", "Iso6708"),
+        diameter("50", "Din123"),
+        dn.replace("Dn50", "Dn40"),
+        dn.replace("DN 50", "DN50"),
+        dn.replace(r#""DN""#, r#""NPS""#),
+        dn.replace(r#""50""#, "50"),
+        dn.replace("Standard", "Other"),
+    ] {
+        for identity in [properties(&bad, &dn), properties(&dn, &bad)] {
+            assert!(
+                drawing::transaction(with_identity(&identity), None).is_err(),
+                "{identity}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reject_invalid_segment_fields_and_wrong_scope() {
+    let dn = diameter("50", "Iso6708");
+    for key in [
+        "FluidCode",
+        "PipingClassCode",
+        "SegmentNumber",
+        "InsulationType",
+    ] {
+        let field = |s: &str| format!(r#"{{"{key}":"{s}"}}"#);
+        let misplaced = properties(&field("A"), &dn);
+        assert!(drawing::transaction(with_identity(&misplaced), None).is_err());
+        for bad in ["", " A", "A ", "a\\tb", "é", &"A".repeat(129)] {
+            let identity = properties(&dn, &field(bad));
+            assert!(
+                drawing::transaction(with_identity(&identity), None).is_err(),
+                "{identity}"
+            );
+        }
+    }
+    let wrong = properties(&dn, r#"{"PrimarySecondaryPipingNetworkSegment":"Primary"}"#);
+    assert!(drawing::transaction(with_identity(&wrong), None).is_err());
+}

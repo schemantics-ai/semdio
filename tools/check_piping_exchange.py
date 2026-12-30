@@ -1,17 +1,51 @@
-"""Verify grouped connections and source node IDs with pyDEXPI and an optional XSD."""
+"""Verify grouped connections, node IDs and piping properties with pyDEXPI and an optional XSD."""
 
 import argparse
 from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from xml.etree import ElementTree as ET
 
 from check_reader import EQUIPMENT, INLINE, fixture, read
 from pydexpi.loaders.xml_serializer import DexpiXmlSerializer
+from pydexpi.pydexpi_classes.pydexpi_classes import (
+    NominalDiameterStandardClassification,
+)
 from semdio.exchange import export_drawing, open_drawing
 from semdio.native_xml import inspect_xml, validate_dexpi_schema
 
 
-def check_file(path, schema, tags):
+def diameter_cases():
+    for member in NominalDiameterStandardClassification:
+        standard, _, value = member.value.partition("ObjectDn")
+        if standard in ("Din2448", "Iso6708") and value.isdecimal():
+            yield {
+                "NominalDiameterNumericalValueRepresentation": value,
+                "NominalDiameterRepresentation": "DN " + value,
+                "NominalDiameterStandard": "Plant/Enumerations.NominalDiameterStandardClassification."
+                + member.value,
+                "NominalDiameterTypeRepresentation": "DN",
+            }
+
+
+def check_properties(root, obj, expected):
+    """Check exact XML spellings and typed values decoded by the external reader."""
+    (element,) = root.findall(f".//Object[@id='{obj.id}']")
+    for key, value in expected.items():
+        (prop,) = element.findall(f"Data[@property='{key}']")
+        (child,) = prop
+        actual = getattr(obj, key[0].lower() + key[1:])
+        if value.startswith("Plant/Enumerations."):
+            if child.tag != "DataReference" or child.get("data") != value:
+                raise ValueError(f"{obj.id}.{key}: wrong enumeration reference")
+            actual = f"Plant/Enumerations.{type(actual).__name__}.{actual.value}"
+        elif child.tag != "String" or child.text != value:
+            raise ValueError(f"{obj.id}.{key}: wrong XML string")
+        if actual != value:
+            raise ValueError(f"{obj.id}.{key}: pyDEXPI returned {actual!r}")
+
+
+def check_file(path, schema, tags, diameter, segment_props):
     if schema:
         validate_dexpi_schema(path.read_bytes(), schema)
     index = inspect_xml(path)
@@ -22,6 +56,8 @@ def check_file(path, schema, tags):
     (segment,) = system.segments
     if segment.id != "Segment1" or system.lineNumber != tags[0]:
         raise ValueError("Wrong segment or line tag")
+    root = ET.parse(path).getroot()
+    check_properties(root, segment, segment_props)
     first, last = segment.connections
     if (
         first.targetItem is not last.sourceItem
@@ -48,43 +84,76 @@ def check_file(path, schema, tags):
             (pipe.sourceNode, pipe.sourceItem),
             (pipe.targetNode, pipe.targetItem),
         ):
+            check_properties(root, node, diameter)
             if not any(node is n for n in item.nodes):
                 raise ValueError("Detached node")
     return model
 
 
 def exercise(folder, schema):
-    nodes = {
-        f"Node{i}": {"object": obj, "port": port}
-        for i, (obj, port) in enumerate(
-            [("n", "out"), ("v", "in"), ("v", "out"), ("n2", "in")], 1
-        )
-    }
-    for equipment, inline in product(EQUIPMENT, INLINE):
+    sizes = list(diameter_cases())
+    if len(sizes) != 38 or len(sizes) > len(EQUIPMENT) * len(INLINE):
+        raise ValueError("Unexpected pyDEXPI DN inventory or too few cases")
+    for index, (equipment, inline) in enumerate(product(EQUIPMENT, INLINE)):
+        diameter = sizes[index % len(sizes)]
+        role = "Primary" if index % 2 else "Secondary"
+        segment_props = {
+            **diameter,
+            "FluidCode": "MNc",
+            "PipingClassCode": "75HB13",
+            "SegmentNumber": "S1",
+            "InsulationType": "Q",
+            "PrimarySecondaryPipingNetworkSegment": (
+                f"Plant/Enumerations.PrimarySecondaryPipingNetworkSegmentClassification.{role}PipingNetworkSegment"
+            ),
+        }
+        nodes = {
+            f"Node{i}": {"object": obj, "port": port, "properties": diameter.copy()}
+            for i, (obj, port) in enumerate(
+                [("n", "out"), ("v", "in"), ("v", "out"), ("n2", "in")], 1
+            )
+        }
+
         d = fixture(equipment, inline).with_piping_identity(
             nodes,
-            {"Segment1": {"stream": "s", "lines": ["l", "out"], "sourceCount": 2}},
+            {
+                "Segment1": {
+                    "stream": "s",
+                    "lines": ["l", "out"],
+                    "sourceCount": 2,
+                    "properties": segment_props.copy(),
+                }
+            },
         )
         changed = d.transaction(
             [
                 {"op": "rename", "id": "s", "value": "Return"},
                 {"op": "rename", "id": "v", "value": "V-43"},
+                {
+                    "op": "update_piping",
+                    "id": "Segment1",
+                    "value": {"PipingClassCode": "C2"},
+                },
                 {"op": "move", "id": "tank", "value": [110, 130]},
             ]
         )
-        for drawing, tags in ((d, ("Feed", "V-42")), (changed, ("Return", "V-43"))):
+        revised = {**segment_props, "PipingClassCode": "C2"}
+        for drawing, tags, expected in (
+            (d, ("Feed", "V-42"), segment_props),
+            (changed, ("Return", "V-43"), revised),
+        ):
             export_drawing(drawing, folder, "dexpi")
             path = folder / "drawing.dexpi.xml"
             if open_drawing(path).plant != drawing.plant:
                 raise ValueError("Companion mismatch")
-            model = check_file(path, schema, tags)
+            model = check_file(path, schema, tags, diameter, expected)
         model.conceptualModel.pipingNetworkSystems[0].lineNumber = "External"
         saved = folder / "external.dexpi.xml"
         saved.write_bytes(DexpiXmlSerializer().export_to_bytes(model))
-        check_file(saved, schema, ("External", "V-43"))
+        check_file(saved, schema, ("External", "V-43"), diameter, revised)
     print(
         len(EQUIPMENT) * len(INLINE),
-        "grouped piping cases passed before and after edits and external saves",
+        "grouped piping cases passed with 25 property values per file before and after edits and external saves",
     )
 
 

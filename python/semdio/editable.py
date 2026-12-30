@@ -352,7 +352,7 @@ class Drawing:
         revision.validate()
         return revision
 
-    def piping_records(self):
+    def piping_records(self, *, include_properties=False):
         """Return one resolved row per identified pipe. Unbound pipes are excluded."""
         self.validate()
         sockets, members = _piping.index(self.plant)
@@ -368,6 +368,17 @@ class Drawing:
                     "targetNode": sockets[edge["end"], edge["targetPort"]],
                 }
             )
+            if include_properties:
+                row = rows[-1]
+                registry = self.plant["pipingIdentity"]
+                for name, table in (
+                    ("segment", "segments"),
+                    ("sourceNode", "nodes"),
+                    ("targetNode", "nodes"),
+                ):
+                    row[name + "Properties"] = deepcopy(
+                        registry[table][row[name]].get("properties", {})
+                    )
         return rows
 
     def loop_records(self):
@@ -820,8 +831,14 @@ class Drawing:
         return d, d._edit_checked(op, key, value, **options)
 
     def _edit_checked(self, op, key, value, **options):
-        if op in ("define_loop", "rename_loop", "remove_loop", "set_loops") and options:
-            raise ValueError("Unexpected loop command option")
+        if options and op in (
+            "define_loop",
+            "rename_loop",
+            "remove_loop",
+            "set_loops",
+            "update_piping",
+        ):
+            raise ValueError("Unexpected command option")
         # The previous command's validated output is the next command's input.
         try:
             selected = self._apply(op, key, value, **options)
@@ -850,6 +867,13 @@ class Drawing:
     ):
         objects = self.plant["objects"]
         loc = self.plant["sheets"]["D01"]
+        if op == "update_piping":
+            if not isinstance(value, dict) or not value:
+                raise ValueError("Expected a nonempty piping property update")
+            registry = self.plant["pipingIdentity"]
+            table = "nodes" if key in registry["nodes"] else "segments"
+            registry[table][key].setdefault("properties", {}).update(deepcopy(value))
+            return key
         if op == "define_loop":
             if "controlLoops" not in self.plant:
                 self.plant["controlLoops"] = {

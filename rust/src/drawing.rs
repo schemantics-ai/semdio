@@ -116,6 +116,70 @@ fn loop_id(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
+
+fn valid_diameter(props: &Map) -> bool {
+    let get = |key: &str| props.get(key).and_then(Value::as_str);
+    let Some(digits) = get("NominalDiameterNumericalValueRepresentation") else {
+        return false;
+    };
+    // Enumerated DEXPI members, not an open-ended numeric size range.
+    let standard = get("NominalDiameterStandard")
+        .and_then(|v| v.strip_prefix("Plant/Enumerations.NominalDiameterStandardClassification."))
+        .and_then(|v| v.strip_suffix(digits));
+    let supported = match digits {
+        "15" | "20" | "25" | "32" | "40" | "50" | "65" | "80" | "100" | "125" | "150" | "200" => {
+            matches!(standard, Some("Din2448ObjectDn" | "Iso6708ObjectDn"))
+        }
+        "250" | "300" | "350" | "400" | "450" | "500" | "600" | "700" | "800" | "900" | "1000"
+        | "1200" | "1400" | "1600" => standard == Some("Iso6708ObjectDn"),
+        _ => false,
+    };
+    supported
+        && get("NominalDiameterTypeRepresentation") == Some("DN")
+        && get("NominalDiameterRepresentation").and_then(|v| v.strip_prefix("DN ")) == Some(digits)
+}
+
+fn check_piping_properties(id: &str, value: &Value, segment: bool) -> Result<()> {
+    let props = map(value)?;
+    if props.is_empty() {
+        return Err(invalid(id, "Empty piping properties"));
+    }
+    let mut diameter = false;
+    for (key, value) in props {
+        let value = value
+            .as_str()
+            .ok_or_else(|| invalid(id, "Expected piping property text"))?;
+        let valid = match key.as_str() {
+            "NominalDiameterNumericalValueRepresentation"
+            | "NominalDiameterTypeRepresentation"
+            | "NominalDiameterRepresentation"
+            | "NominalDiameterStandard" => {
+                diameter = true;
+                continue;
+            }
+            "FluidCode" | "PipingClassCode" | "SegmentNumber" | "InsulationType" if segment => {
+                (1..=128).contains(&value.len())
+                    && value.trim() == value
+                    && value.bytes().all(|b| (32..=126).contains(&b))
+            }
+            "PrimarySecondaryPipingNetworkSegment" if segment => matches!(
+                value.strip_prefix(
+                    "Plant/Enumerations.PrimarySecondaryPipingNetworkSegmentClassification."
+                ),
+                Some("PrimaryPipingNetworkSegment" | "SecondaryPipingNetworkSegment")
+            ),
+            _ => false,
+        };
+        if !valid {
+            return Err(invalid(id, "Invalid piping property"));
+        }
+    }
+    if diameter && !valid_diameter(props) {
+        return Err(invalid(id, "Incomplete or inconsistent nominal diameter"));
+    }
+    Ok(())
+}
+
 /// The identity overlay references existing sockets and physical lines. Never
 /// infer replacement IDs after topology edits: a dangling binding rejects the edit.
 fn check_piping_identity(p: &Value, objects: &Value, identity: &Value) -> Result<()> {
@@ -140,7 +204,11 @@ fn check_piping_identity(p: &Value, objects: &Value, identity: &Value) -> Result
         let port = text(node, "port")?;
         let obj = field(objects, object)?;
         let ports = field(obj, "ports")?.as_array().ok_or(Error::Structure)?;
-        if map(node)?.len() != 2
+        let properties = map(node)?.get("properties");
+        if let Some(props) = properties {
+            check_piping_properties(id, props, false)?;
+        }
+        if map(node)?.len() != 2 + usize::from(properties.is_some())
             || object.is_empty()
             || port.is_empty()
             || matches!(
@@ -170,7 +238,11 @@ fn check_piping_identity(p: &Value, objects: &Value, identity: &Value) -> Result
             }
             _ => return Err(invalid(id, "Invalid source connection count")),
         };
-        if map(segment)?.len() != expected
+        let properties = map(segment)?.get("properties");
+        if let Some(props) = properties {
+            check_piping_properties(id, props, true)?;
+        }
+        if map(segment)?.len() != expected + usize::from(properties.is_some())
             || stream.is_empty()
             || stream == "mount"
             || !map(field(p, "streams")?)?.contains_key(stream)
@@ -677,12 +749,12 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
     let id = ObjectId(k);
     if matches!(
         text(cmd, "op")?,
-        "define_loop" | "rename_loop" | "remove_loop" | "set_loops"
+        "define_loop" | "rename_loop" | "remove_loop" | "set_loops" | "update_piping"
     ) && map(cmd)?
         .keys()
         .any(|key| !matches!(key.as_str(), "op" | "id" | "value"))
     {
-        return Err(invalid(k, "Unexpected loop command option"));
+        return Err(invalid(k, "Unexpected command option"));
     }
     match text(cmd, "op")? {
         "remove_inline" => {
@@ -694,6 +766,26 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
     }
     let graph = Graph::read(p)?;
     match text(cmd, "op")? {
+        "update_piping" => {
+            let updates = map(field(cmd, "value")?)?;
+            if updates.is_empty() {
+                return Err(invalid(k, "Empty piping property update"));
+            }
+            let table = if map(field(field(p, "pipingIdentity")?, "nodes")?)?.contains_key(k) {
+                "nodes"
+            } else {
+                "segments"
+            };
+            let record = mutable(p, &["pipingIdentity", table, k])?;
+            let props = record
+                .entry("properties".into())
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Value::Object(fields) = props {
+                fields.extend(updates.clone());
+                return Ok(());
+            }
+            return Err(Error::Structure);
+        }
         "define_loop" | "rename_loop" => {
             let value = field(cmd, "value")?;
             valid_tag(value)?;

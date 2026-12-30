@@ -234,6 +234,17 @@ def _dexpi(plant, records, token):
             ET.SubElement(parent, "Data", property=key), "String"
         ).text = value
 
+    def properties(parent, record):
+        for name, value in sorted(record.get("properties", {}).items()):
+            if name in _piping.REFERENCES:
+                ET.SubElement(
+                    ET.SubElement(parent, "Data", property=name),
+                    "DataReference",
+                    data=value,
+                )
+            else:
+                data(parent, name, value)
+
     eng = ET.SubElement(root, "Object", type="Core/EngineeringModel")
     ET.SubElement(ET.SubElement(eng, "Data", property="ExportDateTime"), "Undefined")
     for field, value in [
@@ -384,6 +395,8 @@ def _dexpi(plant, records, token):
             "Piping.PipingNetworkSegment",
             sid or "line_" + uid(lid),
         )
+        if sid:
+            properties(seg, groups[sid])
         for pipe in chain:
             connection = (
                 obj(seg, "Connections", "Piping.Pipe", "line_" + uid(pipe["id"]))
@@ -421,7 +434,8 @@ def _dexpi(plant, records, token):
         key, _ = socket
         if key not in objects:
             raise ValueError(f"DEXPI_UNSUPPORTED: node owner {key}")
-        obj(objects[key], "Nodes", "Piping.PipingNode", sockets[socket])
+        row = obj(objects[key], "Nodes", "Piping.PipingNode", sockets[socket])
+        properties(row, identity["nodes"][sockets[socket]])
     raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     ET.fromstring(raw)
     return raw
@@ -525,10 +539,13 @@ def _standalone(plant, fmt):
     top.add("pipingIdentity")
     if fmt != "dexpi":
         for table, entries in plant.get("pipingIdentity", {}).items():
-            for key in entries:
-                fields[f"/pipingIdentity/{table}/{key}"] = (
-                    "source piping identity requires JSON"
-                )
+            for key, record in entries.items():
+                path = f"/pipingIdentity/{table}/{key}"
+                fields[path] = "source piping identity requires JSON"
+                for name in record.get("properties", {}):
+                    fields[f"{path}/properties/{name}"] = (
+                        "piping property requires JSON"
+                    )
     unmapped("", plant, top | {"history", "refs"})
     for key in ("history", "refs"):
         if plant.get(key):

@@ -18,6 +18,57 @@ class PipingExchange(unittest.TestCase):
         self.out = Path(tmp.name)
         self.xml = self.out / "drawing.dexpi.xml"
 
+    def test_edit_piping_class(self):
+        original = model()
+        d, key = original.edit(
+            "update_piping", "S", {"FluidCode": "A&B", "PipingClassCode": "C1"}
+        )
+        self.assertEqual(key, "S")
+        changed, _ = d.edit("update_piping", "S", {"PipingClassCode": "C2"})
+        inspect_drawing(changed.plant, d.plant)
+        self.assertEqual(changed.piping_records(), original.piping_records())
+        standard = "Plant/Enumerations.NominalDiameterStandardClassification.Iso6708ObjectDn800"
+        changed, _ = changed.edit(
+            "update_piping",
+            "N.out",
+            {
+                "NominalDiameterNumericalValueRepresentation": "800",
+                "NominalDiameterTypeRepresentation": "DN",
+                "NominalDiameterRepresentation": "DN 800",
+                "NominalDiameterStandard": standard,
+            },
+        )
+        first, second = changed.piping_records(include_properties=True)
+        self.assertEqual(
+            first["sourceNodeProperties"]["NominalDiameterStandard"], standard
+        )
+        self.assertEqual(first["targetNodeProperties"], {})
+        first["segmentProperties"].clear()
+        self.assertEqual(second["segmentProperties"]["PipingClassCode"], "C2")
+        report = export_drawing(changed, self.out, formats=["csv", "dexpi"])
+        for field in (
+            "nodes/N.out/properties/NominalDiameterStandard",
+            "segments/S/properties/PipingClassCode",
+        ):
+            self.assertIn("/pipingIdentity/" + field, report["losses"]["csv"])
+            self.assertNotIn("/pipingIdentity/" + field, report["losses"]["dexpi"])
+        self.assertEqual(
+            ET.parse(self.xml)
+            .find(
+                ".//Object[@id='N.out']/Data[@property='NominalDiameterStandard']/DataReference"
+            )
+            .get("data"),
+            standard,
+        )
+        segment = ET.parse(self.xml).find(".//Object[@id='S']")
+        self.assertEqual(segment.findtext("Data[@property='FluidCode']/String"), "A&B")
+        self.assertEqual(
+            segment.findtext("Data[@property='PipingClassCode']/String"), "C2"
+        )
+        self.assertEqual(open_drawing(self.xml).plant, changed.plant)
+        with self.assertRaisesRegex(ValueError, "removed"):
+            inspect_drawing(original.plant, changed.plant)
+
     def test_segment_members(self):
         d = model()
         for drawing in (

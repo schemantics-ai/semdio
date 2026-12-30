@@ -241,3 +241,54 @@ from the repository root. Add `--dexpi PATH_TO_XSD` for schema checks.
 PYTHONPATH=python uv run --no-project --python 3.12 --with pydexpi==2.3.0 \
   python tools/check_piping_exchange.py
 ```
+
+### Edit and extract piping properties
+
+Continue the example above to add a class and fluid code, change just the
+class and extract the updated line list.
+
+```python
+rated, _ = edited.edit("update_piping", "Segment1", {
+    "PipingClassCode": "C1", "FluidCode": "W"
+})
+revised, _ = rated.edit("update_piping", "Segment1", {"PipingClassCode": "C2"})
+row, = revised.piping_records(include_properties=True)
+assert row["segmentProperties"] == {"PipingClassCode": "C2", "FluidCode": "W"}
+```
+
+An update targets one node or segment ID. The command merges a nonempty
+map and validates the result before the next command runs. A failed
+transaction leaves the input unchanged. Returned rows include detached
+copies of the segment and both node property maps. Missing maps yield
+empty dictionaries. Unused sockets have no pipe row.
+
+The optional `properties` map uses [DEXPI names](industrial-coverage.md).
+A DN needs four consistent fields in the same revision. The example below
+changes the source node only. Adjacent sizes are never inferred.
+
+```python
+sized, _ = revised.edit("update_piping", "Node1", {
+    "NominalDiameterNumericalValueRepresentation": "50",
+    "NominalDiameterTypeRepresentation": "DN",
+    "NominalDiameterRepresentation": "DN 50",
+    "NominalDiameterStandard":
+        "Plant/Enumerations.NominalDiameterStandardClassification.Din2448ObjectDn50",
+})
+assert sized.piping_records(include_properties=True)[0]["sourceNodeProperties"][
+    "NominalDiameterRepresentation"
+] == "DN 50"
+```
+
+The supported enumeration subset comes from pyDEXPI 2.3.0. It includes
+12 DIN 2448 and 26 ISO 6708 DN entries. Segment codes accept 1 to 128
+printable ASCII characters without leading or trailing spaces. Primary
+and secondary classification use the full DEXPI enumeration references.
+Validation checks representation consistency. Material selection, size
+compatibility and design suitability still require engineering review.
+
+The [external probe](../tools/check_piping_exchange.py) distributes the
+38 entries over 48 synthetic equipment and inline component pairs. It
+checks 25 values per file at export, after a class edit, move and retags,
+and after pyDEXPI changes the line number and saves the file. These are
+144 documents with one shared topology. The probe does not test every
+combination of size and equipment.

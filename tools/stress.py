@@ -129,9 +129,21 @@ def run(proc, number, seed, *, vary_geometry=False):
                 "Supply",
                 start_offset=[25, 0],
             )
+            dn = ("25", "50", "80")[n % 3]
+            diameter = {
+                "NominalDiameterNumericalValueRepresentation": dn,
+                "NominalDiameterTypeRepresentation": "DN",
+                "NominalDiameterRepresentation": "DN " + dn,
+                "NominalDiameterStandard": "Plant/Enumerations.NominalDiameterStandardClassification.Din2448ObjectDn"
+                + dn,
+            }
             d = d.with_piping_identity(
                 {
-                    "Source": {"object": "valve", "port": "out"},
+                    "Source": {
+                        "object": "valve",
+                        "port": "out",
+                        "properties": diameter,
+                    },
                     "Target": {"object": "isolation", "port": "in"},
                 },
                 {
@@ -139,6 +151,11 @@ def run(proc, number, seed, *, vary_geometry=False):
                         "stream": "stream_0",
                         "lines": ["outlet"],
                         "sourceCount": 1,
+                        "properties": {
+                            **diameter,
+                            "PipingClassCode": f"C{n}",
+                            "SegmentNumber": f"S{n}",
+                        },
                     }
                 },
             )

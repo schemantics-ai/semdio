@@ -62,6 +62,22 @@ GAPS = {
 }
 
 
+DIAMETER = {
+    "NominalDiameterNumericalValueRepresentation",
+    "NominalDiameterRepresentation",
+    "NominalDiameterStandard",
+    "NominalDiameterTypeRepresentation",
+}
+SEGMENT_FIELDS = DIAMETER | {
+    "FluidCode",
+    "PipingClassCode",
+    "SegmentNumber",
+    "InsulationType",
+    "PrimarySecondaryPipingNetworkSegment",
+}
+ENUMS = {"NominalDiameterStandard", "PrimarySecondaryPipingNetworkSegment"}
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -73,6 +89,40 @@ def kind(obj):
 
 def field(obj, key):
     return obj.findtext(f"Data[@property='{key}']/String")
+
+
+def properties(obj, allowed):
+    result = {}
+    for data in obj.findall("Data"):
+        name = data.get("property")
+        if name not in allowed:
+            continue
+        require(name not in result and len(data) == 1, f"Ambiguous property {name}")
+        value = data[0]
+        if name in ENUMS:
+            require(value.tag == "DataReference", f"Expected enum {name}")
+            result[name] = value.get("data")
+        else:
+            require(value.tag == "String", f"Expected string {name}")
+            result[name] = value.text
+        require(result[name], f"Missing value for {name}")
+    require(DIAMETER <= result.keys(), "Incomplete reference diameter")
+    return result
+
+
+def verify_properties(obj, record, row):
+    # Re-read every simple property directly, independently of the projection allowlist.
+    expected = {}
+    for data in obj.findall("Data"):
+        name = data.attrib["property"]
+        if name == "InsulationThickness":
+            continue
+        ref = data.find("DataReference")
+        expected[name] = (
+            ref.attrib["data"] if ref is not None else data.findtext("String")
+        )
+    require(record.get("properties") == expected, f"Property mismatch on {row['id']}")
+    row["checked_fields"] = sorted(expected)
 
 
 def objects(obj):
@@ -218,7 +268,11 @@ def project(nodes, parents, rows):
                 else ["in", "out", "branch"][j]
             )
             if uid and socket:
-                ports[uid] = {"object": key, "port": socket}
+                ports[uid] = {
+                    "object": key,
+                    "port": socket,
+                    "properties": properties(node, DIAMETER),
+                }
     for o in nodes:
         if kind(o) != "Pipe":
             continue
@@ -239,6 +293,7 @@ def project(nodes, parents, rows):
             segment,
             {
                 "stream": gid,
+                "properties": properties(parents[o], SEGMENT_FIELDS),
                 "lines": [],
                 "sourceCount": len(
                     parents[o].findall("Components[@property='Connections']/Object")
@@ -272,6 +327,7 @@ def verify_piping(d, original, rows):
         if not row["projected"]:
             continue
         if row["role"] == "PipingNode":
+            verify_properties(original[key], registry["nodes"][key], row)
             require(
                 registry["nodes"][key]["object"] == row["parent"], "Wrong node owner"
             )
@@ -287,6 +343,7 @@ def verify_piping(d, original, rows):
                 }
             )
         if row["role"] == "PipingNetworkSegment":
+            verify_properties(original[key], registry["segments"][key], row)
             connections = original[key].findall(
                 "Components[@property='Connections']/Object"
             )
@@ -333,6 +390,44 @@ def piping_controls(d, original, rows):
         else:
             raise ValueError("Missed swapped " + table)
 
+    # All changes below satisfy the property schema. Compare with the source
+    # to catch substitution of a different valid value or loss of an optional one.
+    registry = d.plant["pipingIdentity"]
+    segment = registry["segments"]["PipingNetworkSegment2"]["properties"]
+    insulated = registry["segments"]["PipingNetworkSegment19"]["properties"]
+    for table, key, replacement in (
+        ("nodes", "PipingNode6", registry["nodes"]["PipingNode15"]["properties"]),
+        ("segments", "PipingNetworkSegment2", {**segment, "FluidCode": "MNc"}),
+        (
+            "segments",
+            "PipingNetworkSegment2",
+            {
+                **segment,
+                "PrimarySecondaryPipingNetworkSegment": (
+                    "Plant/Enumerations.PrimarySecondaryPipingNetworkSegmentClassification."
+                    "SecondaryPipingNetworkSegment"
+                ),
+            },
+        ),
+        (
+            "segments",
+            "PipingNetworkSegment19",
+            {k: v for k, v in insulated.items() if k != "InsulationType"},
+        ),
+    ):
+        damaged = deepcopy(d.plant)
+        damaged["pipingIdentity"][table][key]["properties"] = replacement
+        changed = Drawing.from_json(json.dumps(damaged))
+        try:
+            verify_piping(changed, original, rows)
+        except ValueError as exc:
+            require(
+                str(exc) == f"Property mismatch on {key}",
+                "Wrong property control failure",
+            )
+        else:
+            raise ValueError(f"Missed changed properties on {key}")
+
 
 def verify_projection(d, checked, original, rows, *, edited=False):
     verify_piping(d, original, rows)
@@ -344,9 +439,9 @@ def verify_projection(d, checked, original, rows, *, edited=False):
             row["pipe_endpoint"] = any(
                 key in (r["sourceNode"], r["targetNode"]) for r in records
             )
-            row["basis"] = "Node owner and socket retained"
+            row["basis"] = "Node owner, socket and nominal diameter retained"
         if row["role"] == "PipingNetworkSegment":
-            row["basis"] = "Stream and projected pipe IDs only"
+            row["basis"] = "Stream, projected pipe IDs and selected properties retained"
         if label:
             source = field(original[key], label)
             if edited and key == "CentrifugalPump1":
@@ -380,11 +475,14 @@ def exercise(d, checked, nodes, rows):
         row["projected"] = key in checked
     verify_projection(reopened, checked, original, rows)
     piping_controls(reopened, original, rows)
-    moved = reopened.transaction(
-        [
-            {"id": "CentrifugalPump1", "op": "rename", "value": "P-NEW"},
-            {"id": "CentrifugalPump1", "op": "move", "value": [120, 160]},
-        ]
+    renamed = reopened.transaction(
+        [{"id": "CentrifugalPump1", "op": "rename", "value": "P-NEW"}]
+    )
+    renamed = Drawing.from_json(json.dumps(renamed.plant))
+    verify_projection(renamed, checked, original, rows, edited=True)
+    require(renamed.route("Pipe2") == d.route("Pipe2"), "Rename changed route")
+    moved = renamed.transaction(
+        [{"id": "CentrifugalPump1", "op": "move", "value": [120, 160]}]
     )
     again = Drawing.from_json(json.dumps(moved.plant))
     require(
@@ -399,6 +497,32 @@ def exercise(d, checked, nodes, rows):
         "Changed piping registry",
     )
     inspect_drawing(again.plant, baseline=d.plant)
+    # Change one class at a time, including members of partial projections.
+    # Every other property and every connection must survive unchanged.
+    before = again.piping_records(include_properties=True)
+    for sid in again.plant["pipingIdentity"]["segments"]:
+        changed, _ = again.edit("update_piping", sid, {"PipingClassCode": "TEST-CLASS"})
+        saved = Drawing.from_json(json.dumps(changed.plant))
+        inspect_drawing(saved.plant, baseline=again.plant)
+        expected = deepcopy(before)
+        touched = 0
+        for row in expected:
+            if row["segment"] == sid:
+                require(
+                    row["segmentProperties"]["PipingClassCode"]
+                    == field(original[sid], "PipingClassCode"),
+                    "Wrong input class",
+                )
+                row["segmentProperties"]["PipingClassCode"] = "TEST-CLASS"
+                touched += 1
+        require(
+            touched and saved.piping_records(include_properties=True) == expected,
+            "Wrong class edit scope",
+        )
+        require(
+            again.piping_records(include_properties=True) == before,
+            "Changed original class",
+        )
     damaged = deepcopy(d.plant)
     damaged["sheets"]["D01"]["Nozzle2"][0] += 1
     try:
@@ -469,6 +593,14 @@ def check(path):
         "partial_connections": sum(
             r.get("partial_connections", False) for r in rows.values()
         ),
+        "node_fields": sum(
+            len(r["checked_fields"]) for r in rows.values() if r["role"] == "PipingNode"
+        ),
+        "segment_fields": sum(
+            len(r["checked_fields"])
+            for r in rows.values()
+            if r["role"] == "PipingNetworkSegment"
+        ),
         "checked_fields": sum(len(r["checked_fields"]) for r in rows.values()),
         "checked_refs": sum(
             len(r.get("checked_references", [])) for r in rows.values()
@@ -476,7 +608,7 @@ def check(path):
     }
     require(
         tuple(counts.values())
-        == (214, 38, 204, 781, 234, 120, 14, 49, 34, 14, 5, 31, 68),
+        == (214, 38, 204, 781, 234, 120, 14, 49, 34, 14, 5, 196, 114, 341, 68),
         f"Unexpected reference inventory {counts}",
     )
     return {
