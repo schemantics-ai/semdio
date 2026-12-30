@@ -15,6 +15,7 @@ from semdio.editable import VALVES, _loop_tag, _ordered, _point
 from semdio.library import SYMBOLS
 from semdio.rules import _identifier
 from semdio_render import export, scene_geometry
+from sheet_registers import temporary
 from symbol_json import parse_shapes
 
 _ALIASES = {
@@ -178,6 +179,29 @@ def _contact_binding(d, key):
         owner,
         objects[owner]["kind"] if owner else None,
     ]
+
+
+def _socket(d, uid, offset, side):
+    part = d.parts[uid]
+    if part["group"] == "junction":
+        return uid, side
+    if part["group"] == "nozzle":
+        return part["owner"], tuple(part["offset"])
+    return uid, tuple(offset)
+
+
+def _pending_sockets(d):
+    sockets = {}
+    for record in d.plant.get("pending", []):
+        if record.get("mode") != "pipe":
+            continue
+        for end in ("start", "end"):
+            uid, side = record[end]
+            part = d.parts[uid]
+            x, y = _SIDES[side]
+            offset = (x * part.get("width", 0) / 2, y * part.get("height", 0) / 2)
+            sockets.setdefault(_socket(d, uid, offset, side), set()).add(record["line"])
+    return sockets
 
 
 def _nozzle_binding(d, uid):
@@ -832,14 +856,14 @@ class Sheet:
         version = plant.pop("connectionReviewVersion", None)
         if version is not None and (
             type(version) is not int
-            or version not in (1, 2)
+            or version not in (1, 2, 3)
             or "connectionReview" not in plant
         ):
             raise ValueError("Invalid connectionReviewVersion")
         if "connectionReview" in plant:
             # Always derive flags from the graph. Legacy files recorded fewer checks.
             saved = plant.pop("connectionReview")
-            current = sheet._connection_issues()
+            current = sheet._connection_issues(legacy_tags=version in (1, 2))
             if version == 1:
                 current = [r for r in current if r["code"] != "INFERRED_ENDPOINT"]
             older = [
@@ -891,7 +915,7 @@ class Sheet:
         model_data = dict(self.drawing.plant)
         if review := self._connection_issues():
             model_data["connectionReview"] = review
-            model_data["connectionReviewVersion"] = 2
+            model_data["connectionReviewVersion"] = 3
         Path(model).write_text(
             json.dumps(model_data, allow_nan=False), encoding="utf-8"
         )
@@ -985,11 +1009,28 @@ class Sheet:
         _check_extensions(self.drawing)
         return self._connection_issues()
 
-    def _connection_issues(self):
+    def _connection_issues(self, *, legacy_tags=False):
         issues = []
+        sockets = {} if legacy_tags else _pending_sockets(self.drawing)
         for link in self.drawing.connections():
             roles = {self.drawing.parts[link[k]]["group"] for k in ("start", "end")}
             edge = self.drawing.plant["lines"][link["id"]]
+            if sockets and link["mode"] == "pipe":
+                conflicts = set()
+                for end, name in (("start", "sourceName"), ("end", "targetName")):
+                    route = edge["route"]
+                    socket = _socket(
+                        self.drawing, link[end], route[end], route.get(name)
+                    )
+                    conflicts.update(sockets.get(socket, ()))
+                if conflicts:
+                    issues.append(
+                        {
+                            "code": "PENDING_SOCKET",
+                            "line": link["id"],
+                            "proposals": sorted(conflicts),
+                        }
+                    )
             for source, entry in (
                 ("route", edge.get("route", {})),
                 ("group", self.drawing.groups[link["group"]]),
@@ -1009,9 +1050,13 @@ class Sheet:
                     if key is None:
                         continue
                     meta = self.drawing.parts[key]
-                    if meta.get("resolution") == "unresolved" or meta[
-                        "tag"
-                    ].strip().upper().startswith("TMP"):
+                    tag = meta["tag"]
+                    placeholder = (
+                        tag.strip().upper().startswith("TMP")
+                        if legacy_tags
+                        else temporary(tag)
+                    )
+                    if meta.get("resolution") == "unresolved" or placeholder:
                         issues.append(
                             {
                                 "code": "UNRESOLVED_ENDPOINT",

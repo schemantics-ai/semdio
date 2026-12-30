@@ -35,6 +35,26 @@ assert s.trace("i", mode="signal")["segments"] == ["wire"]
 - Tracing follows recorded segments in either direction, one medium at a time. Start at a specific nozzle. It does not cross a tank internally or infer process flow, valve state or signal direction.
 - Pending proposals never participate in tracing. For disputed segments, request `s.trace("i", mode="signal", include_review=True)` and keep its review list alongside the result.
 
+## Identity and competing connections
+
+The register holds duplicate labels within each asset class, loop register
+and line mode. Instrument identity includes the recorded function, so PI 01
+and LI 01 can coexist. Comparisons normalize Unicode, case, spacing and
+common dash variants. All original text and IDs remain available. Labels
+beginning with a question mark or TMP are provisional.
+
+A duplicate object label also holds dependent members and groups. Tracing
+by object ID keeps distinct recorded paths separate. It never joins assets
+by label. A group with no recorded segments appears under review with
+`NO_SEGMENTS`. A declared empty loop remains an explicit loop.
+
+A pending pipe that competes for a recorded pipe socket creates a
+`PENDING_SOCKET` warning on the recorded segment. Inspect the proposal IDs
+with `sheet.review_connections()`. The proposal itself stays out of traces.
+A different side on the same valve does not compete. Signal fan-out uses
+separate rules. This check only compares declared sockets, without guessing
+connections from nearby drawing coordinates.
+
 ## Review before handoff
 
 Use `s.connections(include_review=True)` to see declared, disputed and medium-checked rows. A row with no flags is a recorded assertion. These checks cannot establish completeness or correctness against an unseen source.

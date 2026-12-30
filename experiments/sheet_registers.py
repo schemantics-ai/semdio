@@ -3,6 +3,19 @@
 from collections import defaultdict
 from copy import deepcopy
 
+from semdio.review import _tag_key
+
+
+def temporary(tag):
+    return _tag_key(tag).startswith(("TMP", "?"))
+
+
+def _duplicates(entries):
+    ids = defaultdict(set)
+    for key, identity in entries:
+        ids[identity].add(key)
+    return {key for bucket in ids.values() if len(bucket) > 1 for key in bucket}
+
 
 def registers(sheet):
     """Separate explicit assets, inferred identities and lines needing review."""
@@ -20,6 +33,7 @@ def registers(sheet):
     )
     reasons_by_id = defaultdict(list)
     rows = []
+    identities = []
     for key, meta in sorted(d.parts.items()):
         group = meta["group"]
         tag = sheet[key].tag
@@ -29,6 +43,12 @@ def registers(sheet):
                 row[field] = deepcopy(meta[field])
         primary_element = group == "fitting" and meta.get("function") == "FE"
         rows.append((key, row, primary_element))
+        if tag and (group in categories or primary_element):
+            role = "instrument" if primary_element else group
+            function = (
+                _tag_key(meta.get("function", "")) if role == "instrument" else ""
+            )
+            identities.append((key, (role, function, _tag_key(tag))))
         if meta.get("pending"):
             reasons_by_id[key].append("PENDING")
         if "contactReview" in meta:
@@ -38,7 +58,7 @@ def registers(sheet):
             "unresolved",
         ):
             reasons_by_id[key].append("CHECK_RESOLUTION")
-        if tag and tag.strip().upper().startswith("TMP"):
+        if tag and temporary(tag):
             reasons_by_id[key].append("TEMPORARY_TAG")
         if group == "nozzle" and meta.get("sourceTag") != tag:
             row["derivedTag"] = tag
@@ -48,6 +68,8 @@ def registers(sheet):
             reasons_by_id[key].append("CHECK_NOZZLE_TAG")
         if (group in categories or primary_element) and not tag:
             reasons_by_id[key].append("MISSING_TAG")
+    for key in _duplicates(identities):
+        reasons_by_id[key].append("DUPLICATE_TAG")
     # A nozzle or actuator depends on its owner regardless of ID sort order.
     for key, row, _ in rows:
         if row.get("owner") in reasons_by_id:
@@ -62,20 +84,30 @@ def registers(sheet):
             result[categories.get(row["group"], "other")].append(row)
             if primary_element:
                 result["instruments"].append(deepcopy(row))
-    for loop in d.loop_records():
-        if (
-            not loop["tag"]
-            or loop["tag"].strip().upper().startswith("TMP")
-            or held.intersection(loop["members"])
-        ):
-            result["review"].append({"type": "loop", "item": loop})
+    loops = d.loop_records()
+    duplicate_loops = _duplicates(
+        (r["id"], _tag_key(r["tag"])) for r in loops if r["tag"]
+    )
+    for loop in loops:
+        reasons = []
+        if not loop["tag"] or temporary(loop["tag"]):
+            reasons.append("CHECK_LOOP_TAG")
+        if loop["id"] in duplicate_loops:
+            reasons.append("DUPLICATE_TAG")
+        if held.intersection(loop["members"]):
+            reasons.append("CHECK_MEMBERS")
+        if reasons:
+            result["review"].append({"type": "loop", "item": loop, "reasons": reasons})
         else:
             result["loops"].append(loop)
     groups = defaultdict(list)
     for edge in links:
         groups[edge["group"]].append(edge)
-    for key, edges in sorted(groups.items()):
-        group = d.groups[key]
+    duplicate_groups = _duplicates(
+        (uid, (g["mode"], _tag_key(g["tag"]))) for uid, g in d.groups.items()
+    )
+    for key, group in sorted(d.groups.items()):
+        edges = groups[key]
         item = {
             "id": key,
             "tag": group["tag"],
@@ -83,9 +115,11 @@ def registers(sheet):
             "segments": sorted(edges, key=lambda r: r["id"]),
         }
         reasons = []
-        if group["tag"].strip() == key or group["tag"].strip().upper().startswith(
-            "TMP"
-        ):
+        if not edges:
+            reasons.append("NO_SEGMENTS")
+        if key in duplicate_groups:
+            reasons.append("DUPLICATE_TAG")
+        if _tag_key(group["tag"]) == _tag_key(key) or temporary(group["tag"]):
             reasons.append("CHECK_GROUP_TAG")
         if any(e["review"] for e in edges):
             reasons.append("CHECK_SEGMENTS")
