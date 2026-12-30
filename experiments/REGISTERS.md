@@ -43,6 +43,10 @@ Only supply a nozzle tag when the source explicitly gives the full owner-qualifi
 
 When source evidence confirms an existing medium, use `s.verify_medium("wire", "signal", reviewer="engineer", evidence="approved instrument schedule, row 8")`. The caller supplies the evidence. Semdio validates the binding to the current line, mode and contacts. It cannot authenticate the source. This operation cannot change the medium, clear route warnings, or approve a pending proposal.
 
+A medium check follows the same line through moves and display tag edits. It binds the stream IDs, line medium, local port contacts, endpoint kinds and functions, and mounted component names and ownership. Changing a nozzle name, moving it to another owner or substituting a different component kind invalidates the check. The check does not certify the route shape, the underlying drawing pixels or the current asset tag.
+
+Sheet.load keeps older contact-only checks as `legacyMediumReview` history and flags the line with `RECHECK_LEGACY_MEDIUM`. It stays out of ordinary traces and line lists until a reviewer checks the source again. Inconsistent records are rejected. This is an experimental Sheet convention.
+
 Sheet JSON includes derived connectionReview records where needed. DXF carries SEMDIO_REVIEW XDATA on flagged lines. Use strict=True on write or export to stop when a connection is flagged. Inspect pending and the register review list separately. Low-level Drawing APIs expose the raw graph and do not enforce these experimental Sheet filters.
 
 [Optional signal checks against a registered source image](SOURCE_REVIEW.md) produce a separate candidate view for review.

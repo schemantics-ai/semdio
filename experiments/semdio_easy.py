@@ -166,7 +166,21 @@ def _validate_profile(part):
     geometry(part["profile"], part["width"], part["height"], part.get("head"))
 
 
-def _medium_binding(uid, line):
+def _contact_binding(d, key):
+    part = d.parts[key]
+    owner = part.get("owner")
+    objects = d.plant["objects"]
+    return [
+        objects[key]["kind"],
+        part["group"],
+        part.get("function"),
+        part.get("name"),
+        owner,
+        objects[owner]["kind"] if owner else None,
+    ]
+
+
+def _medium_binding(d, uid, line):
     return [
         uid,
         line["mode"],
@@ -178,10 +192,16 @@ def _medium_binding(uid, line):
             deepcopy(line["route"].get(key))
             for key in ("start", "end", "sourceName", "targetName")
         ],
+        {
+            "streams": list(line["streams"]),
+            "medium": line["medium"],
+            "source": _contact_binding(d, line["start"]),
+            "target": _contact_binding(d, line["end"]),
+        },
     ]
 
 
-def _check_extensions(d):
+def _check_extensions(d, *, legacy=None):
     """Validate facade-specific review records outside the core schema."""
     check_contacts(d)
     size = _size(d.plant["sheetSize"]) if "sheetSize" in d.plant else None
@@ -235,13 +255,17 @@ def _check_extensions(d):
             if "route" not in line:
                 raise ValueError("A mount cannot carry medium review")
             record = line["mediumReview"]
+            expected = _medium_binding(d, uid, line)
             if (
                 not isinstance(record, dict)
                 or set(record) != {"binding", "evidence", "reviewer"}
                 or not _loop_tag(record["reviewer"])
                 or not _loop_tag(record["evidence"])
-                or record["binding"] != _medium_binding(uid, line)
             ):
+                raise ValueError(f"Invalid or stale medium review for {uid}")
+            if legacy is not None and record["binding"] == expected[:-1]:
+                legacy.append(uid)
+            elif record["binding"] != expected:
                 raise ValueError(f"Invalid or stale medium review for {uid}")
         if "crossbar" in line.get("route", {}):
             _crossbar(line["mode"], line["route"]["crossbar"])
@@ -501,7 +525,7 @@ class Sheet:
         _check_extensions(self.drawing)
         scene = scene_geometry(self.drawing, **_artwork(self.drawing))
         issues = {}
-        for row in self.review_connections():
+        for row in self._connection_issues():
             issues.setdefault(row["line"], []).append(row)
         for item in scene["connections"]:
             if item["id"] in issues:
@@ -779,7 +803,8 @@ class Sheet:
     def load(cls, model="model.json"):
         sheet = cls()
         sheet.drawing = Drawing.from_json(Path(model).read_text(encoding="utf-8"))
-        _check_extensions(sheet.drawing)
+        legacy = []
+        _check_extensions(sheet.drawing, legacy=legacy)
         _artwork(sheet.drawing)
         plant = sheet.drawing.plant
         version = plant.pop("connectionReviewVersion", None)
@@ -790,7 +815,7 @@ class Sheet:
         if "connectionReview" in plant:
             # Always derive flags from the graph. Legacy files recorded fewer checks.
             saved = plant.pop("connectionReview")
-            current = sheet.review_connections()
+            current = sheet._connection_issues()
             older = [
                 row
                 for row in current
@@ -798,13 +823,18 @@ class Sheet:
             ]
             if saved != current and not (version is None and older and saved == older):
                 raise ValueError("Stale connectionReview. Recompute from geometry.")
+        # Old reviews omit group and asset identity. Keep the evidence as history
+        # after checking the saved flags under the original interpretation.
+        for uid in legacy:
+            line = plant["lines"][uid]
+            line["legacyMediumReview"] = line.pop("mediumReview")
         return sheet
 
     def _document(self):
         _check_extensions(self.drawing)
         doc = export(self.drawing, **_artwork(self.drawing))
         flags = {}
-        for issue in self.review_connections():
+        for issue in self._connection_issues():
             flags.setdefault(issue["line"], set()).add(issue["code"])
         if flags:
             doc.appids.add("SEMDIO_REVIEW")
@@ -833,7 +863,7 @@ class Sheet:
         self.drawing.validate()
         _check_extensions(self.drawing)
         model_data = dict(self.drawing.plant)
-        if review := self.review_connections():
+        if review := self._connection_issues():
             model_data["connectionReview"] = review
             model_data["connectionReviewVersion"] = 1
         Path(model).write_text(
@@ -847,7 +877,7 @@ class Sheet:
         self.drawing.validate()
         _check_extensions(self.drawing)
         flags = {}
-        for issue in self.review_connections():
+        for issue in self._connection_issues():
             flags.setdefault(issue["line"], []).append(issue)
         rows = []
         for row in self.drawing.connections():
@@ -890,13 +920,18 @@ class Sheet:
         if "mediumReview" in edge:
             raise ValueError("Medium already reviewed")
         edge["mediumReview"] = {
-            "binding": _medium_binding(line, edge),
+            "binding": _medium_binding(self.drawing, line, edge),
             "reviewer": reviewer,
             "evidence": evidence,
         }
 
     def review_connections(self):
         """Report checks that need source evidence beyond structural validity."""
+        self.drawing.validate()
+        _check_extensions(self.drawing)
+        return self._connection_issues()
+
+    def _connection_issues(self):
         issues = []
         for link in self.drawing.connections():
             roles = {self.drawing.parts[link[k]]["group"] for k in ("start", "end")}
@@ -940,7 +975,9 @@ class Sheet:
                 "junction",
                 "valve",
             }
-            if (instrument or mechanical) and "mediumReview" not in edge:
+            if "legacyMediumReview" in edge and "mediumReview" not in edge:
+                issues.append({"code": "RECHECK_LEGACY_MEDIUM", "line": link["id"]})
+            elif (instrument or mechanical) and "mediumReview" not in edge:
                 issues.append(
                     {
                         "code": "VERIFY_INSTRUMENT_MEDIUM"
@@ -970,7 +1007,7 @@ class Sheet:
         )
 
     def _review_export(self, strict):
-        issues = self.review_connections()
+        issues = self._connection_issues()
         if issues:
             detail = ", ".join(f"{row['code']} on {row['line']}" for row in issues)
             if strict:
