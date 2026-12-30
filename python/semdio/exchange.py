@@ -30,7 +30,7 @@ def _geometry(part):
     return x, y, w, h
 
 
-def _csv(folder, records):
+def _csv(folder, records, loop_rows, formats):
     def safe(value):
         if isinstance(value, list):
             return _json(value)
@@ -57,6 +57,8 @@ def _csv(folder, records):
                 or d["tag"].strip().upper().startswith(("TMP", "?"))
                 else "unspecified",
                 d.get("review", ""),
+                d.get("loopIds", []),
+                d.get("positionsValve", ""),
             ]
         )
     cols = [
@@ -84,11 +86,30 @@ def _csv(folder, records):
                 "y",
                 "kind_status",
                 "review_note",
+                "loop_ids",
+                "positions_valve",
             ],
             objects,
         ),
         ("connections", cols, [[e[c] for c in cols] for e in records["connections"]]),
+        (
+            "loops",
+            ["id", "tag", "members", "status", "id_json", "tag_json"],
+            [
+                [
+                    r["id"],
+                    r["tag"],
+                    r["members"],
+                    "unresolved" if r["tag"] is None else "named",
+                    _json(r["id"]),
+                    _json(r["tag"]),
+                ]
+                for r in loop_rows
+            ],
+        ),
     ]:
+        if ("loops" if name == "loops" else "csv") not in formats:
+            continue
         with (folder / (name + ".csv")).open("w", encoding="utf-8", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(header)
@@ -406,6 +427,55 @@ def open_drawing(path):
     return d
 
 
+def _losses(plant, formats, loops):
+    """Known standalone collapses indexed by format and source JSON Pointer."""
+    result = {}
+    for fmt in sorted(formats):
+        fields = {}
+        if fmt == "loops":
+            continue
+        for row in loops:
+            fields["/controlLoops/" + row["id"]] = (
+                "loop definition requires loops.csv or JSON"
+            )
+        for uid, stream in sorted(plant["streams"].items()):
+            if stream.get("drawing", {}).get("labels"):
+                path = "/streams/" + uid.replace("~", "~0").replace("/", "~1")
+                fields[path + "/drawing/labels"] = (
+                    "label placements and leaders require JSON"
+                )
+        for uid, obj in sorted(plant["objects"].items()):
+            group = obj["drawing"]["group"]
+            path = "/objects/" + uid.replace("~", "~0").replace("/", "~1")
+            if fmt in ("dexpi", "proteus"):
+                if obj["kind"] in ("vertical_vessel", "horizontal_vessel"):
+                    fields[path + "/kind"] = "Vessel omits orientation"
+                elif obj["kind"] == "control_valve":
+                    fields[path + "/kind"] = (
+                        "OperatedValve omits the specific control role"
+                    )
+                elif group == "instrument" and fmt == "dexpi":
+                    fields[path + "/kind"] = (
+                        "ProcessInstrumentationFunction omits instrument subtype"
+                    )
+            omitted = {
+                "state",
+                "fieldLayout",
+                "callout",
+                "outline",
+                "shape",
+                "angle",
+                "underlines",
+            }
+            if fmt != "csv":
+                omitted.update(("loopIds", "positionsValve"))
+            for key in sorted(omitted.intersection(obj["drawing"])):
+                fields[path + "/drawing/" + key] = "not mapped as editable data"
+        if fields:
+            result[fmt] = fields
+    return result
+
+
 def _review(plant, formats):
     """Conservatively inventory fields outside the common standalone projection.
 
@@ -437,28 +507,43 @@ def _review(plant, formats):
 
 
 def export_drawing(
-    drawing, directory, formats=("dxf", "dexpi", "svg", "csv"), *, require_reopen=False
+    drawing,
+    directory,
+    formats=("dxf", "dexpi", "svg", "csv"),
+    *,
+    require_reopen=False,
+    reject_known_losses=False,
 ):
     """Publish projections and flag fields that need review outside Semdio.
 
     require_reopen restricts export to formats with a checked JSON companion.
+    reject_known_losses rejects the specific mappings inventoried in losses.
+    Neither option certifies completeness of a standalone file.
     """
     if isinstance(formats, str):
         formats = (formats,)
     formats = set(formats)
-    if not formats or formats - {"dxf", "dexpi", "svg", "csv", "proteus"}:
+    if not formats or formats - {"dxf", "dexpi", "svg", "csv", "proteus", "loops"}:
         raise ValueError("UNSUPPORTED_FORMAT")
     if require_reopen and formats - {"dxf", "dexpi"}:
         raise ValueError("REOPEN_REQUIRES_COMPANION")
     drawing.validate()
     inspect_drawing(drawing.plant)
     plant = json.loads(_json(drawing.plant))
-    records = Drawing(plant).records()
+    snapshot = Drawing(plant)
+    records = snapshot.records()
+    loops = records["loops"]
     token = _sha(_json(plant).encode())
     review = _review(plant, formats)
+    review["losses"] = _losses(plant, formats, loops)
+    if reject_known_losses and review["losses"]:
+        raise ValueError("KNOWN_PROJECTION_LOSS: " + _json(review["losses"]))
     target = Path(directory)
     target.mkdir(parents=True, exist_ok=True)
-    limitations = []
+    limitations = [
+        f"{fmt}: {len(entries)} known field losses. See losses for source paths."
+        for fmt, entries in review["losses"].items()
+    ]
     with TemporaryDirectory(dir=target) as temp:
         stage = Path(temp) / "new"
         backup = Path(temp) / "previous"
@@ -471,10 +556,10 @@ def export_drawing(
             limitations.append(
                 "Proteus 4.1.1 subset: 1 sheet unit = 1 mm, Y up. No symbol artwork, rotation, signals, history or engineering properties."
             )
-        if "csv" in formats:
-            _csv(stage, records)
+        if formats & {"csv", "loops"}:
+            _csv(stage, records, loops, formats)
             limitations.append(
-                "CSV: object and route tables only. Formula-like strings are prefixed with an apostrophe."
+                "CSV: selected registers only. Formula-like strings are prefixed with an apostrophe."
             )
         if "svg" in formats:
             _svg(stage / "drawing.svg", records)

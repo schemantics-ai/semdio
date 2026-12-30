@@ -85,6 +85,96 @@ from `semdio_render` to inspect artwork by ID. Pass `require_artwork=True`
 to `export` to reject schematic fallbacks. This checks the source of each
 symbol. Use a reference drawing to judge visual accuracy.
 
+## Owned labels and leaders
+
+A part's callout uses offsets from its insertion point in sheet axes. Moving
+the part moves both the bubble and every leader vertex. Use `fieldLayout`
+to place one or more display fields in the bubble. A line group's label
+can explicitly select its current tag and use fixed sheet coordinates.
+
+```python
+drawing.parts["v"]["callout"] = {
+    "offset": [36, -12], "width": 24,
+    "leader": [[0, 0], [12, -12], [24, -12]],
+}
+drawing.parts["v"]["displayFields"] = [drawing.parts["v"]["tag"]]
+drawing.parts["v"]["fieldLayout"] = [[36, -12, 5, 0]]
+drawing.groups["feed"]["labels"] = [{
+    "field": "tag", "position": [79, 12], "height": 4, "angle": 0,
+    "leader": [[79, 17], [79, 31]],
+}]
+```
+
+Use `edit("rename", "feed", "Return")` to refresh the line label. The
+example above keeps its position and leader fixed on the sheet. Review
+those coordinates after path edits. A callout needs a positive diameter
+and a finite offset. Leaders require at least two finite points when present.
+
+To follow a route, identify a line belonging to the group. For example,
+if `feed` contains the line `pipe1`, this label follows the point one
+quarter of the way along that line.
+
+```python
+drawing.groups["feed"]["labels"] = [{
+    "field": "tag", "height": 4,
+    "routeAnchor": {"line": "pipe1", "fraction": 0.25},
+    "position": [2, -10], "leader": [[2, -6], [0, 0]],
+}]
+```
+
+The exporter measures the current path from start to end, including bends.
+Fractions 0 and 1 select the respective endpoints. A zero-length route
+uses its single point. The label position and optional leader vertices
+are offsets in sheet axes from that anchor. End the leader at `[0, 0]`.
+The saved drawing retains the offsets across moves and route edits.
+The anchor is tied to one line ID. It does not track a physical point
+across a split into two lines or avoid overlapping text automatically.
+See the [route label tests](test_dense.py) for a bend, a rename and a
+CLI readback that rejects a detached leader.
+
+Owned DXF entities carry `SEMDIO_DISPLAY` XDATA with three strings in order.
+These are the object or group ID, role (`field`, `callout`, `leader`,
+`line-tag` or `line-leader`) and zero-based slot. The CLI checks ownership,
+geometry and text against the saved model. Keep Semdio JSON as the source.
+Free text supplied to the Python API stays separate. Use `embed_labels` to
+make inferred matches persistent before export.
+
+### Reproduce the mixed sheet checks
+
+With Pillow and ezdxf installed, run
+`PYTHONPATH=python:experiments python -m unittest discover -s experiments -p test_dense.py`.
+The [eight-train manifold](test_dense.py) contains 24 blocks, eight pipe
+segments, 24 text entities, eight callout circles and 16 leaders. Every
+valve moves and each valve and line tag changes in the second revision.
+
+Both revisions scored 1.000 outline F1 after DXF readback against separately
+drawn Pillow references at four pixels per sheet unit and one pixel of
+tolerance. Both also scored 1.000 for normalized text. The test checks text,
+placement and dimensions before rasterizing both text sets with the same
+Pillow font. This excludes CAD font substitution and scan recognition.
+Removing one label or removing the leaders failed the corresponding 0.99
+threshold. Separate tests reject a wrong owner or missing entity in each
+of the five roles.
+
+## A command with custom blocks
+
+Save this script as `blocks.py` and run
+`PYTHONPATH=python:experiments python blocks.py input.json output.dxf`.
+Choose an unused output path on a filesystem that supports hard links.
+
+```python
+from semdio_render import Shape, block_cli
+
+if __name__ == "__main__":
+    badge = Shape().circle((0, 0), 6).line((-6, 0), (6, 0))
+    block_cli({"badge": badge})
+```
+
+The command reads Semdio JSON, validates it and uses the strict block
+library. It writes visible TAG attributes and requires explicit shapes for
+unknown symbols. The dimensioned exporter above handles owned annotations
+and checks the file on disk. Compare [measured agent tasks](../docs/agent-evaluation.md).
+
 ## Strict symbol library
 
 

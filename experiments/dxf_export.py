@@ -8,17 +8,87 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import ezdxf
+from ezdxf.enums import TextEntityAlignment as Align
+from route_labels import placed
 from semdio import Drawing
-from semdio_render import export, symbol_sources
+from semdio_render import DISPLAY, export, symbol_sources
+
+
+def _placements(drawing):
+    """Expected owned annotations for the command's model-only input."""
+    for uid, part in drawing.parts.items():
+        x, y = drawing.position(uid)
+        call = part.get("callout")
+        if call:
+            u, v = call["offset"]
+            yield (uid, "callout", "0"), ("CIRCLE", x + u, y + v, call["width"] / 2)
+            if call.get("leader"):
+                yield (
+                    (uid, "leader", "0"),
+                    ("LWPOLYLINE", tuple((x + a, y + b) for a, b in call["leader"])),
+                )
+        fields = part.get("displayFields", [])
+        layout = part.get("fieldLayout", [])
+        for i, text in enumerate(fields):
+            if not text:
+                continue
+            slot = layout[i] if i < len(layout) else None
+            if slot is not None:
+                dx, dy, h, angle = slot
+            else:
+                h = min(
+                    8,
+                    max(part.get("width", 16), part.get("height", 16))
+                    / (1 + len(fields)),
+                )
+                dx, dy, angle = 0, (i - (len(fields) - 1) / 2) * 1.35 * h, 0
+            yield (uid, "field", str(i)), ("TEXT", text, x + dx, y + dy, h, angle)
+    for gid, group in drawing.groups.items():
+        for i, original in enumerate(group.get("labels", [])):
+            info = placed(drawing, gid, original)
+            if info.get("leader"):
+                yield (
+                    (gid, "line-leader", str(i)),
+                    ("LWPOLYLINE", tuple(map(tuple, info["leader"]))),
+                )
+            if info.get("field") == "tag":
+                yield (
+                    (gid, "line-tag", str(i)),
+                    (
+                        "TEXT",
+                        group["tag"],
+                        *info["position"],
+                        info.get("height", 8),
+                        info.get("angle", 0),
+                    ),
+                )
+
+
+def _geometry(entity):
+    kind = entity.dxftype()
+    d = entity.dxf
+    if kind == "TEXT" and entity.get_align_enum() == Align.MIDDLE_CENTER:
+        return (kind, d.text, d.align_point.x, -d.align_point.y, d.height, -d.rotation)
+    if kind == "CIRCLE":
+        return (kind, d.center.x, -d.center.y, d.radius)
+    if kind == "LWPOLYLINE" and not entity.closed:
+        return (kind, tuple((x, -y) for x, y in entity.get_points("xy")))
+    raise ValueError("Invalid owned annotation")
 
 
 def verify(drawing, path):
     doc = ezdxf.readfile(path)
     if doc.units or doc.audit().errors:
         raise ValueError("Invalid DXF or unexpected units")
+    annotations = Counter()
     blocks = Counter()
     lines = Counter()
     for entity in doc.modelspace():
+        if entity.has_xdata(DISPLAY):
+            key = tuple(t.value for t in entity.get_xdata(DISPLAY))
+            annotations[key, _geometry(entity)] += 1
+        elif entity.dxftype() == "TEXT":
+            raise ValueError("Unowned text")
         if not entity.has_xdata("SEMDIO"):
             continue
         row = tuple(t.value for t in entity.get_xdata("SEMDIO"))
@@ -56,6 +126,8 @@ def verify(drawing, path):
         ] += 1
     if lines != expected:
         raise ValueError("Connection mismatch")
+    if annotations != Counter(_placements(drawing)):
+        raise ValueError("Annotation mismatch")
     return {"objects": blocks.total(), "connections": lines.total()}
 
 

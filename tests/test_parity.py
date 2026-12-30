@@ -280,3 +280,88 @@ class Parity(unittest.TestCase):
             self.check_commands(invalid, cmd("rename", "v", "V-2"), accept=False)
         d.connect("bad", "v", "a", "feed", "Feed")
         self.check_commands(d, cmd("rename", "v", "V-2"), accept=False)
+
+    def test_control_loop_registry(self):
+        d = fixture(1)
+        d.parts["valve"]["loopIds"] = ["old", "side"]
+        self.assertEqual(
+            d.loop_records()[0], {"id": "old", "tag": None, "members": ["valve"]}
+        )
+        d.add("pi", "PI-1", "pressure_indicator", 310, 60, "instrument")
+        a = self.check_commands(
+            d,
+            cmd("define_loop", "old", "PC-1"),
+            cmd("define_loop", "new", "PC-2"),
+            cmd("set_loops", "pi", ["old", "new"]),
+            cmd("rename_loop", "old", "PC-3"),
+            cmd("rename", "valve", "FV-8"),
+            cmd("move", "pi", [320, 70]),
+        )
+        self.assertEqual(
+            a.loop_records(),
+            [
+                {"id": "new", "tag": "PC-2", "members": ["pi"]},
+                {"id": "old", "tag": "PC-3", "members": ["pi", "valve"]},
+                {"id": "side", "tag": None, "members": ["valve"]},
+            ],
+        )
+        self.check_commands(a, cmd("set_loops", "pi", []), cmd("remove_loop", "new"))
+        self.check_commands(d, cmd("set_loops", "valve", ["bad"]), accept=False)
+        for bad in (
+            cmd("define_loop", "new", "A"),
+            cmd("define_loop", "wrong id", "OK"),
+            cmd("rename_loop", "missing", "X"),
+            cmd("rename_loop", "old", "X", unexpected=1),
+            cmd("rename_loop", "old", "\n"),
+            cmd("remove_loop", "old"),
+            cmd("remove_loop", "missing"),
+            cmd("set_loops", "valve", ["missing"]),
+            cmd("set_loops", "valve", "old"),
+            cmd("set_loops", "tank", ["new"]),
+        ):
+            self.check_commands(a, bad, accept=False)
+        for invalid in ([], {"old": "\x7f", "side": None}, {"old": True}, {}):
+            broken = Drawing(deepcopy(a.plant))
+            broken.plant["controlLoops"] = invalid
+            self.check_commands(broken, cmd("move", "pi", [1, 1]), accept=False)
+
+    def test_anchored_labels(self):
+        d = fixture(1)
+        d.add("v", "V9", "gate_valve", 720, 201, "valve")
+        d.connect("tail", "valve", "v", "discharge", "Discharge")
+        d.parts["valve"]["callout"] = {
+            "offset": [0, -40],
+            "width": 24,
+            "leader": [[0, 0], [0, -28]],
+        }
+        label = {
+            "field": "tag",
+            "position": [0, -10],
+            "leader": [[0, -6], [0, 0]],
+            "routeAnchor": {"line": "line_0", "fraction": 0.5},
+        }
+        d.groups["stream_0"]["labels"] = [label, {"leader": [[0, 2], [0, 4]]}]
+        self.check_commands(
+            d,
+            route_cmd("offset", 20),
+            cmd("rename", "stream_0", "Return"),
+            cmd("move", "valve", [350, 230]),
+        )
+        self.check_commands(
+            d, cmd("regroup", "stream_0", "discharge", line="line_0"), accept=False
+        )
+        for labels in (
+            None,
+            [None],
+            [{"field": "tag", "position": False}],
+            [dict(label, height=-5)],
+            [dict(label, leader=[[0, 0]])],
+            [dict(label, leader=[[0, 0], [1, 1]])],
+            [dict(label, routeAnchor={"line": "tail", "fraction": 0.5})],
+            [dict(label, routeAnchor={"line": "line_0", "fraction": 1.01})],
+        ):
+            bad = Drawing(deepcopy(d.plant))
+            bad.groups["stream_0"]["labels"] = labels
+            self.check_commands(bad, cmd("rename", "valve", "HV-3"), accept=False)
+        d.parts["valve"]["callout"]["width"] = 0
+        self.check_commands(d, cmd("rename", "valve", "HV-3"), accept=False)

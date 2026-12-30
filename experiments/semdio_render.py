@@ -62,16 +62,38 @@ def defaults():
     }
 
 
-def _metadata(entity, *values):
+DISPLAY = "SEMDIO_DISPLAY"
+
+
+def _metadata(entity, *values, app="SEMDIO"):
     for value in values:
         if not isinstance(value, str) or len(value.encode("utf-8")) > 255:
             raise ValueError("Expected short DXF metadata strings")
-    entity.set_xdata("SEMDIO", [(1000, value) for value in values])
+    entity.set_xdata(app, [(1000, value) for value in values])
 
 
 def render(drawing: Drawing, shapes=None):
     """Return a fresh ezdxf document. Semdio JSON remains the editable source."""
     return _write(drawing, shapes, None)
+
+
+def block_cli(overrides=None, *, argv=None):
+    """Run a two-path command for the strict symbol library and visible tags."""
+    import argparse
+    import os
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    cli = argparse.ArgumentParser(description=block_cli.__doc__)
+    cli.add_argument("source", type=Path)
+    cli.add_argument("target", type=Path)
+    args = cli.parse_args(argv)
+    drawing = Drawing.from_json(args.source.read_text(encoding="utf-8"))
+    doc = render(drawing, overrides)
+    with TemporaryDirectory(dir=args.target.parent) as folder:
+        draft = Path(folder) / "sheet.dxf"
+        doc.saveas(draft)
+        os.link(draft, args.target)
 
 
 def _sources(drawing, shapes):
@@ -111,6 +133,14 @@ def export(plant, extras=None, *, shapes=None, require_artwork=False):
 
 def _finite(value):
     return type(value) in (int, float) and isfinite(value)
+
+
+def _pair(point):
+    return (
+        isinstance(point, (list, tuple))
+        and len(point) == 2
+        and all(map(_finite, point))
+    )
 
 
 def _symbol(part, x, y, angle):
@@ -160,6 +190,8 @@ def _write(source, shapes, extras, require_artwork=False):
     doc = ezdxf.new("R2013")
     doc.units = 0  # Sheet coordinates carry no implied physical scale.
     doc.appids.add("SEMDIO")
+    if modern:
+        doc.appids.add(DISPLAY)
     space = doc.modelspace()
     blocks = {}
     mounted = {p["owner"] for p in drawing.parts.values() if p["group"] == "actuator"}
@@ -171,7 +203,7 @@ def _write(source, shapes, extras, require_artwork=False):
         available.setdefault(str(value), []).append((x, y, i))
 
     def label(x, y, h, value, a=0):
-        space.add_text(
+        return space.add_text(
             str(value),
             height=h,
             dxfattribs={
@@ -183,7 +215,19 @@ def _write(source, shapes, extras, require_artwork=False):
         ).set_placement((x, -y), align=Align.MIDDLE_CENTER)
 
     def path(points):
-        space.add_lwpolyline([(u, -v) for u, v in points])
+        return space.add_lwpolyline([(u, -v) for u, v in points])
+
+    def owned(entity, uid, role, index=0):
+        _metadata(entity, uid, role, str(index), app=DISPLAY)
+
+    def leader(points, x=0, y=0):
+        if (
+            not isinstance(points, (list, tuple))
+            or len(points) < 2
+            or not all(_pair(point) for point in points)
+        ):
+            raise ValueError("Expected at least two finite leader vertices")
+        return path([(x + u, y + v) for u, v in points])
 
     if modern:
         doc.linetypes.add("SIGNAL_DASH", pattern=[size * 1.5, size, -size * 0.5])
@@ -234,11 +278,20 @@ def _write(source, shapes, extras, require_artwork=False):
         for l, t, r, b in part.get("underlines", []):
             path([(l, t), (r, b)])
         callout = part.get("callout")
-        if callout:
+        if callout is not None:
+            if not (
+                isinstance(callout, dict)
+                and _pair(callout.get("offset"))
+                and _finite(callout.get("width"))
+                and callout["width"] > 0
+            ):
+                raise ValueError(f"Invalid callout for {uid}")
             u, v = callout["offset"]
-            space.add_circle((x + u, -y - v), callout["width"] / 2)
+            owned(
+                space.add_circle((x + u, -y - v), callout["width"] / 2), uid, "callout"
+            )
             if callout.get("leader"):
-                path([(x + u, y + v) for u, v in callout["leader"]])
+                owned(leader(callout["leader"], x, y), uid, "leader")
         fields = part.get("displayFields", [])
         slots = part.get("fieldLayout", [])
         span = max(part.get("width", 16), part.get("height", 16))
@@ -247,7 +300,7 @@ def _write(source, shapes, extras, require_artwork=False):
                 continue
             if j < len(slots) and slots[j] is not None:
                 dx, dy, h, rotation = slots[j]
-                label(x + dx, y + dy, h, value, rotation)
+                owned(label(x + dx, y + dy, h, value, rotation), uid, "field", j)
                 continue
             matches = available.get(value, [])
 
@@ -258,7 +311,12 @@ def _write(source, shapes, extras, require_artwork=False):
                 matches.remove(nearest)
             else:
                 h = min(size, span / (len(fields) + 1))
-                label(x, y + (j - (len(fields) - 1) / 2) * 1.35 * h, h, value)
+                owned(
+                    label(x, y + (j - (len(fields) - 1) / 2) * 1.35 * h, h, value),
+                    uid,
+                    "field",
+                    j,
+                )
     for row in drawing.connections():
         edge = drawing.plant["lines"][row["id"]]
         line = space.add_lwpolyline([(x, -y) for x, y in row["vertices"]])
@@ -295,10 +353,29 @@ def _write(source, shapes, extras, require_artwork=False):
                                 )
     if modern:
         doc.layers.add("SIGNAL")
-        for group in drawing.groups.values():
-            for info in group.get("labels", []):
+        for gid, group in drawing.groups.items():
+            for i, info in enumerate(group.get("labels", [])):
+                if "routeAnchor" in info:
+                    from route_labels import placed
+
+                    info = placed(drawing, gid, info)
                 if info.get("leader"):
-                    path(info["leader"])
+                    owned(leader(info["leader"]), gid, "line-leader", i)
+                if info.get("field") == "tag":
+                    h, rotation = info.get("height", size), info.get("angle", 0)
+                    if not (
+                        _pair(info.get("position"))
+                        and _finite(h)
+                        and h > 0
+                        and _finite(rotation)
+                    ):
+                        raise ValueError(f"Invalid line label for {gid}")
+                    owned(
+                        label(*info["position"], h, group["tag"], rotation),
+                        gid,
+                        "line-tag",
+                        i,
+                    )
         levels = {
             str(v) for p in drawing.parts.values() for v in p.get("levelMarks", [])
         }

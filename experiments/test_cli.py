@@ -70,3 +70,27 @@ class CommandLine(unittest.TestCase):
             doc.saveas(dst)
             with self.assertRaisesRegex(ValueError, "tag mismatch"):
                 verify(d, dst)
+
+    def test_block_cli_with_custom_symbol(self):
+        from semdio import Drawing
+        from semdio_render import Shape, block_cli
+
+        drawing = Drawing.create("Block import")
+        drawing.add("v", "HV-1", "gate_valve", 10, 20, "valve")
+        drawing.add("t", "F-1", "filter", 100, 20, "fitting", shape="badge")
+        drawing.connect("l", "v", "t", "g", "Water")
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp) / "sheet.json"
+            source.write_text(json.dumps(drawing.plant), encoding="utf-8")
+            target = source.with_suffix(".dxf")
+            argv = [str(source), str(target)]
+            with self.assertRaises(ValueError):
+                block_cli(argv=argv)
+            self.assertFalse(target.exists())
+            custom = {"badge": Shape().circle((0, 0), 5)}
+            block_cli(custom, argv=argv)
+            self.assertEqual(verify(drawing, target), {"objects": 2, "connections": 1})
+            before = target.read_bytes()
+            with self.assertRaises(FileExistsError):
+                block_cli(custom, argv=argv)
+            self.assertEqual(target.read_bytes(), before)

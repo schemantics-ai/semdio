@@ -52,6 +52,32 @@ not import arbitrary third-party changes. The optional [experimental
 renderer](../experiments/README.md) writes a different DXF with custom
 artwork and has no automatic JSON companion.
 
+### What a standalone file drops
+
+`report["losses"]` maps a requested format to specific source paths and
+reasons. The checks cover known type collapses such as vertical and
+horizontal vessels becoming Vessel, instrument subtypes, valve state,
+loop references, positioner targets and selected display fields. For
+legacy loop membership the path uses the logical loop ID even if the input
+had no registry. Pass `reject_known_losses=True` to abort before creating
+the destination when this inventory is nonempty. Read `review` and
+`limitations` as well. An empty inventory cannot certify full fidelity.
+
+### Extract a loop register
+
+```python
+report = export_drawing(drawing, "registers", formats=["csv", "loops"])
+```
+
+The optional `loops` projection writes `loops.csv`. Each row has a stable
+ID, a tag, a JSON array of member IDs and a status of named or unresolved.
+For machine joins, decode `id_json` and `tag_json` with `json.loads` to
+avoid spreadsheet escaping of names such as `-F`. The regular `objects.csv`
+also contains a JSON array in `loop_ids` and a `positions_valve` ID.
+Each output is assessed on its own. A loop definition missing from
+`objects.csv` is flagged even when the separate loop register is requested.
+The loop register intentionally covers loop records only.
+
 ## Reopening a pair
 
 Keep `drawing.dxf.json` beside `drawing.dxf` and

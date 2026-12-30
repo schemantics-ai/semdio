@@ -11,11 +11,12 @@ from semdio import Drawing
 from semdio.exchange import export_drawing, open_drawing
 
 
-def transfer():
+def transfer(equipment="tank", inline="ball_valve"):
     d = Drawing.create("Water")
-    d.add("tank", "T-101", "tank", 90, 100, "equipment", width=60, height=100)
+    d.add("tank", "T-101", equipment, 90, 100, "equipment", width=60, height=100)
     d.nozzle("n", "tank", "N1", [30, 0])
-    d.add("v", "V-42", "ball_valve", 320, 100, "valve", width=40, height=24)
+    group = "valve" if inline.endswith("_valve") else "fitting"
+    d.add("v", "V-42", inline, 320, 100, group, width=40, height=24)
     d.connect("l", "n", "v", "s", "Feed")
     return d
 

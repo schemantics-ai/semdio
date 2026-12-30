@@ -59,6 +59,39 @@ Both formats retained 12 distinct IDs across revisions. The check covers
 nozzle ownership, names, segment adjacency, valve type and distinct endpoint
 nodes. It does not check the moved tank's visual position or actuator transfer.
 
+### External edits across equipment and inline kinds
+
+The matrix combines six source equipment kinds with eight inline kinds and
+two input formats. All 96 synthetic exchanges passed on the same two-segment
+topology. Each case starts with standalone DEXPI 2.0.1 or Proteus 4.1.1 XML.
+pyDEXPI changes the equipment tag, inline tag and line number, then writes
+**DEXPI 2.0.1** in both cases. Semdio inspects that file, changes the
+equipment tag again and passes it back to pyDEXPI. The probe checks all 12
+IDs by role, verifies both segment endpoints and reverses Semdio's last edit
+byte for byte. A separate negative control forces two pipes onto the same
+valve port and checks that the comparison rejects it.
+
+| Input kinds | What the reader recovered |
+| --- | --- |
+| Tank, centrifugal pump, heat exchanger, filter | Corresponding equipment classes |
+| Vertical and horizontal vessels | Both became `Vessel`. Preserve the original model for orientation. |
+| Ball, gate, globe, check and butterfly valves | Corresponding valve classes |
+| Control valve | `OperatedValve`. This does not establish the actuator or control strategy. |
+| Coupling, reducer | `PipeCoupling` and `PipeReducer` |
+
+In a separate DEXPI fixture a pressure indicator, temperature transmitter
+and positioner retained their three tags. Each became a generic
+`ProcessInstrumentationFunction`. Recovering an instrument's precise kind
+from this projection would require additional evidence.
+
+Append `--dexpi "$DEXPI_XSD"` to the reader command to validate each DEXPI
+stage of the matrix against the pinned schema. A local run passed 240
+checks across 48 DEXPI inputs, 96 external saves and 96 Semdio retags.
+These checks do not cover a write back to Proteus, custom graphics,
+arbitrary networks or an interactive CAD session.
+
+### Proteus limits
+
 The first Proteus export included the symbol origin among the process ports.
 The reader consequently attached a pipe to the origin. The corrected export
 leaves the first node untyped and marks only the following nodes as process

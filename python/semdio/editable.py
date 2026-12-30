@@ -20,6 +20,18 @@ VALVES = (
 )
 
 
+def _loop_id(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]+", value)
+
+
+def _loop_tag(value):
+    return (
+        isinstance(value, str)
+        and value.strip()
+        and not re.search(r"[\x00-\x1f\x7f-\x9f]", value)
+    )
+
+
 def _sync_display(part):
     fields = part.get("displayFields")
     if fields is None:
@@ -38,6 +50,44 @@ def _finite(value):
 
 def _point(value):
     return isinstance(value, list) and len(value) == 2 and all(map(_finite, value))
+
+
+def _leader(row):
+    if "leader" in row:
+        path = row["leader"]
+        if not isinstance(path, list) or len(path) < 2 or not all(map(_point, path)):
+            raise ValueError("Expected a leader with at least two vertices")
+
+
+def _check_labels(uid, group, lines):
+    labels = group.get("labels", [])
+    if not isinstance(labels, list):
+        raise ValueError("Expected line labels")
+    for info in labels:
+        if not isinstance(info, dict):
+            raise ValueError("Invalid label")
+        _leader(info)
+        if info.get("field") == "tag":
+            height = info.get("height", 8)
+            if not (
+                _point(info.get("position"))
+                and _finite(height)
+                and height > 0
+                and _finite(info.get("angle", 0))
+            ):
+                raise ValueError("Invalid tag placement")
+        if "routeAnchor" in info:
+            anchor = info["routeAnchor"]
+            if not (
+                isinstance(anchor, dict)
+                and info.get("field") == "tag"
+                and isinstance(anchor.get("line"), str)
+                and lines.get(anchor["line"], {}).get("streams") == [uid]
+                and _finite(anchor.get("fraction"))
+                and 0 <= anchor["fraction"] <= 1
+                and ("leader" not in info or info["leader"][-1] == [0, 0])
+            ):
+                raise ValueError("Invalid route anchor")
 
 
 def _check_contact(part, offset):
@@ -292,6 +342,22 @@ class Drawing:
             )
         return deepcopy(rows)
 
+    def loop_records(self):
+        """Collect declared and legacy loops. Membership lives only on the parts."""
+        self.validate()
+        return self._loop_records()
+
+    def _loop_records(self):
+        registry = self.plant.get("controlLoops", {})
+        members = {uid: [] for uid in registry}
+        for key, part in sorted(self.parts.items()):
+            for uid in part.get("loopIds", []):
+                members.setdefault(uid, []).append(key)
+        return [
+            {"id": uid, "tag": registry.get(uid), "members": keys}
+            for uid, keys in sorted(members.items())
+        ]
+
     def records(self) -> dict:
         """Return printable identities and external connections, including direct joints."""
         parts = [
@@ -303,7 +369,11 @@ class Drawing:
             )
             for k, t in self.parts.items()
         ]
-        return {"parts": deepcopy(parts), "connections": self.connections()}
+        return {
+            "parts": deepcopy(parts),
+            "connections": self.connections(),
+            "loops": self._loop_records(),
+        }
 
     def validate(self):
         errors = [r for r in check(self.plant) if r["level"] == "error"]
@@ -311,7 +381,14 @@ class Drawing:
             raise ValueError(str(errors[:3]))
         if set(self.plant["sheets"]) != {"D01"}:
             raise ValueError("Editable drawings require one sheet D01")
+        registry = self.plant.get("controlLoops", {})
+        if not isinstance(registry, dict):
+            raise ValueError("Expected control loop registry")
+        for uid, label in registry.items():
+            if not _loop_id(uid) or (label is not None and not _loop_tag(label)):
+                raise ValueError("Invalid control loop ID or tag")
         for k, group in self.groups.items():
+            _check_labels(k, group, self.plant["lines"])
             tag = group.get("tag")
             if (
                 not isinstance(tag, str)
@@ -365,6 +442,16 @@ class Drawing:
                     != [a + b for a, b in zip(self.position(owner), t["offset"])]
                 ):
                     raise ValueError(f"{k}.invalid actuator mount")
+            if "callout" in t:
+                call = t["callout"]
+                if not (
+                    isinstance(call, dict)
+                    and _point(call.get("offset"))
+                    and _finite(call.get("width"))
+                    and call["width"] > 0
+                ):
+                    raise ValueError("Invalid callout")
+                _leader(call)
             if "positionsValve" in t:
                 target = t["positionsValve"]
                 if (
@@ -381,8 +468,8 @@ class Drawing:
                     or not isinstance(loops, list)
                     or not loops
                     or any(
-                        not isinstance(v, str)
-                        or not re.fullmatch(r"[A-Za-z0-9_.-]+", v)
+                        not _loop_id(v)
+                        or ("controlLoops" in self.plant and v not in registry)
                         for v in loops
                     )
                     or len(set(loops)) != len(loops)
@@ -703,6 +790,8 @@ class Drawing:
         return d, d._edit_checked(op, key, value, **options)
 
     def _edit_checked(self, op, key, value, **options):
+        if op in ("define_loop", "rename_loop", "remove_loop", "set_loops") and options:
+            raise ValueError("Unexpected loop command option")
         # The previous command's validated output is the next command's input.
         try:
             selected = self._apply(op, key, value, **options)
@@ -731,6 +820,35 @@ class Drawing:
     ):
         objects = self.plant["objects"]
         loc = self.plant["sheets"]["D01"]
+        if op == "define_loop":
+            if "controlLoops" not in self.plant:
+                self.plant["controlLoops"] = {
+                    uid: None
+                    for part in self.parts.values()
+                    for uid in part.get("loopIds", [])
+                }
+            registry = self.plant["controlLoops"]
+            if registry.get(key) is not None or not _loop_tag(value):
+                raise ValueError("Expected a new or unresolved loop and a tag")
+            registry[key] = value
+            return key
+        if op == "rename_loop":
+            registry = self.plant.get("controlLoops", {})
+            if key not in registry or not _loop_tag(value):
+                raise ValueError("Expected an existing loop and a tag")
+            registry[key] = value
+            return key
+        if op == "remove_loop":
+            del self.plant["controlLoops"][key]
+            return key
+        if op == "set_loops":
+            if not isinstance(value, list) or "controlLoops" not in self.plant:
+                raise ValueError("Define loops before assigning members")
+            if value:
+                self.parts[key]["loopIds"] = list(value)
+            else:
+                self.parts[key].pop("loopIds", None)
+            return key
         if op in ("branch", "reconnect"):
             return self._link(op, key, value, port, side, group, line)
         if op == "remove_inline":
@@ -770,6 +888,8 @@ class Drawing:
                 raise ValueError("Incompatible stream membership")
             lines[line]["streams"] = [value]
             if not any(key in e["streams"] for e in lines.values()):
+                if self.groups[key].get("labels"):
+                    raise ValueError("Regroup would discard owned labels")
                 del self.plant["streams"][key]
                 del self.groups[key]
             return value

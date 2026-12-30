@@ -66,7 +66,8 @@ def _fixed(p):
         k: {a: b for a, b in t.items() if a != "position"}
         for k, t in p.get("annotations", {}).items()
     }
-    return parts, edges, notes
+    loops = {uid: tag is not None for uid, tag in p.get("controlLoops", {}).items()}
+    return parts, edges, notes, "controlLoops" in p, loops
 
 
 def _signals(d):
@@ -237,6 +238,7 @@ def inspect_drawing(plant, baseline=None):
         )
     return dict(
         assets=list(_assets(d, signals)),
+        loops=d._loop_records(),
         lines=[lines[k] for k in sorted(lines)],
         signals=sorted(signals, key=lambda w: w["id"]),
         components=components,

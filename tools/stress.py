@@ -97,6 +97,14 @@ def run(proc, number, seed, *, vary_geometry=False):
                 fieldLayout=[None, [0, 5, 3, 90]],
             )
         if vary_geometry and n % 4 == 0:
+            d.groups["stream_0"]["labels"] = [
+                {
+                    "field": "tag",
+                    "routeAnchor": {"line": "line_0", "fraction": 0.5},
+                    "position": [0, -15],
+                    "leader": [[0, -10], [0, 0]],
+                }
+            ]
             d.actuator(
                 "drive", "valve", f"A-{n}", [0, -30], displayFields=["A", f"-{n}"]
             )
@@ -119,6 +127,18 @@ def run(proc, number, seed, *, vary_geometry=False):
                     "op": "move",
                     "id": "valve",
                     "value": [rng.randint(520, 650), rng.randint(110, 250)],
+                }
+            if "drive" in d.parts and i in (1, 45):
+                cmd = {
+                    "op": "define_loop" if i == 1 else "rename_loop",
+                    "id": f"F-{n}",
+                    "value": f"FC-{i}",
+                }
+            if "drive" in d.parts and i in (2, 3, 90):
+                cmd = {
+                    "op": "set_loops",
+                    "id": "pos" if i == 2 else "drive",
+                    "value": [] if i == 90 else [f"F-{n}"],
                 }
             if "drive" in d.parts and i == 40:
                 cmd = {"op": "rename", "id": "valve", "value": f"FV-{n}"}
@@ -146,6 +166,16 @@ def run(proc, number, seed, *, vary_geometry=False):
                 x, y = d.position("valve")
                 dy = d.parts["drive"]["offset"][1]
                 assert d.position("drive") == d.route("control")[-1] == [x, y + dy]
+                if i >= 1:
+                    assert d.plant["controlLoops"][f"F-{n}"] == (
+                        "FC-1" if i < 45 else "FC-45"
+                    )
+                assert ("loopIds" in d.parts["drive"]) == (3 <= i < 90)
+                assert ("loopIds" in d.parts["pos"]) == (i >= 2)
+                assert (
+                    d.groups["stream_0"]["labels"]
+                    == original["streams"]["stream_0"]["drawing"]["labels"]
+                )
                 assert d.parts["drive"]["tag"] == f"A-{n}"
                 assert d.parts["drive"]["displayFields"] == ["A", f"-{n}"]
             graph = inspect_drawing(d.plant)

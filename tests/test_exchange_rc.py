@@ -238,3 +238,104 @@ class Exchange(unittest.TestCase):
         for fmt in ("dexpi", "proteus"):
             with self.assertRaisesRegex(ValueError, "UNSUPPORTED"):
                 export_drawing(self.d, self.out, formats=[fmt])
+
+    def test_loop_register_and_history(self):
+        from semdio import Session
+
+        d = self.d
+        d.parts["valve"]["loopIds"] = ["main", "unconfirmed"]
+        d.add("p", "FY-1", "positioner", 400, 50, "instrument", positionsValve="valve")
+        history = Session(d)
+        revised = history.commit(
+            [
+                {"op": "define_loop", "id": "main", "value": "FC-101"},
+                {"op": "set_loops", "id": "p", "value": ["main"]},
+            ]
+        )
+        restored = Session.loads(history.dumps())
+        self.assertEqual(restored.undo().plant, d.plant)
+        self.assertEqual(restored.redo().plant, revised.plant)
+        with self.assertRaises(ValueError):
+            restored.commit([{"op": "remove_loop", "id": "main"}])
+        self.assertEqual(history.dumps(), restored.dumps())
+        report = export_drawing(revised, self.out, formats=["csv", "loops", "dexpi"])
+        with (self.out / "loops.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        self.assertEqual(json.loads(rows[0]["members"]), ["p", "valve"])
+        self.assertEqual(rows[0]["tag"], "FC-101")
+        self.assertEqual(rows[1]["status"], "unresolved")
+        with (self.out / "objects.csv").open() as stream:
+            parts = {row["id"]: row for row in csv.DictReader(stream)}
+        self.assertEqual(parts["p"]["positions_valve"], "valve")
+        self.assertEqual(json.loads(parts["p"]["loop_ids"]), ["main"])
+        self.assertEqual(
+            open_drawing(self.out / "drawing.dexpi.xml").plant, revised.plant
+        )
+        lost = report["losses"]["dexpi"]
+        for key in [
+            "/controlLoops/main",
+            "/objects/p/kind",
+            "/objects/p/drawing/positionsValve",
+            "/objects/valve/drawing/loopIds",
+        ]:
+            self.assertIn(key, lost)
+        only = export_drawing(
+            revised, self.out / "register", formats="loops", reject_known_losses=True
+        )
+        self.assertEqual(only["files"], ["loops.csv"])
+        self.assertFalse(only["losses"])
+
+    def test_known_mapping_collapses(self):
+        self.d.plant["objects"]["tank"]["kind"] = "vertical_vessel"
+        d, _ = self.d.edit("replace", "valve", "control_valve")
+        for fmt in ["dexpi", "proteus"]:
+            target = self.out / fmt
+            with self.assertRaisesRegex(ValueError, "KNOWN_PROJECTION_LOSS"):
+                export_drawing(d, target, formats=fmt, reject_known_losses=True)
+            self.assertFalse(target.exists())
+            lost = export_drawing(d, target, formats=fmt)["losses"][fmt]
+            self.assertIn("Vessel", lost["/objects/tank/kind"])
+            self.assertIn("OperatedValve", lost["/objects/valve/kind"])
+
+    def test_loop_loss_and_spreadsheet_join(self):
+        from copy import deepcopy
+
+        from semdio import inspect_drawing
+
+        d, _ = self.d.edit("define_loop", "-F", "=101")
+        d, _ = d.edit("set_loops", "valve", ["-F"])
+        out = export_drawing(d, self.out, formats=["loops", "csv"])
+        self.assertIn("loops.csv", out["files"])
+        with (self.out / "loops.csv").open() as stream:
+            row = next(csv.DictReader(stream))
+        self.assertEqual(row["id"], "'-F")
+        self.assertEqual(row["tag"], "'=101")
+        self.assertEqual(json.loads(row["id_json"]), "-F")
+        self.assertEqual(json.loads(row["tag_json"]), "=101")
+        for missing in (True, False):
+            p = deepcopy(d.plant)
+            if missing:
+                del p["controlLoops"]
+            else:
+                p["controlLoops"]["-F"] = None
+            with self.assertRaisesRegex(ValueError, "immutable"):
+                inspect_drawing(p, baseline=d.plant)
+        e, _ = d.edit("rename_loop", "-F", "F-201")
+        self.assertEqual(
+            inspect_drawing(e.plant, baseline=d.plant)["loops"], e.records()["loops"]
+        )
+
+    def test_state_loss(self):
+        revised, _ = self.d.edit("state", "valve", "FC")
+        revised.groups["water"]["labels"] = [
+            {
+                "position": [0, -12],
+                "field": "tag",
+                "routeAnchor": {"line": "feed", "fraction": 0.5},
+            }
+        ]
+        report = export_drawing(revised, self.out, formats="svg")
+        self.assertIn("/streams/water/drawing/labels", report["losses"]["svg"])
+        for fmt in ("csv", "svg", "proteus", "dexpi", "dxf"):
+            with self.assertRaisesRegex(ValueError, "/objects/valve/drawing/state"):
+                export_drawing(revised, self.out, formats=fmt, reject_known_losses=True)

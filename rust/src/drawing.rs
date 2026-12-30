@@ -110,6 +110,63 @@ fn alias(s: &str, id: &str) -> String {
 fn part<'a>(objects: &'a Value, id: &str) -> Result<&'a Value> {
     field(field(objects, id)?, "drawing")
 }
+fn loop_id(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+fn leader(row: &Value) -> Result<Option<Point>> {
+    let Some(points) = map(row)?.get("leader") else {
+        return Ok(None);
+    };
+    let path = points.as_array().ok_or(Error::Structure)?;
+    if path.len() < 2 {
+        return Err(Error::Structure);
+    }
+    let mut last = None;
+    for p in path {
+        last = Some(Point::pair(p)?);
+    }
+    Ok(last)
+}
+fn check_labels(p: &Value, uid: &str, d: &Value) -> Result<()> {
+    let Some(labels) = map(d)?.get("labels") else {
+        return Ok(());
+    };
+    for info in labels.as_array().ok_or(Error::Structure)? {
+        let end = leader(info)?;
+        let tag = map(info)?.get("field").and_then(Value::as_str) == Some("tag");
+        if tag {
+            Point::pair(field(info, "position")?)?;
+            if map(info)?
+                .get("height")
+                .map(number)
+                .transpose()?
+                .unwrap_or(8.)
+                <= 0.
+            {
+                return Err(invalid(uid, "Invalid label size"));
+            }
+            map(info)?.get("angle").map(number).transpose()?;
+        }
+        if let Some(anchor) = map(info)?.get("routeAnchor") {
+            let line = field(field(p, "lines")?, text(anchor, "line")?)?;
+            if !tag
+                || field(line, "streams")?
+                    .as_array()
+                    .and_then(|s| s.first())
+                    .and_then(Value::as_str)
+                    != Some(uid)
+                || !(0.0..=1.0).contains(&number(field(anchor, "fraction")?)?)
+                || end.is_some_and(|pt| pt != Point(0., 0.))
+            {
+                return Err(invalid(uid, "Invalid route anchor"));
+            }
+        }
+    }
+    Ok(())
+}
 fn check_display(id: &str, tag: &str, fields: &Value) -> Result<()> {
     let fields = fields.as_array().ok_or(Error::Structure)?;
     if fields.is_empty() && (tag.starts_with("TMP-") || tag.starts_with('?')) {
@@ -181,6 +238,17 @@ impl<'a> Graph<'a> {
             return Err(invalid("sheets", "Expected single sheet D01"));
         }
         let sheet = field(sheets, "D01")?;
+        let registry = map(p)?.get("controlLoops").map(map).transpose()?;
+        if let Some(loops) = registry {
+            for (uid, tag) in loops {
+                if !loop_id(uid) {
+                    return Err(invalid(uid, "Invalid loop ID"));
+                }
+                if !matches!(tag, Value::Null) {
+                    valid_tag(tag)?;
+                }
+            }
+        }
 
         for (id, stream) in map(field(p, "streams")?)? {
             if id == "mount" {
@@ -189,7 +257,9 @@ impl<'a> Graph<'a> {
             if map(objects)?.contains_key(id) {
                 return Err(invalid(id, "Object and group share an ID"));
             }
-            valid_tag(field(field(stream, "drawing")?, "tag")?)?;
+            let drawing = field(stream, "drawing")?;
+            valid_tag(field(drawing, "tag")?)?;
+            check_labels(p, id, drawing)?;
         }
         let mut segments = BTreeMap::new();
         let mut actuators = BTreeMap::new();
@@ -242,6 +312,13 @@ impl<'a> Graph<'a> {
                 }
                 actuators.insert(k.as_str(), (owner, offset));
             }
+            if let Some(call) = map(d)?.get("callout") {
+                Point::pair(field(call, "offset")?)?;
+                if number(field(call, "width")?)? <= 0. {
+                    return Err(invalid(k, "Invalid callout"));
+                }
+                leader(call)?;
+            }
             if let Some(target) = map(d)?.get("positionsValve") {
                 let valve = field(objects, target.as_str().ok_or(Error::Structure)?)?;
                 if kind != "positioner"
@@ -261,10 +338,8 @@ impl<'a> Graph<'a> {
                 }
                 for value in loops {
                     let name = value.as_str().ok_or(Error::Structure)?;
-                    if name.is_empty()
-                        || !name
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                    if !loop_id(name)
+                        || registry.is_some_and(|m| !m.contains_key(name))
                         || !seen.insert(name)
                     {
                         return Err(invalid(k, "Invalid or duplicate loop ID"));
@@ -511,6 +586,15 @@ fn set_tag(p: &mut Value, id: &str, tag: &str) -> Result<()> {
 fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
     let k = text(cmd, "id")?;
     let id = ObjectId(k);
+    if matches!(
+        text(cmd, "op")?,
+        "define_loop" | "rename_loop" | "remove_loop" | "set_loops"
+    ) && map(cmd)?
+        .keys()
+        .any(|key| !matches!(key.as_str(), "op" | "id" | "value"))
+    {
+        return Err(invalid(k, "Unexpected loop command option"));
+    }
     match text(cmd, "op")? {
         "remove_inline" => {
             Graph::read(p)?;
@@ -520,6 +604,53 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
         _ => {}
     }
     let graph = Graph::read(p)?;
+    match text(cmd, "op")? {
+        "define_loop" | "rename_loop" => {
+            let value = field(cmd, "value")?;
+            valid_tag(value)?;
+            if text(cmd, "op")? == "define_loop" {
+                if !map(p)?.contains_key("controlLoops") {
+                    let mut loops = Map::new();
+                    for obj in map(field(p, "objects")?)?.values() {
+                        if let Some(ids) = map(field(obj, "drawing")?)?.get("loopIds") {
+                            for uid in ids.as_array().ok_or(Error::Structure)? {
+                                loops.insert(
+                                    uid.as_str().ok_or(Error::Structure)?.to_owned(),
+                                    Value::Null,
+                                );
+                            }
+                        }
+                    }
+                    mutable(p, &[])?.insert("controlLoops".into(), Value::Object(loops));
+                }
+                let loops = mutable(p, &["controlLoops"])?;
+                if !matches!(loops.get(k), None | Some(Value::Null)) {
+                    return Err(invalid(k, "Duplicate loop"));
+                }
+                loops.insert(k.to_owned(), value.clone());
+            } else {
+                *at(p, &["controlLoops", k])? = value.clone();
+            }
+            return Ok(());
+        }
+        "remove_loop" => {
+            mutable(p, &["controlLoops"])?
+                .remove(k)
+                .ok_or(Error::Structure)?;
+            return Ok(());
+        }
+        "set_loops" => {
+            field(p, "controlLoops")?;
+            let value = field(cmd, "value")?;
+            if value.as_array().ok_or(Error::Structure)?.is_empty() {
+                mutable(p, &["objects", k, "drawing"])?.remove("loopIds");
+            } else {
+                mutable(p, &["objects", k, "drawing"])?.insert("loopIds".into(), value.clone());
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
     let value = field(cmd, "value")?;
     let stream = map(field(p, "streams")?)?.contains_key(k);
     let op = text(cmd, "op")?;
@@ -608,6 +739,13 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
                     .and_then(Value::as_str)
                     == Some(k)
             }) {
+                if map(part(field(p, "streams")?, k)?)?
+                    .get("labels")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                {
+                    return Err(invalid(k, "Regroup would discard owned labels"));
+                }
                 mutable(p, &["streams"])?.remove(k);
             }
         }

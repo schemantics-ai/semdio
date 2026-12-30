@@ -21,8 +21,9 @@ the model can express separately from how reliably it stores that data.
   unknowns and losses by stable ID before a user relies on a projection.
 
 The [mounted actuator example](model-coverage.md#mounted-actuator) covers a
-valve, its drive and a signal from a positioner. Next, define loop records
-and ownership of callout leaders. Keep inferred associations reviewable.
+valve, its drive and a signal from a positioner. The [loop register](model-coverage.md#control-loop-register)
+tracks membership independently of tags. Callouts follow their owners and
+labels can follow pipe routes. Cross-sheet loop definitions remain open.
 
 ## 2. Model integrity
 
@@ -67,12 +68,13 @@ API. Count reading, retries and verification through the first passing result.
 Report execution time and one-time implementation effort separately.
 
 The [checked DXF command](../experiments/README.md) covers single-sheet JSON.
+The [agent experiment](agent-evaluation.md) reports results separately for each entry point.
 Target at least 30% less time and estimated model cost, at most three shell
 commands for the standard path, and equal or better output quality. Use
 matched model settings, report individual runs and include failures.
 Recheck on unfamiliar symbols and follow-up edits before generalizing.
 
-## Reproduce the actuator checkpoint
+## Reproduce the loop and annotation checkpoint
 
 Use Python 3.12 with the exchange and schema extras, coverage and Pillow.
 Run from the repository root. The [CI workflow](../.github/workflows/ci.yml)
@@ -83,18 +85,18 @@ export PYTHONPATH=python:experiments
 cargo test --release --locked --manifest-path rust/Cargo.toml
 python -m unittest discover -s tests
 python -m unittest discover -s experiments
-python tools/nightly.py --seed 20270141
+python tools/nightly.py --seed 20270181
 python tools/faults.py --models 3334
 ```
 
 | Check | Local observation | Scope |
 | --- | --- | --- |
-| Python core | 1,556 of 1,556 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
-| Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. 2,520 sequences include an actuator. |
+| Python core | 1,640 of 1,640 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
+| Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. 2,520 sequences include a drive, loop edits and a route label. |
 | Invalid models | Both engines rejected 126,692 mutations and accepted 3,334 controls | 38 mutation types per control. |
-| Visual agreement | All seven outline fixtures scored 1.000 F1. All seven displaced controls fell below 0.99. | Four pixels per unit and one pixel of tolerance along each axis. No text or scan recognition score. |
-| File exchange | [QCAD, DEXPI schema and pyDEXPI checks](interop-preview.md) passed on a synthetic transfer | Proteus schema compilation is unresolved. |
-| Developer workflow | Three commands completed in a fresh virtual environment | Requires an existing checkout, uv and structured input. A fresh timed agent comparison remains open. |
+| Visual agreement | Nine synthetic revisions scored 1.000 outline F1. [Two QCAD revisions](visual-evidence.md) also passed glyph checks. | Four pixels per unit and one pixel of tolerance along each axis. No scan recognition score. |
+| File exchange | [QCAD, DEXPI schema and pyDEXPI checks](interop-preview.md) passed across a transfer example and 96 external XML edits | Proteus schema compilation is unresolved. |
+| Developer workflow | Three commands completed in a fresh virtual environment | Requires an existing checkout, uv and structured input. See [matched agent runs](agent-evaluation.md) for time, cost and quality. |
 
 These measurements are a baseline. Expand the set of reference drawings
 before treating any result as a general performance guarantee.

@@ -26,6 +26,8 @@ Verificator example targets DEXPI 1.3. It provides no evidence of 2.0.1 support.
 | Pipe and signal paths | Trace physical adjacency separately | No flow calculation or valve-state simulation | [Tracing](../tests/test_trace.py) |
 | Mounted valve actuators | Edit a mount, move the valve and retain the actuator tag, owner and signal endpoint | Sheet offsets only. No mechanical simulation. | [Assembly parity](../tests/test_parity.py) and [DXF](../experiments/test_cli.py) |
 | Positioners and loops | Retain the valve reference on rename and reject invalid targets and duplicate memberships | No mechanical constraints or control logic | [Control relationships](../tests/test_parity.py) |
+| Control loop register | Rename a loop, edit membership, extract members and reject deletion while in use | Sheet-local. Null tags require review. | [Command parity](../tests/test_parity.py) and [CSV](../tests/test_exchange_rc.py) |
+| Owned annotations | Translate a bubble with its owner or attach a tag to a fraction of a pipe route | Fixed labels stay on the sheet. Splitting keeps the original segment ID. | [Annotation checks](../experiments/test_dense.py) |
 | Instrument fields | Bind field placement to an object and preserve it through a rename | Optional positions indexed by field order | [Python and Rust](../tests/test_parity.py) |
 | Equipment across sheets | Link occurrences and confirm off-page references | Python project API | [Project](../tests/test_project.py) |
 | Unknown identity | Keep temporary IDs and unbound labels in review | Requires evidence to confirm | [Review](../tests/test_review.py) |
@@ -103,6 +105,38 @@ block reference and checks it on readback through the CLI. The fallback
 symbol draws a stem to the valve. Custom artwork supplies its own stem.
 Keep the original JSON to reconstruct the full assembly. Standalone DEXPI
 and Proteus exports reject this assembly in the current exchange profile.
+
+## Control loop register
+
+The sheet's optional `controlLoops` map stores an ID and a mutable tag.
+An object's `loopIds` list is the only source of membership. Objects may
+belong to several loops. Each ID must exist in the map once it is present.
+A null tag means the ID is known and the name still needs review.
+
+Continue the example above to name the existing loop and change its tag.
+
+```python
+named = adjusted.transaction([
+    {"op": "define_loop", "id": "F-1", "value": "FC-101"},
+    {"op": "define_loop", "id": "S-2", "value": "Safety 2"},
+    {"op": "set_loops", "id": "p", "value": ["F-1", "S-2"]},
+    {"op": "rename_loop", "id": "F-1", "value": "FC-201"},
+])
+assert named.loop_records() == [
+    {"id": "F-1", "tag": "FC-201", "members": ["a", "p", "v"]},
+    {"id": "S-2", "tag": "Safety 2", "members": ["p"]},
+]
+```
+
+Older sheets with only `loopIds` remain readable. The first `define_loop`
+keeps every other existing ID with a null tag. Define at least one loop
+before using `set_loops`. Pass an empty list to clear an object's memberships.
+`remove_loop` accepts an unused ID. A command that would leave dangling
+references fails before replacing the previous revision.
+
+Use the ID to join tables. Loop names may repeat. This register does not
+describe controller tuning, signal direction, interlocks or safety logic.
+The [exchange guide](exchange.md) covers CSV joins and standalone losses.
 
 ## Field placement contract
 
