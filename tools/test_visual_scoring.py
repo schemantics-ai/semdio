@@ -4,7 +4,7 @@ import unittest
 from xml.etree import ElementTree as ET
 
 import numpy as np
-from check_proteus_polygons import check_polygons
+from check_proteus_geometry import check_geometry
 from check_proteus_visual import strings
 from check_reference_visual import near, score
 from PIL import Image, ImageFilter
@@ -22,7 +22,7 @@ class VisualScoring(unittest.TestCase):
         <g transform="translate(8 4) rotate(90) scale(2 3)">
         <polygon data-object="s" stroke="red" fill="red" points="0,0 1,0 0,1"/>
         </g></g></svg>"""
-        self.assertEqual(check_polygons(source, ET.fromstring(svg)), 1)
+        self.assertEqual(check_geometry(source, ET.fromstring(svg)), {"polygon": 1})
         for old, new in [
             ("polygon", "polyline"),
             ("rotate(90)", "rotate(0)"),
@@ -32,7 +32,40 @@ class VisualScoring(unittest.TestCase):
             ("0,1", "1,1"),
         ]:
             with self.subTest(old=old), self.assertRaises(ValueError):
-                check_polygons(source, ET.fromstring(svg.replace(old, new)))
+                check_geometry(source, ET.fromstring(svg.replace(old, new)))
+
+    def test_line_circle_and_arc_corruption(self):
+        source = ET.fromstring("""<PlantModel><CenterLine ID="l">
+        <Coordinate X="0" Y="0"/><Coordinate X="5" Y="6"/></CenterLine>
+        <Equipment ID="t"><Label ID="lbl"><Circle Radius="4" Filled="Solid">
+        <Position><Location X="1" Y="2"/></Position></Circle></Label>
+        <TrimmedCurve StartAngle="0" EndAngle="270"><Circle Radius="2">
+        <Position><Location X="0" Y="0"/></Position></Circle></TrimmedCurve>
+        </Equipment></PlantModel>""")
+        svg = """<svg xmlns="http://www.w3.org/2000/svg"><g transform="scale(1 -1)">
+        <polyline data-object="l" points="0,0 5,6"/>
+        <ellipse data-object="t" cx="1" cy="2" rx="4" ry="4" fill="red" stroke="red"
+          transform="rotate(0 1 2)"/>
+        <path data-object="t" d="M 2 0 A 2 2 0 1 1 0 -2" transform="rotate(0 0 0)"/>
+        </g></svg>"""
+        self.assertEqual(
+            check_geometry(source, ET.fromstring(svg)),
+            {"polyline": 1, "ellipse": 1, "path": 1},
+        )
+        for old, new in [
+            ("5,6", "6,5"),
+            ('rx="4"', 'rx="3"'),
+            ('fill="red"', ""),
+            ('data-object="t"', 'data-object="lbl"'),
+            ("M 2", "M 3"),
+            ("A 2 2", "A 3 2"),
+            ("0 1 1 0", "0 0 1 0"),
+            ("0 1 1 0", "0 1 0 0"),
+            ("0 -2", "0 -4"),
+            ("rotate(0 0 0)", "rotate(90 0 0)"),
+        ]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                check_geometry(source, ET.fromstring(svg.replace(old, new)))
 
     def test_one_pixel_neighborhood(self):
         for size in [(1, 1), (1, 4), (4, 1), (3, 3)]:

@@ -150,7 +150,7 @@ now draws a closed polygon and uses the presentation color for solid fills.
 It reports point count mismatches, fewer than three distinct vertices and
 unsupported fill modes.
 
-The [polygon check](../tools/check_proteus_polygons.py) expands each
+The [polygon check](../tools/check_proteus_geometry.py) expands each
 catalogue use, applies its XML reference vector and scale, and compares
 the resulting vertices with the SVG transformed back into sheet coordinates.
 It compares multiplicity, owner and solid versus outline, rounding coordinates
@@ -170,6 +170,34 @@ on C03 AVV in 4.0.1. Neither screenshot has a calibrated viewport. The 15
 scored HEX exports contain no polygons and both SVG profiles were unchanged.
 This is evidence of XML geometry preservation. The supplied PNGs have no
 separate text layer, so an independent shape-only Visual F1 remains unknown.
+
+## Placed lines, circles and arcs
+
+The [geometry audit](../tools/check_proteus_geometry.py) compares the
+source and SVG as multisets. A repeated symbol counts once per placement.
+A centerline with its own ID retains that ID. A graphic on a label belongs
+to the enclosing object. For circular arcs the check compares both ends,
+transformed radius vectors and the large-arc and sweep flags. For circles
+it compares the center and two radius vectors. Ten additional corruption
+tests cover coordinates, label ownership, radii, fill, rotation and arc flags.
+
+| Pinned XML | Lines and polylines | Circles | Circular arcs | Polygons |
+| --- | ---: | ---: | ---: | ---: |
+| 18 Proteus 4.0.1 exports | 4,703 | 61 | 58 | 5 |
+| 3 Proteus 4.1.1 exports | 402 | 25 | 18 | 21 |
+| Total | 5,105 | 86 | 76 | 26 |
+
+All 5,293 placements matched after correcting the handling of
+`Filled="Solid"` on circles. Previously the renderer left 11 valve discs
+hollow on C01 and one on C03 in the 4.1.1 files. Restoring their fills
+changed 640 and 3,641 RGB pixels respectively at eight pixels per mm.
+The probe repeats the comparison by disabling the fills. Both label edits
+still leave the rest of the image unchanged. The scored 4.0.1 HEX SVGs
+were byte-identical to the baseline-adjusted versions in both modes.
+
+This audit covers the listed geometry on the pinned files. It does not
+measure stroke appearance, exact color, clipping, text or draw order.
+An XML placement can agree with the SVG while differing from a supplied PNG.
 
 ## Reproduce
 

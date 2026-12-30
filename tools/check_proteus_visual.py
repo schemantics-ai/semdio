@@ -9,7 +9,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 import resvg_py
-from check_proteus_polygons import check_polygons
+from check_proteus_geometry import check_geometry
 from check_reference_visual import ink, near, pinned, score
 from PIL import Image
 from semdio.xml_graphics import render_svg
@@ -81,7 +81,7 @@ def measure(source, folder, fonts):
             raise ValueError(f"{stem} dropped or altered a label in {mode}")
         result[mode] = {
             "labels": labels.total(),
-            "polygons": check_polygons(ET.fromstring(xml), ET.fromstring(svg)),
+            "geometry": check_geometry(ET.fromstring(xml), ET.fromstring(svg)),
         }
         if "-AVV." in stem:
             if ref.size != (1348, 1050):

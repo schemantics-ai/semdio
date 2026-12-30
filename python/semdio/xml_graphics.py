@@ -282,7 +282,11 @@ def _render(root, *, proteus_text="declared"):
             a, b = a * stretch[0], b * stretch[1]
             color, width = _style(curve, mm)
             fill = _data(curve, "FillStyle")
-            if fill is not None and fill.get("data", "").endswith(".Solid"):
+            if legacy and curve.get("Filled", "None") not in ("None", "Solid"):
+                warnings.append(f"Unsupported curve fill on {owner}")
+            if (legacy and curve.get("Filled") == "Solid") or (
+                fill is not None and fill.get("data", "").endswith(".Solid")
+            ):
                 attrs["fill"] = color
             attrs.update(
                 {

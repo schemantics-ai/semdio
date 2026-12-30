@@ -8,7 +8,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 import resvg_py
-from check_proteus_polygons import check_polygons
+from check_proteus_geometry import check_geometry
 from check_reference_visual import NS, ink, pinned
 from PIL import Image
 from semdio.native_xml import retag_xml
@@ -64,7 +64,8 @@ def check(folder, font, out, case):
     if not 0 < fraction < 0.2:
         raise ValueError(f"{name} blank or obscured sheet")
     result = {"foreground_fraction": fraction}
-    count = check_polygons(source, before)
+    result["geometry"] = check_geometry(source, before)
+    count = result["geometry"]["polygon"]
     result["placed_polygons"] = count
     if count:
         stripped = ET.fromstring(ET.tostring(before))
@@ -76,6 +77,20 @@ def check(folder, font, out, case):
         result["polygon_pixels"] = int(delta.sum())
         if not delta.any():
             raise ValueError("Polygons made no visible contribution")
+    hollow = ET.fromstring(ET.tostring(before))
+    discs = [
+        e for e in hollow.iter(NS + "ellipse") if e.get("fill") not in (None, "none")
+    ]
+    result["solid_discs"] = len(discs)
+    if discs:
+        for disc in discs:
+            disc.set("fill", "none")
+        delta = (np.asarray(image) != np.asarray(raster(hollow, scale, font))).any(
+            axis=2
+        )
+        result["fill_pixels"] = int(delta.sum())
+        if not delta.any():
+            raise ValueError("Solid discs made no visible contribution")
     if uid is None:
         return result
     changed = retag_xml(raw, uid, old, new)

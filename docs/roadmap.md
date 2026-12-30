@@ -71,7 +71,9 @@ The [Proteus 4.0.1 development set](proteus-visual.md) exposed a metre-scale
 stroke error and a label placement mismatch. All five scored page exports
 remain below 99% and three CAD screenshots lack calibrated viewports.
 Of ten additional component examples, one passed both full-sheet and
-process-area gates. Two Proteus 4.1.1 retags changed both intended labels
+process-area gates. A separate [geometry audit](proteus-visual.md#placed-lines-circles-and-arcs)
+matched 5,293 placements across 21 XML exports after restoring the fills
+on 12 valve discs. Two Proteus 4.1.1 retags changed both intended labels
 and no pixels outside the expected windows.
 
 ## 4. Interoperability

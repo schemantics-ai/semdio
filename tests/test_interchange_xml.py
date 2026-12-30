@@ -233,6 +233,18 @@ class Graphics(unittest.TestCase):
             warnings = render_svg(raw.replace(old, bad))[1]
             self.assertTrue(any(reason in w for w in warnings))
 
+    def test_proteus_valve_fill(self):
+        raw = proteus("""<PipingComponent ID="v"><Circle Radius="2" Filled="Solid">
+          <Presentation R="0.5" G="0.5" B="0"/>
+          <Position><Location X="3" Y="5"/></Position></Circle></PipingComponent>""")
+        svg, _ = render_svg(raw)
+        disc = ET.fromstring(svg).find(".//{*}ellipse")
+        self.assertEqual(disc.get("fill"), "#808000")
+        self.assertEqual(disc.get("data-object"), "v")
+        svg, warnings = render_svg(raw.replace(b"Solid", b"Hatched"))
+        self.assertIn("Unsupported curve fill on v", warnings)
+        self.assertIsNone(ET.fromstring(svg).find(".//{*}ellipse").get("fill"))
+
     def test_proteus_shape_and_arc(self):
         raw = proteus("""<ShapeCatalogue><Symbol ComponentName="pump">
           <TrimmedCurve StartAngle="0" EndAngle="270"><Circle Radius="4">
