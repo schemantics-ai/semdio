@@ -3,6 +3,7 @@
 from collections import defaultdict
 from copy import deepcopy
 
+from semdio.exchange import _tag_origin
 from semdio.review import _tag_key
 
 
@@ -32,20 +33,17 @@ def _duplicates(entries):
     return {key for bucket in ids.values() if len(bucket) > 1 for key in bucket}
 
 
-def registers(sheet):
-    """Separate explicit assets, inferred identities and lines needing review."""
-    links = sheet.connections(include_review=True)
+_CATEGORIES = {
+    "equipment": "equipment",
+    "instrument": "instruments",
+    "valve": "valves",
+    "nozzle": "nozzles",
+}
+
+
+def object_rows(sheet):
+    """Resolve identity once for lists, Sheet scenes and DXF block records."""
     d = sheet.drawing
-    categories = {
-        "equipment": "equipment",
-        "instrument": "instruments",
-        "valve": "valves",
-        "nozzle": "nozzles",
-    }
-    result = {name: [] for name in categories.values()}
-    result.update(
-        lines=[], signals=[], loops=[], pending=sheet.pending, review=[], other=[]
-    )
     reasons_by_id = defaultdict(list)
     rows = []
     identities = []
@@ -53,12 +51,13 @@ def registers(sheet):
         group = meta["group"]
         tag = sheet[key].tag
         row = {"id": key, "tag": tag, "kind": sheet[key].kind, "group": group}
+        row["tagOrigin"] = _tag_origin(meta)
         for field in ("owner", "name", "function", "resolution", "loopIds"):
             if field in meta:
                 row[field] = deepcopy(meta[field])
         primary_element = group == "fitting" and meta.get("function") == "FE"
         rows.append((key, row, primary_element))
-        if tag and (group in categories or primary_element):
+        if tag and (group in _CATEGORIES or primary_element):
             role = "instrument" if primary_element else group
             function = (
                 _tag_key(meta.get("function", "")) if role == "instrument" else ""
@@ -84,7 +83,7 @@ def registers(sheet):
             if "sourceTag" in meta:
                 row["sourceTag"] = meta["sourceTag"]
             reasons_by_id[key].append("CHECK_NOZZLE_TAG")
-        if (group in categories or primary_element) and not tag:
+        if (group in _CATEGORIES or primary_element) and not tag:
             reasons_by_id[key].append("MISSING_TAG")
     for key in _duplicates(identities):
         reasons_by_id[key].append("DUPLICATE_TAG")
@@ -92,6 +91,18 @@ def registers(sheet):
     for key, row, _ in rows:
         if row.get("owner") in reasons_by_id:
             reasons_by_id[key].append("CHECK_OWNER")
+    return rows, reasons_by_id
+
+
+def registers(sheet):
+    """Separate explicit assets, inferred identities and lines needing review."""
+    links = sheet.connections(include_review=True)
+    d = sheet.drawing
+    result = {name: [] for name in _CATEGORIES.values()}
+    result.update(
+        lines=[], signals=[], loops=[], pending=sheet.pending, review=[], other=[]
+    )
+    rows, reasons_by_id = object_rows(sheet)
     held = set(reasons_by_id)
     for key, row, primary_element in rows:
         if key in held:
@@ -99,7 +110,7 @@ def registers(sheet):
                 {"type": "object", "item": row, "reasons": reasons_by_id[key]}
             )
         else:
-            result[categories.get(row["group"], "other")].append(row)
+            result[_CATEGORIES.get(row["group"], "other")].append(row)
             if primary_element:
                 result["instruments"].append(deepcopy(row))
     loops = d.loop_records()

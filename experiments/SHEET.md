@@ -108,3 +108,14 @@ The offset follows the current route with positive y down. JSON accepts an
 array or `false`. The text follows the group's current tag after a rename.
 Auto-generated group IDs and pending links do not produce labels. Check
 crowded drawings for overlaps. Older models keep their saved placements.
+
+### Editing a projecting nozzle
+
+Use `sheet.drawing.edit("slide", nozzle.id, y)` for a vertical wall.
+The value is a local coordinate along the wall. On a horizontal wall,
+supply the local x coordinate instead. Assign the returned drawing to
+`sheet.drawing` to keep the revision. Python and Rust update the mount
+and tip together. A corner, a second nozzle on the same mount, or a
+lateral move away from the centerline of a circular stem is rejected.
+The core checks dimensions and the declared profile. Sheet checks the
+custom artwork against that declaration.

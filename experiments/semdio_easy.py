@@ -12,6 +12,7 @@ from easy_contacts import check_contacts
 from profiles import geometry, vessel_offset
 from semdio import Drawing
 from semdio.editable import VALVES, _loop_tag, _ordered, _point
+from semdio.exchange import _tag_origin
 from semdio.library import SYMBOLS
 from semdio.rules import _identifier
 from semdio_render import export, scene_geometry
@@ -403,6 +404,11 @@ class Part:
         return None if part.get("untagged") else part["tag"]
 
     @property
+    def tag_origin(self):
+        """Describe a tag without implying approval or inferring a missing name."""
+        return _tag_origin(self.sheet.drawing.parts[self.id])
+
+    @property
     def kind(self):
         return self.sheet.drawing.plant["objects"][self.id]["kind"]
 
@@ -598,10 +604,21 @@ class Sheet:
         parse_shapes({name: primitives})
         self.drawing.plant.setdefault("symbols", {})[name] = deepcopy(primitives)
 
+    def _identities(self):
+        from sheet_registers import object_rows
+
+        rows, holds = object_rows(self)
+        return {
+            key: {"tagOrigin": row["tagOrigin"], "identityIssues": holds.get(key, [])}
+            for key, row, _ in rows
+        }
+
     def scene(self):
         """Return the same geometry, tags and notes used for DXF export."""
         _check_extensions(self.drawing)
         scene = scene_geometry(self.drawing, **_artwork(self.drawing))
+        for key, identity in self._identities().items():
+            scene["objects"][key].update(identity)
         issues = {}
         for row in self._connection_issues():
             issues.setdefault(row["line"], []).append(row)
@@ -960,6 +977,20 @@ class Sheet:
     def _document(self):
         _check_extensions(self.drawing)
         doc = export(self.drawing, **_artwork(self.drawing))
+        # Preserve the stable SEMDIO payload and the existing hidden TAG.
+        # This separate record lets downstream tools identify computed aliases.
+        identities = self._identities()
+        doc.appids.add("SEMDIO_IDENTITY")
+        for ref in doc.modelspace().query("INSERT"):
+            if ref.has_xdata("SEMDIO"):
+                identity = identities[ref.get_xdata("SEMDIO")[0].value]
+                ref.set_xdata(
+                    "SEMDIO_IDENTITY",
+                    [
+                        (1000, identity["tagOrigin"]),
+                        *((1000, reason) for reason in identity["identityIssues"]),
+                    ],
+                )
         flags = {}
         for issue in self._connection_issues():
             flags.setdefault(issue["line"], set()).add(issue["code"])

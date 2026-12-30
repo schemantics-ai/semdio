@@ -110,3 +110,43 @@ class SourceHolds(unittest.TestCase):
         s.pipe(s["tank"].right, v.left, id="alt", pending=True)
         self.assert_held(s, "PENDING_SOCKET")
         self.assertEqual(s.review_connections()[0]["proposals"], ["alt"])
+
+    def test_alias_metadata_survives_owner_rename(self):
+        s = self.build()
+        for step, origin, alias, reasons in [
+            (0, "source", "T1-N1", []),
+            (1, "derived", "T2-N1", ["CHECK_NOZZLE_TAG"]),
+        ]:
+            if step:
+                s["tank"].rename("T2")
+            s.write(self.path, self.path.with_suffix(".dxf"))
+            s = Sheet.load(self.path)
+            self.assertEqual(s["n"].tag_origin, origin)
+            obj = s.scene()["objects"]["n"]
+            self.assertEqual(obj["tagOrigin"], origin)
+            self.assertEqual(obj["identityIssues"], reasons)
+            dxf = ezdxf.readfile(self.path.with_suffix(".dxf"))
+            ref = next(
+                e
+                for e in dxf.modelspace().query("INSERT")
+                if e.get_xdata("SEMDIO")[0].value == "n"
+            )
+            self.assertEqual(ref.get_attrib_text("TAG"), alias)
+            self.assertTrue(ref.get_attrib("TAG").is_invisible)
+            self.assertEqual(
+                [v.value for v in ref.get_xdata("SEMDIO_IDENTITY")], [origin, *reasons]
+            )
+            if step:
+                held = next(
+                    r["item"] for r in s.registers()["review"] if r["item"]["id"] == "n"
+                )
+                self.assertEqual(held["sourceTag"], "T1-N1")
+                self.assertEqual(held["derivedTag"], "T2-N1")
+                self.assertIsNone(held["tag"])
+
+    def test_origin_is_distinct_from_review(self):
+        s = self.build()
+        s.drawing.parts["n"]["review"] = "Check print"
+        self.assertEqual(s["n"].tag_origin, "source")
+        self.assertEqual(s.scene()["objects"]["n"]["identityIssues"], ["SOURCE_REVIEW"])
+        self.assertEqual(s.tank(at=(70, 280)).tag_origin, "internal_id")

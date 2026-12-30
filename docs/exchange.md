@@ -227,3 +227,26 @@ release.
 ## Additional XML tools
 
 Use the opt-in [Proteus export and standalone XML review](interop.md) for a bounded 4.1.1 projection or the [4.1 profile](proteus-schema.md), or for inspection of a third-party sheet. The default export set and the integrity requirements for reopening a complete Semdio drawing are unchanged.
+
+### Internal and derived labels
+
+In the development tree, the final `objects.csv` column `tag_origin`
+distinguishes model labels from observed nozzle tags. The raw tag column
+retains computed names so that consumers can join an older table by the
+same identifiers. Prefer the object ID for joins. Use the
+[Sheet register](../experiments/REGISTERS.md#distinguish-a-label-from-its-evidence)
+for a list that withholds unresolved items. A declared or source label
+does not certify the type or the connection.
+
+The DEXPI 2.0.1 writer omits tag properties for objects explicitly marked
+untagged. It omits the nozzle subtag for generated contacts, placeholder
+names and observed contacts without a matching full source tag. The
+objects and their references stay in the model. The loss report identifies
+the omitted fields. A native Drawing nozzle with a declared name and no
+observation marker still exports its subtag. Separate source review notes
+require the JSON and can coexist with a DEXPI label.
+
+An unchanged XML and JSON pair from the previous writer can still reopen
+when its bytes match the old projection exactly. Semdio warns when that
+projection used internal labels. Export again to apply the new rules.
+Changing the XML label independently still raises a conflict.
