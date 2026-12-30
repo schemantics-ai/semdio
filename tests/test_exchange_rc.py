@@ -143,7 +143,10 @@ class Exchange(unittest.TestCase):
 
     @unittest.skipUnless(ezdxf, "install semdio[exchange]")
     def test_direct_joint(self):
-        d, _ = self.d.edit("move", "valve", [180, 100])
+        d = self.d
+        d.plant["sheets"]["D01"]["valve"][:2] = [180, 100]
+        d.plant["lines"]["feed"]["route"]["joint"] = True
+        d.validate()
         self.assertEqual(d.route("feed"), [[180, 100]])
         report = export_drawing(d, self.out, formats="dxf")
         self.assertIn("POINT", " ".join(report["limitations"]))

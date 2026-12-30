@@ -116,8 +116,10 @@ and the independently tagged drive. These sequences also create and rename a loo
 change memberships three times and preserve an anchored pipe label. Every step compares the two
 implementations and reopens the model to check geometry and topology. Each
 sequence also checks a batch replay in both languages. The million counts
-commands, including repeated assignments. Batch replays and the separate
-126,692 damaged inputs do not contribute to that count.
+accepted commands, including repeated assignments. When a generated valve move
+would collapse the pipe to the inserted valve, both engines must reject it.
+The run counts only the subsequent valid move. Batch replays and the separate
+166,700 damaged inputs do not contribute to that count.
 
 Use the first seed from the run log for a manual dispatch or local run.
 To reproduce one failing worker, use its individual seed with stress.py.
@@ -125,7 +127,7 @@ Build the release replay example first and run from this checkout.
 
 ```sh
 export PYTHONPATH=python
-python tools/nightly.py --seed 20261230
-python tools/stress.py --seed 20261231 --sequences 250 --vary-geometry
+python tools/nightly.py --seed 20270601
+python tools/stress.py --seed 20270623 --sequences 250 --vary-geometry
 python tools/faults.py --models 3334
 ```

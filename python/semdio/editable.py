@@ -4,10 +4,12 @@ import math
 import re
 from collections import Counter, defaultdict
 from copy import deepcopy
+from sys import float_info
 
 from . import _document, _engineering, _instrumentation, _piping, check
 from ._strict import parse_strict
 from .core import add, connect, load_data, new
+from .rules import _identifier, _number
 
 VALVES = (
     "control_valve",
@@ -47,7 +49,8 @@ def _sync_display(part):
 
 
 def _finite(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    # Match the Rust drawing reader's exact integer range before conversion.
+    return _number(value) and (type(value) is not int or abs(value) <= 2**53)
 
 
 def _point(value):
@@ -183,6 +186,10 @@ class Drawing:
     def add(
         self, key: str, tag: str, kind: str, x: float, y: float, group: str, **meta
     ):
+        if not _identifier(key) or not _loop_tag(tag) or not _loop_tag(group):
+            raise ValueError("Invalid object ID, tag or group")
+        if not all(_finite(v) and v > 0 for v in (x, y)):
+            raise ValueError("Expected positive finite position")
         if key in self.groups or key in self.parts:
             raise ValueError("Duplicate drawing ID")
         safe = self._safe_tag(tag, key)
@@ -225,11 +232,24 @@ class Drawing:
     def nozzle(
         self, key: str, owner: str, name: str, offset: list, inlet: bool = False
     ):
-        parent = self.parts[owner]
-        if parent["group"] != "equipment":
+        parent = self.parts.get(owner)
+        if parent is None or parent["group"] != "equipment":
             raise ValueError("Expected equipment")
+        if (
+            not _loop_tag(name)
+            or not isinstance(offset, (tuple, list))
+            or not _point(list(offset))
+        ):
+            raise ValueError("Expected nozzle name and offset")
+        binding = "bind_" + key
+        if binding in self.plant["lines"]:
+            raise ValueError("DUPLICATE_ID")
         x, y = self.position(owner)
         dx, dy = offset
+        if not all(
+            _finite(parent.get(k)) and parent[k] > 0 for k in ("width", "height")
+        ):
+            raise ValueError("Expected positive equipment dimensions")
         w, h = parent["width"] / 2, parent["height"] / 2
         axis = int(abs(dx) * h >= abs(dy) * w)
         self.add(
@@ -246,7 +266,7 @@ class Drawing:
             limit=max(math.ceil(abs(offset[axis])), int((w, h)[axis])),
         )
         a, b = (key, owner) if inlet else (owner, key)
-        connect(self.plant, "bind_" + key, a, b, "mount", "unspecified")
+        connect(self.plant, binding, a, b, "mount", "unspecified")
 
     def connect(
         self,
@@ -261,12 +281,38 @@ class Drawing:
         target="in",
         start_offset=(0, 0),
         end_offset=(0, 0),
+        *,
+        joint=False,
     ):
+        """Stage local inputs before publishing a line and its group together."""
+        if not _identifier(key) or not _identifier(group) or not _loop_tag(tag):
+            raise ValueError("Invalid line ID, group ID or tag")
         if group == "mount" or group in self.parts:
             raise ValueError("Reserved group")
-        g = self.groups.setdefault(group, dict(tag=tag, mode=mode, review=""))
+        if mode not in ("pipe", "signal") or (a == b and source == target):
+            raise ValueError("Invalid mode or self-connected port")
+        for uid, port in ((a, source), (b, target)):
+            if not _identifier(uid) or uid not in self.parts:
+                raise ValueError(f"Unknown endpoint {uid}")
+            if not _identifier(port) or port not in self.plant["objects"][uid]["ports"]:
+                raise ValueError(f"Unknown port {uid}.{port}")
+        g = self.groups.get(group, {"tag": tag, "mode": mode, "review": ""})
         if (g["tag"], g["mode"]) != (tag, mode):
             raise ValueError("Inconsistent group")
+        if via is None or isinstance(via, (str, bytes, dict)):
+            raise ValueError("Expected a sequence of route points")
+        try:
+            start, end = list(start_offset), list(end_offset)
+            points = list(map(list, via))
+        except TypeError as exc:
+            raise ValueError("Expected route coordinates") from exc
+        if not _point(start) or not _point(end) or not all(map(_point, points)):
+            raise ValueError("Expected finite route coordinates")
+        route = {"via": points, "start": start, "end": end}
+        if not isinstance(joint, bool) or (joint and (mode != "pipe" or points)):
+            raise ValueError("A joint requires a pipe without waypoints")
+        if joint:
+            route["joint"] = True
         connect(
             self.plant,
             key,
@@ -278,10 +324,8 @@ class Drawing:
             source_port=source,
             target_port=target,
         )
-        self.plant["streams"][group]["drawing"] = g
-        self.plant["lines"][key]["route"] = dict(
-            via=list(map(list, via)), start=list(start_offset), end=list(end_offset)
-        )
+        self.plant["streams"][group]["drawing"] = self.groups[group] = g
+        self.plant["lines"][key]["route"] = route
 
     def route(self, line: str) -> list:
         return self.route_for(self.plant, line)
@@ -386,7 +430,9 @@ class Drawing:
         self.validate()
         return _instrumentation.paths(self.plant)
 
-    def with_document(self, identifier, properties, tag_parts=None, *, model_id="plant"):
+    def with_document(
+        self, identifier, properties, tag_parts=None, *, model_id="plant"
+    ):
         """Replace the sheet metadata and declared equipment tag parts on a copy."""
         self.validate()
         revision = Drawing(deepcopy(self.plant))
@@ -545,11 +591,13 @@ class Drawing:
         for k, t in self.parts.items():
             obj = self.plant["objects"][k]
             claim_handle(t)
-            if t["group"] == "valve" and any(
+            if any(
                 field in t and (not _finite(t[field]) or t[field] <= 0)
                 for field in ("width", "height")
             ):
-                raise ValueError("Invalid valve dimension")
+                raise ValueError(f"{k}: invalid {t['group']} dimension")
+            if "angle" in t and not _finite(t["angle"]):
+                raise ValueError(f"{k}.angle requires a finite number")
             if "displayFields" in t:
                 fields = t["displayFields"]
                 if not (
@@ -695,6 +743,16 @@ class Drawing:
                 a + b for a, b in zip(self.position(owner), t["offset"])
             ]:
                 raise ValueError("Detached nozzle")
+            axis, limit = t.get("axis"), t.get("limit")
+            if (
+                type(axis) is not int
+                or axis not in (0, 1)
+                or not _finite(limit)
+                or abs(t["offset"][axis]) > limit
+            ):
+                raise ValueError(f"{k}: invalid nozzle slide axis or limit")
+        pipe_ports = {}
+        collapsed = set()
         for k, e in self.plant["lines"].items():
             if k in attachments:
                 if "route" in e or e["mode"] != "pipe":
@@ -716,14 +774,20 @@ class Drawing:
                 if (
                     not isinstance(point, list)
                     or len(point) != 2
-                    or not all(
-                        type(v) in (int, float) and math.isfinite(v) for v in point
-                    )
+                    or not all(map(_finite, point))
                 ):
                     raise ValueError(f"{k}.route requires finite coordinate pairs")
             for side, label in (("start", "sourceName"), ("end", "targetName")):
                 part = self.parts[e[side]]
                 port = e["sourcePort" if side == "start" else "targetPort"]
+                if e["mode"] == "pipe":
+                    # A nozzle has one physical contact even when flow reverses.
+                    socket = (e[side], None if part["group"] == "nozzle" else port)
+                    if socket in pipe_ports:
+                        raise ValueError(
+                            f"{k}: pipe port {e[side]}.{port} already used by {pipe_ports[socket]}"
+                        )
+                    pipe_ports[socket] = k
                 if (e[side], port) in parked:
                     raise ValueError("Occupied socket marked vacant")
                 _check_contact(part, route[side])
@@ -737,12 +801,26 @@ class Drawing:
                 ):
                     raise ValueError(f"{k}.{side} conflicts with nozzle")
             path = self.route(k)
+            if "joint" in route:
+                if (
+                    route["joint"] is not True
+                    or e["mode"] != "pipe"
+                    or via
+                    or len(path) != 1
+                ):
+                    raise ValueError(f"{k}: invalid point joint")
+            elif len(path) < 2:
+                collapsed.add(k)
             if self.groups[e["streams"][0]]["mode"] != e["mode"] or not all(
                 math.isfinite(v) for pt in path for v in pt
             ):
                 raise ValueError(f"Invalid route {k}")
 
         _piping.index(self.plant)
+        if collapsed:
+            invalid = collapsed - _piping.direct_ids(self.plant)
+            if invalid:
+                raise ValueError(f"Zero-length route: {sorted(invalid)}")
         _document.validate(self.plant)
         _engineering.validate(self.plant)
         _instrumentation.validate(self.plant)
@@ -926,6 +1004,8 @@ class Drawing:
         return d, d._edit_checked(op, key, value, **options)
 
     def _edit_checked(self, op, key, value, **options):
+        if "scale" in options and op not in ("insert", "split"):
+            raise ValueError("Scale applies only to insert or split")
         if options and op in (
             "define_loop",
             "rename_loop",
@@ -967,6 +1047,7 @@ class Drawing:
         group=None,
         port=None,
         side=None,
+        scale=1,
     ):
         objects = self.plant["objects"]
         loc = self.plant["sheets"]["D01"]
@@ -1133,6 +1214,8 @@ class Drawing:
                 raise ValueError("Invalid segment")
             a, b = ps[segment : segment + 2]
             length = math.dist(a, b)
+            if not 0 < length < math.inf:
+                raise ValueError("Invalid segment length")
             axis = int(abs(a[0] - b[0]) < abs(a[1] - b[1]))
             direction = [(v - u) / length for u, v in zip(a, b)]
             before, after = ps[1 : segment + 1], ps[segment + 1 : -1]
@@ -1149,13 +1232,21 @@ class Drawing:
             else:
                 split = op == "split"
                 if (
-                    length < 100
+                    type(scale) not in (int, float)
+                    or (type(scale) is int and scale > 2**53)
+                    or not float_info.min <= scale <= float_info.max / 100
+                    or length / 100 < scale
                     or (not split and kind not in VALVES)
                     or e["mode"] != "pipe"
                 ):
                     raise ValueError("Invalid insertion")
                 uid = _fresh("NEW", self.parts.keys() | self.groups.keys())
                 x, y = [u / 2 + v / 2 for u, v in zip(a, b)]
+                # Reject a footprint that disappears at this sheet's precision.
+                center = (x, y)[axis]
+                extent = 24 * scale * direction[axis]
+                if center + extent == center or center - extent == center:
+                    raise ValueError("Scale below sheet precision")
                 angle = round(math.degrees(math.atan2(b[1] - a[1], b[0] - a[0])), 9)
                 self.add(
                     uid,
@@ -1165,12 +1256,12 @@ class Drawing:
                     y,
                     "junction" if split else "valve",
                     angle=angle,
-                    width=48,
-                    height=36,
+                    width=48 * scale,
+                    height=36 * scale,
                     state="",
                     added=True,
                 )
-                off = [0, 0] if split else [24 * t for t in direction]
+                off = [0, 0] if split else [24 * scale * t for t in direction]
                 second = _fresh("edge", self.plant["lines"])
                 tail = self.plant["lines"][second] = deepcopy(e)
                 tail.update(start=uid, sourcePort="out")

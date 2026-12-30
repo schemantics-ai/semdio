@@ -324,7 +324,12 @@ def _write(source, shapes, extras, require_artwork=False):
                 )
     for row in drawing.connections():
         edge = drawing.plant["lines"][row["id"]]
-        line = space.add_lwpolyline([(x, -y) for x, y in row["vertices"]])
+        points = [(x, -y) for x, y in row["vertices"]]
+        line = (
+            space.add_point(points[0])
+            if len(points) == 1
+            else space.add_lwpolyline(points)
+        )
         _metadata(
             line,
             row["id"],
@@ -337,7 +342,7 @@ def _write(source, shapes, extras, require_artwork=False):
         )
         if modern:
             route = edge.get("route", {})
-            if route.get("strokeWidth", 0) > 2:
+            if len(points) > 1 and route.get("strokeWidth", 0) > 2:
                 line.dxf.const_width = route["strokeWidth"]
             if route.get("color") == "red":
                 line.dxf.color = 1

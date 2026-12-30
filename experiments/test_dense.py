@@ -230,11 +230,20 @@ class AnchoredLabels(unittest.TestCase):
     def test_collapsed_route(self):
         from route_labels import placed
 
-        collapsed, _ = self.d.edit("move", "v0", [51, 31])
+        with self.assertRaisesRegex(ValueError, "Zero-length"):
+            self.d.edit("move", "v0", [51, 31])
+        collapsed = self.d
+        collapsed.plant["sheets"]["D01"]["v0"][:2] = [51, 31]
+        collapsed.plant["lines"]["l0"]["route"]["joint"] = True
+        collapsed.validate()
         self.assertEqual(collapsed.route("l0"), [[40, 31]])
         self.assertEqual(placed(collapsed, "g0", self.info)["position"], [42, 21])
         with TemporaryDirectory() as tmp:
-            publish(collapsed, Path(tmp) / "joint.dxf")
+            path = Path(tmp) / "joint.dxf"
+            publish(collapsed, path)
+            space = ezdxf.readfile(path).modelspace()
+            self.assertEqual(len(space.query("POINT")), 1)
+            self.assertTrue(all(len(e) >= 2 for e in space.query("LWPOLYLINE")))
 
     def test_route_rename_reopen_cli(self):
         import subprocess

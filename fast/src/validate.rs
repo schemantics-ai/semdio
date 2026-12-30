@@ -77,15 +77,7 @@ fn role(obj: &Object) -> bool {
         return false;
     }
     if d.group == "nozzle" {
-        return obj.kind == "nozzle"
-            && d.axis
-                .as_ref()
-                .is_some_and(|n| matches!(n.as_u64(), Some(0 | 1)))
-            && d.limit
-                .as_ref()
-                .is_some_and(|n| bounded(n) && n.as_u64().is_some())
-            && d.state.is_none()
-            && d.added.is_none();
+        return obj.kind == "nozzle" && d.state.is_none() && d.added.is_none();
     }
     if d.owner.is_some()
         || d.name.is_some()
@@ -161,6 +153,19 @@ pub fn valid(p: &Plant) -> bool {
             let (Some(parent), Some([px, py, _])) = (p.objects.get(owner), sheet.get(owner)) else {
                 return false;
             };
+            let axis = match d.axis.as_ref().and_then(Number::as_u64) {
+                Some(0) => 0,
+                Some(1) => 1,
+                _ => return false,
+            };
+            let Some(limit) = d
+                .limit
+                .as_ref()
+                .filter(|n| bounded(n))
+                .and_then(Number::as_u64)
+            else {
+                return false;
+            };
             // Exact, unique stored tags imply unique names per owner. Positive
             // coordinates rule out signed zero when hashing occupied sockets.
             if parent.drawing.group != "equipment"
@@ -172,6 +177,9 @@ pub fn valid(p: &Plant) -> bool {
                     != Some(name.as_str())
                 || !sockets.insert((owner, x.to_bits(), y.to_bits()))
                 || !point(offset)
+                || !offset[axis]
+                    .as_f64()
+                    .is_some_and(|v| v.abs() <= limit as f64)
                 || !px
                     .as_f64()
                     .is_some_and(|n| n + offset[0].as_f64().unwrap() == x)
@@ -186,6 +194,7 @@ pub fn valid(p: &Plant) -> bool {
     }
 
     let mut attachments = 0;
+    let mut pipes = HashSet::with_capacity(2 * p.lines.len());
     for (id, line) in &p.lines {
         let group = &line.streams[0];
         let Some(stream) = p.streams.get(group) else {
@@ -220,9 +229,26 @@ pub fn valid(p: &Plant) -> bool {
             let Some(route) = &line.route else {
                 return false;
             };
-            if !route.via.iter().all(point)
+            let source = (a.drawing.group != "nozzle").then_some(&line.source_port);
+            let target = (b.drawing.group != "nozzle").then_some(&line.target_port);
+            if !pipes.insert((&line.start, source))
+                || !pipes.insert((&line.end, target))
+                || !route.via.iter().all(point)
                 || !contact(a, &route.start, route.source_name.as_deref())
                 || !contact(b, &route.end, route.target_name.as_deref())
+            {
+                return false;
+            }
+            let endpoint = |id: &String, offset: &Point| {
+                let pos = &sheet[id];
+                [0, 1].map(|i| pos[i].as_f64().unwrap() + offset[i].as_f64().unwrap())
+            };
+            let start = endpoint(&line.start, &route.start);
+            if start == endpoint(&line.end, &route.end)
+                && route
+                    .via
+                    .iter()
+                    .all(|pt| pt.each_ref().map(|n| n.as_f64().unwrap()) == start)
             {
                 return false;
             }

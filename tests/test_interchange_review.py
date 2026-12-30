@@ -39,7 +39,10 @@ class SourceReview(unittest.TestCase):
                 candidate_labels(d, [label, row])
 
     def test_joint_flags_and_no_mount_stream(self):
-        d, _ = feed().edit("move", "v", [140, 100])
+        d = feed()
+        d.plant["sheets"]["D01"]["v"][:2] = [140, 100]
+        d.plant["lines"]["pipe"]["route"]["joint"] = True
+        d.validate()
         d.parts["v"]["review"] = "Check location"
         report = Review(d, "0" * 64).report()
         items = {r["id"]: r for r in report["items"]}
@@ -90,10 +93,24 @@ class SourceReview(unittest.TestCase):
         d.add("a", "A1", "gate_valve", 50, 200, "valve")
         d.add("b", "B1", "gate_valve", 400, 200, "valve")
         for key, y in [("f", 100), ("g", 300)]:
-            d.add(key, key.upper(), "coupling", 200, y, "fitting")
-            d.connect("a" + key, "a", key, "water", "Feed")
-            d.connect(key + "b", key, "b", "water", "Feed")
-        d.connect("bridge", "f", "g", "water", "Feed")
+            d.add(key, key.upper(), "pipe_tee", 200, y, "junction")
+            d.connect(
+                "a" + key,
+                "a",
+                key,
+                "water",
+                "Feed",
+                source="in" if key == "f" else "out",
+            )
+            d.connect(
+                key + "b",
+                key,
+                "b",
+                "water",
+                "Feed",
+                target="in" if key == "f" else "out",
+            )
+        d.connect("bridge", "f", "g", "water", "Feed", source="branch", target="branch")
         self.assertEqual(trace_adjacency(d)["pairs"], [("a", "b")])
 
 

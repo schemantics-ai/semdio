@@ -156,7 +156,7 @@ The tank owns the nozzle. That attachment does not add a second pipe to the regi
 
 ## Model
 
-[Roadmap](docs/roadmap.md) · [Model coverage](docs/model-coverage.md) · [Experimental renderer](experiments/README.md)
+[Roadmap](docs/roadmap.md) · [Model coverage](docs/model-coverage.md) · [Editing rules](docs/edit-safety.md) · [Experimental renderer](experiments/README.md)
 
 **Semdio JSON** stores one sheet. Each pipe connects to object IDs, so changing a valve’s display tag keeps its connections intact.
 

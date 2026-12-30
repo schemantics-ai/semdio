@@ -21,6 +21,18 @@ DELETE = object()
 
 # Each case changes exactly one value relative to its own intact control.
 FAULTS = {
+    "tank_width": ("objects.tank.drawing.width", -1),
+    "tank_height": ("objects.tank.drawing.height", 0),
+    "tank_angle": ("objects.tank.drawing.angle", "north"),
+    "instrument_height": ("objects.pos.drawing.height", False),
+    "actuator_width": ("objects.drive.drawing.width", None),
+    "nozzle_angle": (NOZZLE + ".angle", True),
+    "negative_axis": (NOZZLE + ".axis", -1),
+    "boolean_axis": (NOZZLE + ".axis", True),
+    "missing_axis": (NOZZLE + ".axis", DELETE),
+    "negative_limit": (NOZZLE + ".limit", -1),
+    "boolean_limit": (NOZZLE + ".limit", False),
+    "separated_joint": (ROUTE + ".joint", True),
     "actuator_owner_missing": ("objects.drive.drawing.owner", "absent"),
     "actuator_owner_equipment": ("objects.drive.drawing.owner", "tank"),
     "actuator_offset_missing": ("objects.drive.drawing.offset", DELETE),
@@ -99,7 +111,7 @@ def damage(plant, path, replacement):
         del record[field]
     else:
         record[field] = deepcopy(replacement)
-    if damaged == plant:
+    if damaged == plant and json.dumps(damaged) == json.dumps(plant):
         raise RuntimeError(f"No change at {path}")
     return damaged
 

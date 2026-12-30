@@ -205,7 +205,10 @@ class CadReview(unittest.TestCase):
     def test_position_review_joint(self):
         from semdio.cad_review import review_positions
 
-        d, _ = self.d.edit("move", "valve", [140, 100])
+        d = self.d
+        d.plant["sheets"]["D01"]["valve"][:2] = [140, 100]
+        d.plant["lines"]["feed"]["route"]["joint"] = True
+        d.validate()
         self.assertEqual(len(d.route("feed")), 1)
         export_drawing(d, self.path.parent, formats="dxf")
         doc = ezdxf.readfile(self.path)

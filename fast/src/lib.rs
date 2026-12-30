@@ -234,3 +234,19 @@ fn instrumentation_never_uses_the_plain_drawing_path() {
         assert!(edit(raw, raw_cmd).is_none());
     }
 }
+
+#[test]
+fn no_collapsed_intermediate_move_or_shared_nozzle_in_fast_path() {
+    let plant: Plant = serde_json::from_str(include_str!("../../rust/examples/tank.json")).unwrap();
+    let text = serde_json::to_string(&plant).unwrap();
+    let safe = r#"[{"op":"move","id":"tank","value":[300,100]}]"#;
+    assert!(edit(&text, safe).is_some());
+    let repaired = r#"[{"op":"move","id":"tank","value":[360,100]},{"op":"move","id":"tank","value":[300,100]}]"#;
+    assert!(edit(&text, repaired).is_none());
+    let mut shared = plant;
+    shared.lines.insert("other".into(),serde_json::from_str(
+        r#"{"start":"valve","end":"outlet","sourcePort":"out","targetPort":"in","mode":"pipe","medium":"unspecified","streams":["water"],"route":{"start":[0,0],"end":[0,0],"via":[]}}"#).unwrap());
+    assert!(!validate::valid(&shared));
+    let marked = text.replace(r#""via":[]"#, r#""via":[],"joint":true"#);
+    assert!(edit(&marked, safe).is_none());
+}

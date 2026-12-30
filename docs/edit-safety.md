@@ -1,0 +1,64 @@
+# Editing a connected drawing
+
+These rules apply to the development version. Older JSON can now fail
+validation even if a previous version successfully saved and reopened it.
+Keep the original file and check the source drawing before repairing it.
+
+## Geometry and contacts
+
+- A supplied width or height must be positive and finite. Rotation angles
+  must be finite numbers. A boolean is never a measurement. Keep integer
+  drawing dimensions within ±2⁵³ for exact conversion in both engines.
+- A nozzle follows its owner. Its slide axis must be the integer 0 or 1.
+  Its offset along that axis must be within the declared slide limit.
+- Each physical pipe port can be occupied once. A nozzle has one physical
+  contact even if a line reverses direction. Use an explicit tee for a
+  branch. Mounts and signals do not consume pipe ports.
+- A route must span at least two distinct points, including the contact
+  offsets. An edit that collapses a pipe or signal fails, even if a later
+  command in the same transaction would separate the endpoints again.
+
+Reviewed, touching pipe contacts can be represented explicitly.
+
+```python
+from semdio import Drawing
+
+d = Drawing.create("Adjacent valves")
+d.add("a", "V-1", "gate_valve", 100, 100, "valve")
+d.add("b", "V-2", "gate_valve", 148, 100, "valve")
+d.connect("seat", "a", "b", "supply", "Supply",
+          start_offset=[24, 0], end_offset=[-24, 0], joint=True)
+d.validate()
+```
+
+A point joint must stay coincident and have no waypoints. DXF represents
+it as a POINT. Review still flags it as `direct_joint`. Only set
+`route.joint` to JSON `true` on an existing route after verifying the
+contact. This marker alone cannot establish a DEXPI direct connection.
+Registered direct blind-flange connections have their own validation.
+
+## Building and editing
+
+The Python builder is incremental. A failed `connect` with a missing
+endpoint, unknown port or malformed coordinates leaves the line and
+stream tables unchanged. A successful builder call can still be part of
+an unfinished network. Call `validate()` on the assembled drawing.
+Validation does not undo successful builder calls. For an existing
+drawing use `edit` or `transaction` to obtain a separate checked revision.
+
+For `insert` and `split`, the default minimum straight segment length is
+100 drawing units and the symbol measures 48 × 36. Supply the scale of
+the drawing explicitly when it differs. At half scale the minimum is 50,
+the footprint is 24 × 18 and the inserted valve contacts are 12 units
+from its center. A tee connects at its center.
+
+```python
+updated, changes = drawing.edit(
+    "insert", "supply", "V-3", line="run", segment=0, scale=0.5
+)
+```
+
+The corresponding Rust JSON command accepts the same optional `scale`
+field. Semdio does not infer scale from a scan or check all nearby artwork
+for collisions. The [batch API](batch.md) falls back to the Python
+validator for unsupported accelerated operations.

@@ -351,8 +351,30 @@ def run(proc, number, seed, *, vary_geometry=False):
                 elif cmd["op"] == "state" or i == 35:
                     fail = "FailOpen" if fail == "FailClose" else "FailClose"
                     cmd = {"op": "set_fail_action", "id": "system", "value": fail}
-            commands.append(cmd)
             before = deepcopy(d.plant)
+            # The moving valve can touch the outlet of a newly inserted valve.
+            # Check the rejection in both engines, then count only a legal move.
+            if cmd["op"] == "move" and cmd["id"] == "valve":
+                for line in d.plant["lines"].values():
+                    if line["end"] != "valve" or line["mode"] != "pipe":
+                        continue
+                    route = line["route"]
+                    x, y = cmd["value"]
+                    start = d.position(line["start"])
+                    outlet = [start[j] + route["start"][j] for j in (0, 1)]
+                    inlet = [x + route["end"][0], y + route["end"][1]]
+                    if inlet == outlet and not route["via"]:
+                        try:
+                            execute(d, cmd)
+                        except ValueError as exc:
+                            assert "Zero-length route" in str(exc)
+                        else:
+                            raise AssertionError(
+                                (seed, n, i, "accepted collapsed pipe")
+                            )
+                        assert d.plant == before and not replay(proc, before, [cmd])[0]
+                        cmd = dict(cmd, value=[x + 1, y])
+            commands.append(cmd)
             new = execute(d, cmd)
             ok, other = replay(proc, before, [cmd])
             assert before == d.plant and ok and new.plant == other, (

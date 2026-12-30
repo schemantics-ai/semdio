@@ -166,8 +166,16 @@ def verify(drawing, path, *, text_width=None, signal_dash=None, reference=None):
         row = tuple(t.value for t in entity.get_xdata("SEMDIO"))
         if entity.dxftype() == "INSERT":
             blocks[row, entity.get_attrib_text("TAG"), *_placement(entity)] += 1
-        elif entity.dxftype() == "LWPOLYLINE":
-            points = tuple((x, -y) for x, y in entity.get_points("xy"))
+        elif entity.dxftype() in ("LWPOLYLINE", "POINT"):
+            if entity.dxftype() == "POINT":
+                x, y, z = entity.dxf.location
+                if z or entity.dxf.thickness:
+                    raise ValueError("Expected planar joint")
+                points = ((x, -y),)
+            else:
+                points = tuple((x, -y) for x, y in entity.get_points("xy"))
+                if len(points) < 2:
+                    raise ValueError("Expected POINT for a joint")
             lines[
                 (
                     *row,
@@ -175,7 +183,7 @@ def verify(drawing, path, *, text_width=None, signal_dash=None, reference=None):
                     entity.dxf.layer,
                     entity.dxf.linetype,
                     entity.dxf.ltscale,
-                    entity.dxf.const_width,
+                    entity.dxf.const_width if len(points) > 1 else 0,
                     entity.dxf.color,
                     entity.dxf.hasattr("true_color"),
                 )
@@ -221,7 +229,7 @@ def verify(drawing, path, *, text_width=None, signal_dash=None, reference=None):
             "SIGNAL" if signal else "0",
             "SIGNAL_DASH" if dashed else "BYLAYER",
             1,
-            width if width > 2 else 0,
+            width if width > 2 and len(edge["vertices"]) > 1 else 0,
             1 if route.get("color") == "red" else 256,
             False,
         ] += 1

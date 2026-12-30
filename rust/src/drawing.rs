@@ -5,7 +5,12 @@ mod document;
 mod engineering;
 #[path = "instrumentation.rs"]
 mod instrumentation;
-use crate::{fx::FxHashMap, rules::drawing_checks, value::Map, Error, Value};
+use crate::{
+    fx::{FxHashMap, FxHashSet},
+    rules::drawing_checks,
+    value::Map,
+    Error, Value,
+};
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, Error>;
 const VALVES: [&str; 9] = [
@@ -62,12 +67,12 @@ impl Point {
         };
         Ok(Self(num(0)?, num(1)?))
     }
-    fn check_endpoint(self, id: &str, offset: Self) -> Result<()> {
+    fn endpoint(self, id: &str, offset: Self) -> Result<Self> {
         let endpoint = self.plus(offset);
         if !endpoint.0.is_finite() || !endpoint.1.is_finite() {
             return Err(invalid(id, "Route endpoint overflow"));
         }
-        Ok(())
+        Ok(endpoint)
     }
     fn pair(v: &Value) -> Result<Self> {
         if v.as_array().is_none_or(|a| a.len() != 2) {
@@ -112,10 +117,36 @@ impl BlindJoint<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Span<'a> {
+    line: &'a str,
+    ends: [(&'a str, Point); 2],
+    via: &'a [Value],
+    joint: bool,
+}
+
+impl Span<'_> {
+    fn check(&self, a: Point, b: Point) -> Result<()> {
+        let start = a.endpoint(self.ends[0].0, self.ends[0].1)?;
+        let end = b.endpoint(self.ends[1].0, self.ends[1].1)?;
+        let mut collapsed = start == end;
+        for point in self.via {
+            collapsed &= Point::pair(point)? == start;
+        }
+        if collapsed != self.joint {
+            return Err(invalid(
+                self.line,
+                "Expected a point only for explicit joints",
+            ));
+        }
+        Ok(())
+    }
+}
+
 struct Graph<'a> {
     flanges: BTreeMap<&'a str, BlindJoint<'a>>,
     sheet: &'a Value,
-    large_offsets: BTreeMap<&'a str, Vec<Point>>,
+    incident: FxHashMap<&'a str, Vec<Span<'a>>>,
     segments: BTreeMap<&'a str, Segment<'a>>,
     actuators: BTreeMap<&'a str, (&'a str, Point)>,
     nozzles: BTreeMap<ObjectId<'a>, Nozzle<'a>>,
@@ -493,9 +524,9 @@ fn check_reach(id: &str, offset: Point, reach: f64) -> Result<()> {
 
 impl<'a> Graph<'a> {
     fn read(p: &'a Value) -> Result<Self> {
-        Self::read_with_ports(p, false)
+        Self::read_indexed(p, false, &[])
     }
-    fn read_with_ports(p: &'a Value, index_ports: bool) -> Result<Self> {
+    fn read_indexed(p: &'a Value, index_ports: bool, moves: &[Value]) -> Result<Self> {
         // Both passes are read-only. Keep deterministic diagnostics by giving
         // plant errors priority, even when the contact pass finishes first.
         if map(p)
@@ -506,17 +537,17 @@ impl<'a> Graph<'a> {
         {
             return std::thread::scope(|scope| {
                 let Ok(worker) = std::thread::Builder::new()
-                    .spawn_scoped(scope, || Self::contacts(p, index_ports))
+                    .spawn_scoped(scope, || Self::contacts(p, index_ports, moves))
                 else {
                     Self::check_plant(p)?;
-                    return Self::contacts(p, index_ports);
+                    return Self::contacts(p, index_ports, moves);
                 };
                 Self::check_plant(p)?;
                 worker.join().unwrap()
             });
         }
         Self::check_plant(p)?;
-        Self::contacts(p, index_ports)
+        Self::contacts(p, index_ports, moves)
     }
 
     fn check_plant(p: &Value) -> Result<()> {
@@ -531,7 +562,7 @@ impl<'a> Graph<'a> {
         Ok(())
     }
 
-    fn contacts(p: &'a Value, index_ports: bool) -> Result<Self> {
+    fn contacts(p: &'a Value, index_ports: bool, moves: &[Value]) -> Result<Self> {
         let objects = field(p, "objects")?;
         let sheets = field(p, "sheets")?;
         if map(sheets)?.len() != 1 {
@@ -586,7 +617,17 @@ impl<'a> Graph<'a> {
         let mut names = BTreeSet::new();
         let mut sockets = BTreeSet::new();
         let mut mounts = BTreeMap::new();
-        let mut large_offsets: BTreeMap<&str, Vec<Point>> = BTreeMap::new();
+        let mut incident: FxHashMap<&str, Vec<Span>> = FxHashMap::default();
+        let mut pipes = FxHashSet::with_capacity_and_hasher(
+            2 * map(field(p, "lines")?)?.len(),
+            Default::default(),
+        );
+        // Index only endpoints touched by this move batch. A moved owner also
+        // moves its actuator or nozzle, even when the child has no move command.
+        let mut moving = FxHashSet::default();
+        for cmd in moves {
+            moving.insert(text(cmd, "id")?);
+        }
         let mut vacant = BTreeSet::new();
         let mut handles = BTreeSet::new();
         let mut contacts =
@@ -691,22 +732,26 @@ impl<'a> Graph<'a> {
                     return Err(invalid(k, "Duplicate source handle"));
                 }
             }
-            let reach = if group == "valve" {
-                let mut limit = 48.0_f64;
-                for key in ["width", "height"] {
-                    if let Some(value) = map(d)?.get(key) {
-                        let size = number(value)?;
-                        if size <= 0. {
-                            return Err(invalid(k, "Invalid valve dimension"));
-                        }
-                        limit = limit.max(size);
+            let mut limit = 48.0_f64;
+            for key in ["width", "height"] {
+                if let Some(value) = map(d)?.get(key) {
+                    let size = number(value)?;
+                    if size <= 0. {
+                        return Err(invalid(k, "Invalid drawing dimension"));
                     }
+                    limit = limit.max(size);
                 }
+            }
+            map(d)?.get("angle").map(number).transpose()?;
+            let reach = if group == "valve" {
                 2. * limit
             } else {
                 f64::INFINITY
             };
-            contacts.insert(k.as_str(), (group, reach));
+            if matches!(group, "nozzle" | "actuator") && moving.contains(text(d, "owner")?) {
+                moving.insert(k);
+            }
+            contacts.insert(k.as_str(), (group, reach, pos));
             if let Some(cache) = map(d)?.get("vacantSockets") {
                 let ports = field(obj, "ports")?.as_array().ok_or(Error::Structure)?;
                 for (port, entry) in map(cache)? {
@@ -743,6 +788,14 @@ impl<'a> Graph<'a> {
                 let parent = part(objects, owner.0)?;
                 let name = text(d, "name")?;
                 let offset = Point::pair(field(d, "offset")?)?;
+                let slide = match field(d, "axis")? {
+                    Value::Int(0) => offset.0,
+                    Value::Int(1) => offset.1,
+                    _ => return Err(invalid(k, "Invalid nozzle slide axis")),
+                };
+                if slide.abs() > number(field(d, "limit")?)? {
+                    return Err(invalid(k, "Invalid nozzle slide limit"));
+                }
                 let bits = |x: f64| if x == 0.0 { 0 } else { x.to_bits() };
                 if text(parent, "group")? != "equipment"
                     || name.trim().is_empty()
@@ -829,34 +882,46 @@ impl<'a> Graph<'a> {
                     return Err(invalid(k, "Expected a skew ratio"));
                 }
             }
-            for xy in field(route, "via")?.as_array().ok_or(Error::Structure)? {
-                Point::pair(xy)?;
-            }
-            for (id, side, label) in [(a, "start", "sourceName"), (b, "end", "targetName")] {
-                let offset = Point::pair(field(route, side)?)?;
-                let &(group, reach) = contacts.get(id).ok_or(Error::Structure)?;
-                check_reach(id, offset, reach)?;
-                // Positive sheet coordinates can only overflow when a positive
-                // offset also overflows at MAX. Remember just those contacts
-                // so batch moves can validate intermediate positions.
-                if !(f64::MAX + offset.0).is_finite() || !(f64::MAX + offset.1).is_finite() {
-                    Point::read(field(sheet, id)?)?.check_endpoint(id, offset)?;
-                    large_offsets.entry(id).or_default().push(offset);
+            let via = field(route, "via")?.as_array().ok_or(Error::Structure)?;
+            let joint = match map(route)?.get("joint") {
+                None => false,
+                Some(Value::Bool(true)) if via.is_empty() && text(line, "mode")? == "pipe" => true,
+                _ => return Err(invalid(k, "A joint requires a pipe without waypoints")),
+            };
+            let span = Span {
+                line: k,
+                ends: [
+                    (a, Point::pair(field(route, "start")?)?),
+                    (b, Point::pair(field(route, "end")?)?),
+                ],
+                via,
+                joint,
+            };
+            if joint || !flanges.contains_key(b) {
+                span.check(
+                    contacts.get(a).ok_or(Error::Structure)?.2,
+                    contacts.get(b).ok_or(Error::Structure)?.2,
+                )?;
+                for id in [a, b] {
+                    if moving.contains(id) {
+                        incident.entry(id).or_default().push(span);
+                    }
                 }
-                if !vacant.is_empty()
-                    && vacant.contains(&(
-                        id,
-                        text(
-                            line,
-                            if side == "start" {
-                                "sourcePort"
-                            } else {
-                                "targetPort"
-                            },
-                        )?,
-                    ))
-                {
+            }
+            for ((id, offset), (port, label)) in span
+                .ends
+                .into_iter()
+                .zip([("sourcePort", "sourceName"), ("targetPort", "targetName")])
+            {
+                let &(group, reach, _) = contacts.get(id).ok_or(Error::Structure)?;
+                check_reach(id, offset, reach)?;
+                let socket = (id, text(line, port)?);
+                if vacant.contains(&socket) {
                     return Err(invalid(k, "Occupied socket marked vacant"));
+                }
+                let contact = (id, (group != "nozzle").then_some(socket.1));
+                if text(line, "mode")? == "pipe" && !pipes.insert(contact) {
+                    return Err(invalid(k, "Pipe socket already occupied"));
                 }
                 if group == "actuator" && text(line, "mode")? != "signal" {
                     return Err(invalid(k, "Actuators require signal lines"));
@@ -881,7 +946,7 @@ impl<'a> Graph<'a> {
         Ok(Self {
             flanges,
             sheet,
-            large_offsets,
+            incident,
             actuators,
             nozzles,
             segments,
@@ -1152,7 +1217,7 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
 /// check every affected coordinate and nozzle pair, even for overwritten moves.
 /// Coincident objects on different owners are warnings in the Plant contract.
 fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
-    let graph = Graph::read(p)?;
+    let graph = Graph::read_indexed(p, false, commands)?;
     let streams = map(field(p, "streams")?)?;
     let mut owned: BTreeMap<ObjectId, Vec<(&str, Point)>> = BTreeMap::new();
     for (id, n) in &graph.nozzles {
@@ -1184,11 +1249,6 @@ fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
         }
         let pos = Point::pair(field(cmd, "value")?)?;
         check_position(k, pos)?;
-        if let Some(offsets) = graph.large_offsets.get(k) {
-            for &offset in offsets {
-                pos.check_endpoint(k, offset)?;
-            }
-        }
         updates.insert(k.to_owned(), pos);
         if let Some(joints) = by_valve.get(k) {
             for &(child, joint) in joints {
@@ -1205,17 +1265,25 @@ fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
                 let point = pos.plus(offset);
                 check_position(child, point)?;
                 // Rounding at large coordinates can collapse distinct offsets.
-                if let Some(offsets) = graph.large_offsets.get(child) {
-                    for &offset in offsets {
-                        point.check_endpoint(child, offset)?;
-                    }
-                }
                 if !graph.actuators.contains_key(child)
                     && !sockets.insert((point.0.to_bits(), point.1.to_bits()))
                 {
                     return Err(invalid(child, "Invalid nozzle owner, name or position"));
                 }
                 updates.insert(child.to_owned(), point);
+            }
+        }
+        // Resolve both ends against this revision, after all children have moved.
+        let position = |uid: &str| -> Result<Point> {
+            match updates.get(uid) {
+                Some(&point) => Ok(point),
+                None => Point::read(field(graph.sheet, uid)?),
+            }
+        };
+        let children = owned.get(&id).into_iter().flatten().map(|c| c.0);
+        for moved in std::iter::once(k).chain(children) {
+            for span in graph.incident.get(moved).into_iter().flatten() {
+                span.check(position(span.ends[0].0)?, position(span.ends[1].0)?)?;
             }
         }
     }
@@ -1241,10 +1309,17 @@ pub fn transaction(mut plant: Value, commands: Option<Value>) -> Result<Value> {
     if let Some(commands) = commands {
         let mut rest = commands.as_array().ok_or(Error::Structure)?.as_slice();
         while let Some((cmd, next)) = rest.split_first() {
-            if text(cmd, "op")? == "move" {
+            let op = text(cmd, "op")?;
+            if map(cmd)?.contains_key("scale") && !matches!(op, "insert" | "split") {
+                return Err(invalid("scale", "Scale applies only to insert or split"));
+            }
+            if op == "move" {
                 let count = 1 + next
                     .iter()
-                    .take_while(|cmd| text(cmd, "op").ok() == Some("move"))
+                    .take_while(|cmd| {
+                        text(cmd, "op").ok() == Some("move")
+                            && !cmd.as_object().is_some_and(|m| m.contains_key("scale"))
+                    })
                     .count();
                 move_batch(&mut plant, &rest[..count])?;
                 rest = &rest[count..];
@@ -1365,8 +1440,8 @@ fn edit_route(p: &mut Value, cmd: &Value) -> Result<()> {
     }
     let (a, b) = (pts[i], pts[i + 1]);
     let delta = Point(b.0 - a.0, b.1 - a.1);
-    let length = (delta.0 * delta.0 + delta.1 * delta.1).sqrt();
-    if length < 60. || !length.is_finite() {
+    let length = delta.0.hypot(delta.1);
+    if length <= 0. || !length.is_finite() {
         return Err(invalid(lid, "Segment too short"));
     }
     let dir = Point(delta.0 / length, delta.1 / length);
@@ -1374,8 +1449,8 @@ fn edit_route(p: &mut Value, cmd: &Value) -> Result<()> {
     let after = pts[i + 1..pts.len() - 1].iter().map(|x| x.value());
     if text(cmd, "op")? == "offset" {
         let v = number(value)?;
-        if v == 0. {
-            return Err(invalid(lid, "Zero offset"));
+        if length < 60. || v == 0. {
+            return Err(invalid(lid, "Segment too short or zero offset"));
         }
         let shift = if delta.0.abs() < delta.1.abs() {
             Point(v, 0.)
@@ -1396,7 +1471,16 @@ fn edit_route(p: &mut Value, cmd: &Value) -> Result<()> {
     } else {
         "gate_valve"
     };
-    if length < 100. || text(e, "mode")? != "pipe" || (!split && !VALVES.contains(&kind)) {
+    let scale = map(cmd)?
+        .get("scale")
+        .map(number)
+        .transpose()?
+        .unwrap_or(1.);
+    if !(f64::MIN_POSITIVE..=f64::MAX / 100.).contains(&scale)
+        || length / 100. < scale
+        || text(e, "mode")? != "pipe"
+        || (!split && !VALVES.contains(&kind))
+    {
         return Err(invalid(lid, "Invalid insertion"));
     }
     let tag = valid_tag(value)?;
@@ -1422,8 +1506,23 @@ fn edit_route(p: &mut Value, cmd: &Value) -> Result<()> {
     );
     let mut tail = e.clone();
     mutable(&mut tail, &["route"])?.remove("sourceHandle");
-    let off = dir.scaled(if split { 0. } else { 24. });
-    let mid = a.plus(b).scaled(0.5);
+    let off = dir.scaled(if split { 0. } else { 24. * scale });
+    let mid = a.scaled(0.5).plus(b.scaled(0.5));
+    let (center, extent) = if delta.0.abs() < delta.1.abs() {
+        (mid.1, 24. * scale * dir.1)
+    } else {
+        (mid.0, 24. * scale * dir.0)
+    };
+    if center + extent == center || center - extent == center {
+        return Err(invalid(lid, "Scale below sheet precision"));
+    }
+    let dimension = |n: i64| {
+        if scale == 1. {
+            Value::Int(n)
+        } else {
+            Value::Float(n as f64 * scale)
+        }
+    };
     // Use the same atan2 implementation for native and WASM, even at rounding ties.
     let angle = (libm::atan2(delta.1, delta.0).to_degrees() * 1e9).round() / 1e9;
     let d = Map::from([
@@ -1433,8 +1532,8 @@ fn edit_route(p: &mut Value, cmd: &Value) -> Result<()> {
         ),
         ("tag".into(), value.clone()),
         ("angle".into(), Value::Float(angle)),
-        ("width".into(), Value::Int(48)),
-        ("height".into(), Value::Int(36)),
+        ("width".into(), dimension(48)),
+        ("height".into(), dimension(36)),
         ("added".into(), Value::Bool(true)),
         ("state".into(), Value::str("")),
     ]);
@@ -1598,7 +1697,7 @@ fn link(p: &mut Value, cmd: &Value) -> Result<()> {
     let k = text(cmd, "id")?;
     let target = text(cmd, "value")?;
     let port = text(cmd, "port")?;
-    let graph = Graph::read_with_ports(p, true)?;
+    let graph = Graph::read_indexed(p, true, &[])?;
     let label = socket(&graph, p, target, port)?;
     if text(cmd, "op")? == "branch" {
         let lid = text(cmd, "line")?;
