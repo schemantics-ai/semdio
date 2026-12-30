@@ -34,8 +34,10 @@ def _on_outline(primitives, offset):
     return False
 
 
-def _midpoints(part):
+def _midpoints(part, *, quarter_turn=False):
     w, h = part.get("width"), part.get("height")
+    if quarter_turn:
+        w, h = h, w
     if not w or not h:
         raise ValueError("Missing symbol dimensions for side contact")
     return {
@@ -103,8 +105,8 @@ def validate_mount_contour(part, primitives):
     return profile
 
 
-def check_contacts(drawing):
-    """Keep generated nozzles on their owner and tee legs on distinct rays."""
+def _nozzle_ends(drawing):
+    """Check mount geometry before attributing conflicts to individual lines."""
     symbols = drawing.plant.get("symbols", {})
     contours = {
         uid: validate_mount_contour(
@@ -195,7 +197,13 @@ def check_contacts(drawing):
             raise ValueError(f"Invalid nozzle mount ports {uid}")
         pipe_ends[uid] = ("end", "in") if bind["start"] == uid else ("start", "out")
 
-    occupied = set()
+    return pipe_ends
+
+
+def _contact_issues(drawing, aliases=None, rotated=()):
+    pipe_ends = _nozzle_ends(drawing)
+    legs = {}
+    sockets = {}
     for key, line in drawing.plant["lines"].items():
         if "route" not in line:
             continue
@@ -206,33 +214,108 @@ def check_contacts(drawing):
             if uid in pipe_ends and line["mode"] == "pipe":
                 port = line["sourcePort" if end == "start" else "targetPort"]
                 if (end, port) != pipe_ends[uid]:
-                    raise ValueError(
-                        f"Pipe {key} conflicts with nozzle direction or port at {uid}"
+                    yield (
+                        "NOZZLE_DIRECTION",
+                        (key,),
+                        f"Pipe {key} conflicts with nozzle direction or port at {uid}",
                     )
             if (
                 part["group"] == "valve"
                 and (line["mode"] == "pipe" or route[end] != [0, 0])
-                and route[end] not in _midpoints(part).values()
+                and route[end]
+                not in _midpoints(part, quarter_turn=uid in rotated).values()
             ):
-                raise ValueError(f"Misaligned valve contact {uid} on {key}")
-            if drawing.plant["objects"][uid]["kind"] != "pipe_tee":
-                continue
+                yield (
+                    "MISALIGNED_VALVE",
+                    (key,),
+                    f"Misaligned valve contact {uid} on {key}",
+                )
             side = route.get(name, "center")
-            if route[end] != [0, 0] or side not in (
-                "center",
-                "left",
-                "right",
-                "top",
-                "bottom",
-            ):
-                raise ValueError(f"Invalid tee contact {uid} on {key}")
-            vertices = drawing.route(key)
-            if len(vertices) < 2:
-                # An explicit point joint occupies a socket but has no ray.
+            if drawing.plant["objects"][uid]["kind"] == "pipe_tee":
+                vertices = drawing.route(key)
+                # A point joint occupies a named socket but has no ray.
+                direction = (
+                    _departure(vertices, end == "start") if len(vertices) >= 2 else None
+                )
+                if (
+                    aliases is not None
+                    and line["mode"] == "pipe"
+                    and route[end] == [0, 0]
+                    and side in ("in", "out", "branch")
+                    and side == line["sourcePort" if end == "start" else "targetPort"]
+                    and direction is not None
+                ):
+                    # Older drawings repeat the socket ID in the side field.
+                    # Its geometry, never the socket's name, identifies the ray.
+                    aliases.append(
+                        dict(line=key, end=end, id=uid, port=side, leg=direction)
+                    )
+                    side = "center"
+                if route[end] != [0, 0] or side not in (
+                    "center",
+                    "left",
+                    "right",
+                    "top",
+                    "bottom",
+                ):
+                    yield (
+                        "INVALID_TEE_CONTACT",
+                        (key,),
+                        f"Invalid tee contact {uid} on {key}",
+                    )
+                if direction is not None:
+                    if side not in ("center", direction):
+                        yield (
+                            "TEE_DIRECTION",
+                            (key,),
+                            f"Expected {uid}.{side}, found {direction} on {key}",
+                        )
+                    if (uid, direction) in legs:
+                        yield (
+                            "REPEATED_TEE_LEG",
+                            (legs[uid, direction], key),
+                            f"Repeated tee leg {uid}.{direction} on {key}",
+                        )
+                    else:
+                        legs[uid, direction] = key
+            if line["mode"] != "pipe":
                 continue
-            direction = _departure(vertices, end == "start")
-            if side not in ("center", direction):
-                raise ValueError(f"Expected {uid}.{side}, found {direction} on {key}")
-            if (uid, direction) in occupied:
-                raise ValueError(f"Repeated tee leg {uid}.{direction} on {key}")
-            occupied.add((uid, direction))
+            # Reversing the flow or changing the port name cannot free a
+            # physical contact. Center tee aliases are resolved by ray above.
+            if part["group"] == "junction":
+                if side == "center":
+                    continue
+            else:
+                side = tuple(route[end])
+            if (uid, side) in sockets:
+                yield (
+                    "OCCUPIED_PIPE_CONTACT",
+                    (sockets[uid, side], key),
+                    f"Occupied pipe contact {uid}.{side}",
+                )
+            else:
+                sockets[uid, side] = key
+
+
+def contact_conflicts(
+    drawing, *, aliases: list | None = None, rotated=()
+) -> dict[str, set[str]]:
+    """Collect all implicated route IDs, including every claimant of a socket.
+
+    Requires structurally valid core geometry. Invalid nozzle mounts remain
+    hard errors because removing individual routes cannot fix their geometry.
+    Pass a list for a read-only preview of legacy tee socket names. Each
+    interpreted endpoint is appended even if another issue holds that line.
+    The rotated set uses sheet-space dimensions for quarter-turned valves.
+    """
+    conflicts = {}
+    for code, lines, _ in _contact_issues(drawing, aliases, rotated):
+        for line in lines:
+            conflicts.setdefault(line, set()).add(code)
+    return conflicts
+
+
+def check_contacts(drawing):
+    """Reject the first invalid contact during strict Sheet validation."""
+    for _, _, message in _contact_issues(drawing):
+        raise ValueError(message)

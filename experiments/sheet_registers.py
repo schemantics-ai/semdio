@@ -117,12 +117,19 @@ def object_rows(sheet):
 def registers(sheet):
     """Separate explicit assets, inferred identities and lines needing review."""
     links = sheet.connections(include_review=True)
+    return _registers(sheet, links)
+
+
+def _registers(sheet, links, *, object_issues=None):
+    # Caller has validated the complete source, including the loop registry.
     d = sheet.drawing
     result = {name: [] for name in _CATEGORIES.values()}
     result.update(
         lines=[], signals=[], loops=[], pending=sheet.pending, review=[], other=[]
     )
     rows, reasons_by_id = object_rows(sheet)
+    for key, issues in (object_issues or {}).items():
+        reasons_by_id[key].extend(issues)
     held = set(reasons_by_id)
     for key, row, primary_element in rows:
         if key in held:
@@ -133,7 +140,7 @@ def registers(sheet):
             result[_CATEGORIES.get(row["group"], "other")].append(row)
             if primary_element:
                 result["instruments"].append(deepcopy(row))
-    loops = d.loop_records()
+    loops = d._loop_records()
     duplicate_loops = _duplicates(
         (r["id"], _tag_key(r["tag"])) for r in loops if r["tag"]
     )
@@ -189,9 +196,15 @@ def trace(sheet, start, mode, include_review, *, ids=None):
         raise ValueError("Expected pipe or signal")
     if start not in (sheet.drawing.parts if ids is None else ids):
         raise KeyError(start)
+    return _trace(
+        sheet.connections(include_review=include_review), start, mode, include_review
+    )
+
+
+def _trace(rows, start, mode, include_review):
     graph = defaultdict(list)
     flags = {}
-    for edge in sheet.connections(include_review=include_review):
+    for edge in rows:
         if edge["mode"] == mode:
             if edge["review"]:
                 flags[edge["id"]] = edge["review"]

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
-from easy_contacts import _departure, check_contacts
+from easy_contacts import _departure, check_contacts, contact_conflicts
 from profiles import geometry, vessel_offset
 from semdio import Drawing
 from semdio.editable import VALVES, _loop_tag, _ordered, _point
@@ -101,7 +101,7 @@ def _local_key(name):
     return name
 
 
-def _artwork(d):
+def _artwork(d, *, unsupported=None):
     shapes = parse_shapes(d.plant["symbols"]) if "symbols" in d.plant else {}
     if shapes.keys() & SYMBOLS.keys():
         raise ValueError("Custom symbols cannot override core kinds")
@@ -109,7 +109,13 @@ def _artwork(d):
         if "shape" in part and (
             not isinstance(part["shape"], str) or part["shape"] not in shapes
         ):
-            raise ValueError(f"Unknown custom symbol on {uid}")
+            if (
+                unsupported is None
+                or not isinstance(part["shape"], str)
+                or not part["shape"].strip()
+            ):
+                raise ValueError(f"Unknown custom symbol on {uid}")
+            unsupported.append({"id": uid, "shape": part["shape"]})
     notes = d.plant.get("notes", [])
     if not isinstance(notes, list):
         raise TypeError("Expected a list of notes")
@@ -193,7 +199,7 @@ def _socket(d, uid, offset, side, legacy):
     return uid, tuple(offset)
 
 
-def _pending_sockets(d, legacy):
+def _pending_sockets(d, legacy, rotated=()):
     sockets = {}
     for record in d.plant.get("pending", []):
         if record.get("mode") != "pipe":
@@ -202,7 +208,10 @@ def _pending_sockets(d, legacy):
             uid, side = record[end]
             part = d.parts[uid]
             x, y = _SIDES[side]
-            offset = (x * part.get("width", 0) / 2, y * part.get("height", 0) / 2)
+            w, h = part.get("width", 0), part.get("height", 0)
+            if uid in rotated:
+                w, h = h, w
+            offset = (x * w / 2, y * h / 2)
             sockets.setdefault(_socket(d, uid, offset, side, legacy), set()).add(
                 record["line"]
             )
@@ -242,9 +251,16 @@ def _medium_binding(d, uid, line):
     ]
 
 
-def _check_extensions(d, *, legacy=None):
+def _check_extensions(d, *, legacy=None, diagnostics=None):
     """Validate facade-specific review records outside the core schema."""
-    check_contacts(d)
+    if diagnostics is None:
+        check_contacts(d)
+    else:
+        contacts = contact_conflicts(
+            d, aliases=diagnostics["teeAliases"], rotated=diagnostics["rotated"]
+        )
+        for uid, codes in contacts.items():
+            diagnostics["conflicts"].setdefault(uid, set()).update(codes)
     size = _size(d.plant["sheetSize"]) if "sheetSize" in d.plant else None
     if size:
         for uid, points in d.routes().items():
@@ -282,7 +298,9 @@ def _check_extensions(d, *, legacy=None):
         if "function" in part:
             code = part["function"]
             if not _function_matches(code, d.plant["objects"][uid]["kind"]):
-                raise ValueError(f"Invalid instrument function on {uid}")
+                if diagnostics is None or not _loop_tag(code):
+                    raise ValueError(f"Invalid instrument function on {uid}")
+                diagnostics["objects"][uid] = ["UNSUPPORTED_FUNCTION"]
         if type(part.get("pending", False)) is not bool:
             raise ValueError(f"Invalid pending marker on {uid}")
         if part.get("pending"):
@@ -307,7 +325,6 @@ def _check_extensions(d, *, legacy=None):
             ):
                 raise ValueError(f"Invalid or stale contact review for {uid}")
 
-    seen = set()
     for uid, line in d.plant["lines"].items():
         if "mediumReview" in line:
             if "route" not in line:
@@ -327,23 +344,9 @@ def _check_extensions(d, *, legacy=None):
                 raise ValueError(f"Invalid or stale medium review for {uid}")
         if "crossbar" in line.get("route", {}):
             _crossbar(line["mode"], line["route"]["crossbar"])
-        for end, field in (("start", "sourceName"), ("end", "targetName")):
-            uid = line[end]
+        for uid in (line["start"], line["end"]):
             if uid in unresolved:
                 raise ValueError(f"Confirmed link on pending object {uid}")
-            if line["mode"] != "pipe" or "route" not in line:
-                continue
-            # Direction reversal cannot reuse one physical contact.
-            route = line["route"]
-            if d.parts[uid]["group"] == "junction":
-                side = route.get(field, "center")
-                if side == "center":
-                    continue
-            else:
-                side = tuple(route[end])
-            if (uid, side) in seen:
-                raise ValueError(f"Occupied pipe contact {uid}.{side}")
-            seen.add((uid, side))
 
     records = d.plant.get("pending", [])
     if not isinstance(records, list):
@@ -941,10 +944,19 @@ class Sheet:
     def load(cls, model="model.json"):
         sheet = cls()
         sheet.drawing = Drawing.from_json(Path(model).read_text(encoding="utf-8"))
+        sheet._check_loaded()
+        return sheet
+
+    def _check_loaded(self, *, diagnostics=None):
         legacy = []
-        _check_extensions(sheet.drawing, legacy=legacy)
-        _artwork(sheet.drawing)
-        plant = sheet.drawing.plant
+        _check_extensions(self.drawing, legacy=legacy, diagnostics=diagnostics)
+        _artwork(
+            self.drawing,
+            unsupported=None
+            if diagnostics is None
+            else diagnostics["unsupportedShapes"],
+        )
+        plant = self.drawing.plant
         version = plant.pop("connectionReviewVersion", None)
         if version is not None and (
             type(version) is not int
@@ -955,7 +967,7 @@ class Sheet:
         if "connectionReview" in plant:
             # Always derive flags from the graph. Legacy files recorded fewer checks.
             saved = plant.pop("connectionReview")
-            current = sheet._connection_issues(version=version)
+            current = self._connection_issues(version=version)
             if version == 1:
                 current = [r for r in current if r["code"] != "INFERRED_ENDPOINT"]
             older = [
@@ -970,7 +982,6 @@ class Sheet:
         for uid in legacy:
             line = plant["lines"][uid]
             line["legacyMediumReview"] = line.pop("mediumReview")
-        return sheet
 
     def _document(self):
         _check_extensions(self.drawing)
@@ -1032,8 +1043,11 @@ class Sheet:
             raise TypeError("Expected boolean include_review")
         self.drawing.validate()
         _check_extensions(self.drawing)
+        return self._connection_rows(include_review, self._connection_issues())
+
+    def _connection_rows(self, include_review, issues):
         flags = {}
-        for issue in self._connection_issues():
+        for issue in issues:
             flags.setdefault(issue["line"], []).append(issue)
         rows = []
         for row in self.drawing.connections():
@@ -1118,11 +1132,16 @@ class Sheet:
         _check_extensions(self.drawing)
         return self._connection_issues()
 
-    def _connection_issues(self, *, version=5):
+    def _connection_issues(self, *, version=5, aliases=(), rotated=()):
         legacy_tags = version in (1, 2)
         legacy_sources = version not in (4, 5)
+        centered = {(x["line"], x["end"]) for x in aliases}
         issues = []
-        sockets = {} if legacy_tags else _pending_sockets(self.drawing, legacy_sources)
+        sockets = (
+            {}
+            if legacy_tags
+            else _pending_sockets(self.drawing, legacy_sources, rotated)
+        )
         for link in self.drawing.connections():
             roles = {self.drawing.parts[link[k]]["group"] for k in ("start", "end")}
             edge = self.drawing.plant["lines"][link["id"]]
@@ -1136,7 +1155,7 @@ class Sheet:
                         self.drawing,
                         link[end],
                         route[end],
-                        route.get(name),
+                        "center" if (link["id"], end) in centered else route.get(name),
                         legacy_sources,
                     )
                     conflicts.update(sockets.get(socket, ()))

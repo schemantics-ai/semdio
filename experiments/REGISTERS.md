@@ -149,3 +149,37 @@ strings are the register's identity issue codes, also available as
 `identityIssues` in the Sheet scene. Keep the JSON for the original text
 and evidence. Missing XDATA in an earlier or externally edited file does
 not establish a clean review.
+
+## Inspect a drawing with conflicting contacts
+
+Use the read-only review view when strict loading reports overlapping
+sockets, a collapsed route, or a missing symbol definition.
+
+```python
+from sheet_review import ReviewSheet
+
+view = ReviewSheet.load("model.json")
+records = view.registers()
+for route in records["heldRoutes"]:
+    print(route["id"], route["reasons"])
+print(records["unsupportedShapes"])
+view.save("original-copy.json")
+```
+
+The copy preserves the original bytes and requires a new path. The view
+has no edit or CAD export operation. It checks the full graph before
+filtering. A disputed segment stays in its group and holds that group
+for review. Use `view.trace(object_id, mode="pipe")` to follow the
+remaining unflagged segments. A path can stop at a disputed connection.
+Check group warnings as well as `heldRoutes`, which lists physical
+conflicts only. Unknown artwork stays in the original file and cannot be
+verified visually from this view.
+
+For older drawings, `teeAliases` lists centered sockets whose stored name
+matches their declared port. The first segment determines the leg.
+`rotatedValves` lists valves without explicit outlines whose exact
+quarter-turn orientation swaps width and height for midpoint checks.
+These interpretations leave coordinates unchanged. An unsupported
+function code places the corresponding object and links under review.
+Malformed input, stale evidence and invalid mounts can still prevent
+opening. Use strict `Sheet.load` for editing after resolving the source.
