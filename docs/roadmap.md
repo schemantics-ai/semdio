@@ -123,6 +123,13 @@ and estimated cost by 32.0% with observed caching. At uncached rates
 median cost rose 9.6%. Repeat the shared-reference study on
 unfamiliar industrial drawings before generalizing its savings.
 
+In a separate [public XML retag study](agent-tags.md), six fresh Astra
+sessions passed the assigned edit and a changed-ID replay. Semdio took
+two shell calls and reduced median time to first pass by 54.2%. Estimated
+cost fell 29.6% with observed caching and 21.2% without. Direct code ran
+faster on repeated calls. Only the Semdio scripts transferred between
+the two Proteus exports without changes.
+
 ## Reproduce the loop and annotation checkpoint
 
 Use Python 3.12 with the exchange and schema extras, coverage and Pillow.

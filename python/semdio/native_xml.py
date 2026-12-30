@@ -12,7 +12,7 @@ _BASE = "https://data.dexpi.org/models/2.0.1/"
 
 
 def _parse(raw, offsets=None):
-    """Keep byte ranges for simple String contents, including leading whitespace."""
+    """Collect editable byte ranges only when the caller requests offsets."""
     if len(raw) > _LIMIT or b"\0" in raw:
         raise ValueError("Expected UTF-8 XML up to 32 MiB")
     raw.decode("utf-8")
@@ -27,7 +27,11 @@ def _parse(raw, offsets=None):
     def start(name, attrs):
         if len(stack) >= 128:
             reject()
-        stack.append(parser.CurrentByteIndex)
+        stack.append(
+            parser.CurrentByteIndex
+            if offsets is not None and name == "String"
+            else None
+        )
         element = tree.start(name, attrs)
         if offsets is not None and name in (
             "Equipment",
@@ -41,7 +45,7 @@ def _parse(raw, offsets=None):
     def end(name):
         node = tree.end(name)
         start = stack.pop()
-        if name == "String" and not len(node) and not node.attrib:
+        if start is not None and not len(node) and not node.attrib:
             end = parser.CurrentByteIndex
             if (
                 raw[start : start + 8] == b"<String>"
@@ -291,10 +295,10 @@ def inspect_xml(path):
     return _inspect(root)
 
 
-def _inspect(root):
+def _inspect(root, *, index=None, collect_references=True):
     profile = _profile(root)
     legacy = profile.startswith("Proteus")
-    objects, parents = _index(root, legacy)
+    objects, parents = _index(root, legacy) if index is None else index
     rows = {}
     references = []
 
@@ -315,7 +319,9 @@ def _inspect(root):
         for child in el:
             collect(child, owner)
 
-    collect(root, None)
+    # Retags still audit every reference but do not need a second list for display.
+    if collect_references:
+        collect(root, None)
     segments = []
     issues = []
     for key, obj in objects.items():

@@ -199,7 +199,8 @@ def retag(raw, root, offsets, key, expected, replacement):
 
     from .native_xml import _index, _sequence, _tag
 
-    objects, _ = _index(root, True)
+    index = _index(root, True)
+    objects, _ = index
     unit = objects.get(key)
     roles = {
         "Equipment": "TagName",
@@ -218,7 +219,8 @@ def retag(raw, root, offsets, key, expected, replacement):
         for other in objects.values()
     ):
         raise ValueError("Duplicate tag")
-    if any(i["reason"] != "unresolved" for i in _inspect(root)["issues"]):
+    audit = _inspect(root, index=index, collect_references=False)
+    if any(i["reason"] != "unresolved" for i in audit["issues"]):
         raise ValueError("Invalid Proteus references or numbers")
     changes = {}
     names = {"TagName", roles[unit.tag]}
@@ -269,6 +271,7 @@ def retag(raw, root, offsets, key, expected, replacement):
         parts.extend((raw[cursor:a], value))
         cursor = b
     result = b"".join(parts + [raw[cursor:]])
-    if _inspect(_parse(result)[0])["objects"][key]["tag"] != replacement:
+    verified = _inspect(_parse(result)[0], collect_references=False)
+    if verified["objects"][key]["tag"] != replacement:
         raise ValueError("Tag verification failed")
     return result

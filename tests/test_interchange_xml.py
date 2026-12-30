@@ -412,6 +412,18 @@ class ProteusBindings(unittest.TestCase):
         )
         self.assertEqual(retag_xml(patched, "p", "P12", "P10"), raw)
 
+    def test_retag_still_audits_unrelated_references_and_coordinates(self):
+        equipment = '<Equipment ID="p" TagName="P10"/>'
+        for other in (
+            '<Association ItemID="absent"/>',
+            '<Equipment ID="q"><Position><Location X="bad" Y="4"/></Position></Equipment>',
+            '<PipingNetworkSegment ID="s"><Connection FromID="p" ToID="absent"/></PipingNetworkSegment>',
+        ):
+            with self.subTest(other=other), self.assertRaisesRegex(
+                ValueError, "Invalid Proteus references or numbers"
+            ):
+                retag_xml(proteus(equipment + other), "p", "P10", "P12")
+
     def test_proteus_conflicts(self):
         unit = '<Equipment ID="p" TagName="P10"/>'
         field = '<GenericAttribute Name="TagNameAssignmentClass" Value="P10"/>'
