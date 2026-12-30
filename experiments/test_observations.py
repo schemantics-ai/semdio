@@ -119,6 +119,29 @@ class TestObservations(unittest.TestCase):
             endpoints = {tuple(p) for e in edges for p in e.get_points("xy")}
             self.assertTrue({(100, -60), (100, -100)} <= endpoints)
 
+    def test_local_shape_name_never_replaces_a_core_kind(self):
+        spec = sample()
+        spec["symbols"] = {
+            "tank": [["circle", [0, 0], 6]],
+            "local.tank": [["line", [0, 0], [1, 2]]],
+        }
+        spec["objects"][1]["shape"] = "tank"
+        sheet, _, _ = build(spec)
+        self.assertNotIn("shape", sheet.drawing.parts["t"])
+        self.assertEqual(sheet["v"].kind, "gate_valve")
+        self.assertEqual(sheet.drawing.parts["v"]["shape"], "local.local.tank")
+        self.assertNotIn("tank", sheet.drawing.plant["symbols"])
+        with TemporaryDirectory() as folder:
+            model = Path(folder) / "model.json"
+            sheet.save(model)
+            self.assertEqual(
+                Sheet.load(model).drawing.plant["symbols"]["local.local.tank"],
+                spec["symbols"]["tank"],
+            )
+        spec["objects"][1]["shape"] = "local.local.tank"
+        with self.assertRaisesRegex(ValueError, "Unknown custom symbol"):
+            build(spec)
+
     def test_report_all_invalid_links_before_writing(self):
         spec = sample()
         spec["pipes"].append({"id": "badline", "from": "absent.right", "to": "v.left"})

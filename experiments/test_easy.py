@@ -132,6 +132,9 @@ class SheetTests(unittest.TestCase):
                 self.s.add(kind, "Z", at=(10, 20), function=code)
 
     def test_generic_function_never_defaults_to_pressure(self):
+        meter = self.s.instrument("101", at=(90, 80), function="PI(Z)")
+        self.assertEqual(meter.kind, "process_function")
+        self.assertEqual(self.s.drawing.parts[meter.id]["function"], "PI(Z)")
         part = self.s.instrument("3712", at=(240, 80), function="ESV")
         self.assertEqual(part.kind, "process_function")
         self.s.save(self.model)

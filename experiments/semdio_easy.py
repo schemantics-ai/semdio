@@ -379,11 +379,15 @@ class Sheet:
         if type(pending) is not bool:
             raise ValueError("Expected boolean pending")
         if function is not None:
-            if kind == "instrument" and isinstance(function, str):
-                # An unfamiliar printed code is an observation. Preserve it
-                # without assigning pressure, flow or another measured variable.
-                if function.isascii() and function.isalpha() and function.isupper():
-                    kind = _FUNCTIONS.get(function, "process_function")
+            # Retain unfamiliar printed codes without assigning a variable.
+            if (
+                kind == "instrument"
+                and isinstance(function, str)
+                and function.isascii()
+                and function.isupper()
+                and not any(c.isspace() for c in function)
+            ):
+                kind = _FUNCTIONS.get(function, "process_function")
             if not _function_matches(function, kind):
                 raise ValueError(
                     f"Function {function!r} on {id or tag!r} needs a matching instrument kind. "
@@ -392,6 +396,8 @@ class Sheet:
                     "to retain the printed function without guessing its meaning."
                 )
         kind = _ALIASES.get(kind, kind)
+        if kind == "exchanger":
+            raise ValueError("Specify heat_exchanger or ion_exchanger explicitly")
         if kind == "fitting":
             raise ValueError(
                 "Choose the observed fitting kind such as flange, coupling or reducer. Keep uncertain fittings for review."

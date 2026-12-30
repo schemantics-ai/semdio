@@ -64,6 +64,12 @@ sheet.symbol("panel", [["polyline", [-10, 0], [-10, 8], [10, 8], [10, 0]]])
 sheet.instrument("101", at=(120, 60), function="HS", shape="panel")
 ```
 
-A printed uppercase letter code outside the eight shortcuts remains a
+A printed uppercase code such as `PI(Z)` outside the eight shortcuts remains a
 generic process function. The text stays in the function field. Drawing
 a function legend requires separate artwork or an annotation.
+
+JSON shape references always point to entries in the document's own
+`symbols` map. If a name collides with a built-in kind, the adapter prefixes
+it with `local.` until the stored key is unique. This leaves ordinary
+instances of the built-in kind unchanged. In Python, use a unique name
+when calling `sheet.symbol`.

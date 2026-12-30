@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from semdio.library import SYMBOLS
 from semdio_easy import Sheet
 
 _OUTPUTS = ("model.json", "sheet.dxf", "edit.dxf", "pending.json")
@@ -113,8 +114,17 @@ def build(data):
     symbols = data.get("symbols", {})
     if not isinstance(symbols, dict):
         raise TypeError("symbols must map names to local drawing commands")
+    # In a JSON document a shape reference is explicitly local. Qualify
+    # collisions without shadowing any built-in symbol or another local key.
+    local = {}
     for name, primitives in symbols.items():
-        sheet.symbol(name, primitives)
+        key = name
+        if name in SYMBOLS:
+            key = "local." + name
+            while key in symbols or key in SYMBOLS:
+                key = "local." + key
+        sheet.symbol(key, primitives)
+        local[name] = key
     for i, note in enumerate(_rows(data, "notes")):
         where = f"notes[{i}]"
         _keys(note, where, "at text", "height angle")
@@ -135,6 +145,11 @@ def build(data):
             row = {k: v for k, v in row.items() if k != "tag"}
         _record(row, where, ids)
         params = dict(row, at=_pair(row["at"], where))
+        if "shape" in row:
+            shape = _text(row["shape"], where)
+            if shape not in local:
+                raise ValueError(f"{where}: Unknown custom symbol {shape!r}")
+            params["shape"] = local[shape]
         if "size" in row:
             params["size"] = _pair(row["size"], where, positive=True)
         objects[row["id"]] = sheet.add(**params)
