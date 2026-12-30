@@ -109,7 +109,13 @@ def main():
     for arg in ("inputs", "arial", "narrow", "out"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--require", action="store_true")
-    parser.add_argument(
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--p02",
+        action="store_true",
+        help="Run the remaining HEX off-page connector pair.",
+    )
+    selection.add_argument(
         "--holdout",
         action="store_true",
         help="Use the ten frozen equipment, instrument and pipe cases.",
@@ -117,6 +123,9 @@ def main():
     args = parser.parse_args()
     suite = "proteus_holdout.json" if args.holdout else "proteus_images.json"
     manifest = json.loads(Path(__file__).with_name(suite).read_text())
+    if args.p02:
+        pairs = json.loads(Path(__file__).with_name("proteus_pairs.json").read_text())
+        manifest = [row for row in pairs if row[0].startswith("P02")]
     for name, _, digest in manifest:
         pinned(args.inputs / name, digest)
     pinned(
@@ -138,7 +147,7 @@ def main():
             results[name] = row
     (args.out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     if args.require and (
-        len(results) != (10 if args.holdout else 8)
+        len(results) != (1 if args.p02 else 10 if args.holdout else 8)
         or any(
             "unscored" in r
             or any(r["plot"][region]["f1"] < 0.99 for region in ("sheet", "process"))

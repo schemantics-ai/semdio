@@ -116,8 +116,10 @@ def _render(root, *, proteus_text="declared"):
         and info[0].get("SchemaVersion") == "4.0.1"
     )
     legacy = preview or _profile(root).startswith("Proteus")
-    if proteus_text != "declared" and (not legacy or proteus_text != "plot"):
-        raise ValueError("Expected declared text or a Proteus plot")
+    if proteus_text != "declared" and (
+        not legacy or proteus_text not in ("plot", "sheet")
+    ):
+        raise ValueError("Expected declared text or a Proteus plot or sheet")
     mm = (
         0.001
         if legacy and info[0].get("Units", "").strip() in ("m", "Metre", "Meter")
@@ -266,6 +268,14 @@ def _render(root, *, proteus_text="declared"):
         if kind in ("PolyLine", "CenterLine", "ConnectorLine", "Line"):
             color, width = stroke_style(el, attrs)
             if legacy:
+                style = el.find("Presentation")
+                pattern = style.get("LineType") if style is not None else None
+                if pattern == "2" and info[0].get("SchemaVersion") == "4.1.1":
+                    # Observed Proteus 4.1.1 dash and gap lengths in mm.
+                    attrs["stroke-dasharray"] = f"{mm:g} {1.4 * mm:g}"
+                    attrs["stroke-linecap"] = attrs["stroke-linejoin"] = "round"
+                elif pattern not in (None, "", "0", "Solid"):
+                    warnings.append("Unsupported Proteus line type " + pattern)
                 pts = [_xy(a) for a in el.findall("Coordinate")]
             else:
                 field = "InnerPoints" if kind == "ConnectorLine" else "Points"
@@ -403,6 +413,13 @@ def _render(root, *, proteus_text="declared"):
             if centered and not legacy:
                 # Center the em box in the label's local frame, before rotation.
                 attrs["y"] = str(size / 2)
+            elif proteus_text == "sheet":
+                # Some Proteus plots offset the anchor along the sheet Y axis,
+                # including for vertical labels. Rotation follows that offset.
+                if centered:
+                    y -= size / 2
+                elif just.endswith("Top"):
+                    y -= size
             attrs.update(
                 {
                     "font-size": str(size),
@@ -412,7 +429,9 @@ def _render(root, *, proteus_text="declared"):
                     else "end"
                     if just.startswith("Right")
                     else "start",
-                    "dominant-baseline": "central" if centered and legacy else "auto",
+                    "dominant-baseline": "central"
+                    if centered and legacy and proteus_text == "declared"
+                    else "auto",
                 }
             )
             text = ET.SubElement(
@@ -476,5 +495,9 @@ def _render(root, *, proteus_text="declared"):
 
 
 def render_svg(raw, *, proteus_text="declared"):
-    """Return standalone SVG markup and geometry warnings for one sheet."""
+    """Return SVG and warnings. Proteus text defaults to declared alignment.
+
+    Use sheet for vertical alignment along the sheet axis, or plot for
+    older ISO plots. All modes preserve source XML.
+    """
     return _render(_parse(raw)[0], proteus_text=proteus_text)

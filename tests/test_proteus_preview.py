@@ -77,6 +77,46 @@ class Preview(unittest.TestCase):
         self.assertEqual(texts[0].attrib, texts[2].attrib)
         self.assertIn("scale(0.96 -1)", texts[0].get("transform"))
 
+    def test_signal_dash_pattern_in_sheet_units(self):
+        raw = SHEET.replace(b"4.0.1", b"4.1.1").replace(
+            b"LineWeight=", b'LineType="2" LineWeight='
+        )
+        for units, pattern in [(b"m", "0.001 0.0014"), (b"mm", "1 1.4")]:
+            svg, warnings = render_svg(raw.replace(b"Metre", units))
+            self.assertFalse(warnings)
+            line = ET.fromstring(svg).find(".//{*}polyline")
+            self.assertEqual(line.get("stroke-dasharray"), pattern)
+            self.assertEqual(line.get("stroke-linecap"), "round")
+            self.assertEqual(line.get("stroke-linejoin"), "round")
+        svg, warnings = render_svg(raw.replace(b'LineType="2"', b'LineType="unknown"'))
+        self.assertEqual(warnings, ["Unsupported Proteus line type unknown"])
+        self.assertNotIn("stroke-dasharray", svg)
+
+    def test_sheet_offsets_precede_rotation(self):
+        for justification, y, anchor in [
+            ("LeftBottom", 0.2, "start"),
+            ("CenterCenter", 0.1975, "middle"),
+            ("RightTop", 0.195, "end"),
+        ]:
+            for angle in (0, 90, 270):
+                raw = SHEET.replace(b"4.0.1", b"4.1.1").replace(
+                    b'Justification="CenterCenter"',
+                    f'Justification="{justification}" TextAngle="{angle}"'.encode(),
+                )
+                text = ET.fromstring(render_svg(raw, proteus_text="sheet")[0]).find(
+                    ".//{*}text"
+                )
+                self.assertEqual(
+                    text.get("transform"),
+                    f"translate(0.1 {y}) rotate({float(angle)}) scale(1 -1)",
+                )
+                self.assertEqual(text.get("text-anchor"), anchor)
+                self.assertEqual(text.get("dominant-baseline"), "auto")
+                self.assertEqual(text.text, "P1")
+                self.assertEqual(
+                    render_svg(raw), render_svg(raw, proteus_text="declared")
+                )
+
     def test_multiline_rotated_notes(self):
         raw = SHEET.replace(
             b'String="P1"',

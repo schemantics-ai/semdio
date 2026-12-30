@@ -1,0 +1,42 @@
+[
+  [
+    "P02V02-HEX.EX02.xml",
+    "dexpi 1.2/example pids/P02 Pipe From OPC to Nozzle/P02V02-HEX.EX02.xml",
+    "9129a3ea3d03e105ba1e28cc975e26b212408f4c081e32ed4728d95d3d901ebc"
+  ],
+  [
+    "P02V02-HEX.EX02.png",
+    "dexpi 1.2/example pids/P02 Pipe From OPC to Nozzle/P02V02-HEX.EX02.png",
+    "805f7a6d3585648936ce62700d2be3cc26c0801e7430766017ed75b3d1deb56e"
+  ],
+  [
+    "C01V04-VER.EX01.xml",
+    "dexpi 1.3/example pids/C01 DEXPI Reference P&ID/C01V04-VER.EX01.xml",
+    "a2b172f04e0dcf9a668e158c6dee3b5fd0dd4e9027b572dc39e54470562b809c"
+  ],
+  [
+    "C01V04-VER.EX01.svg",
+    "dexpi 1.3/example pids/C01 DEXPI Reference P&ID/C01V04-VER.EX01.svg",
+    "49696872639b2f99a9da72cd83adb0ae29e427c24c75ad374d33e3382e1db047"
+  ],
+  [
+    "C02V03-VER.EX02.xml",
+    "dexpi 1.3/example pids/C02 Process Column (BASF)/C02V03-VER.EX02.xml",
+    "dfe4323c18d018caa4b28ec789b3dbee21be73c6a07c7cbd0791ceebd322113b"
+  ],
+  [
+    "C02V03-VER.EX02.svg",
+    "dexpi 1.3/example pids/C02 Process Column (BASF)/C02V03-VER.EX02.svg",
+    "a2e5f4e740ab203213ca9e697956b3a10d7603ffe4d1239158e077cd4cc260a9"
+  ],
+  [
+    "C03V04-VER.EX02.xml",
+    "dexpi 1.3/example pids/C03 Piping (Equinor)/C03V04-VER.EX02.xml",
+    "a1c892f3bc21338c2546baf71e10abf11e3653b7cd6956b1a24bcfab0db88f14"
+  ],
+  [
+    "C03V04-VER.EX02.svg",
+    "dexpi 1.3/example pids/C03 Piping (Equinor)/C03V04-VER.EX02.svg",
+    "6c0dacb00362dba4261b6b752b3b9e73ad9ac952bb7d6fac068fe1a37540d18d"
+  ]
+]

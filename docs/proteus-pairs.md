@@ -1,0 +1,80 @@
+# Published Proteus pairs and edit checks
+
+The [manifest](../tools/proteus_pairs.json) pins eight public files from
+[DEXPI TrainingTestCases](https://gitlab.com/dexpi/TrainingTestCases/-/tree/a23d61e2e089eb2ca464cd552f9ae580a2785963).
+It separates one new legacy plot from three XML files previously used in
+edit tests. We first ran Semdio at `2b57aea` before changing the renderer.
+
+## New off-page connector example
+
+P02V02-HEX.EX02 was the remaining matching HEX XML/PNG stem outside our
+two earlier manifests. The 4.0.1 plot scored **98.119%** at one pixel and
+83.362% exactly. All ink falls in the existing process crop, so the
+two regions give identical scores. Default text scored 75.335%. Five
+labels and 14 placed shapes matched the source inventory. Of 194 unmatched
+pixels, 150 were within three pixels of rendered text. That proximity does
+not establish the cause. The result remained unchanged after the work
+below. P02 misses the 99% target. This is one component case from a
+familiar exporter, with no independent plant-level generalization claim.
+
+## Three Proteus 4.1.1 XML and SVG pairs
+
+The [probe](../tools/check_proteus_pairs.py) compares against the separate
+SVG published beside each XML. We used the pairs to diagnose alignment.
+C01 shares a design with the earlier DEXPI reference. The profile below
+is a development result. These files are not a blind evaluation.
+
+Use `render_svg(raw, proteus_text="sheet")` for sheets whose text anchor
+moves along the sheet's vertical axis by half the nominal height for
+center alignment, the full height for top alignment and zero for bottom.
+The shift precedes label rotation. Applying the shift in the rotated
+label frame instead produced only 91.87% and 88.96% text F1 on C01 and
+C02. A baseline-only trial gave 37.51% and 19.27% on C02 and C03.
+The default remains `declared`. No vendor name, file ID or unit selects
+the profile. Both modes draw numeric line type 2 on 4.1.1 polylines
+using the observed 1 mm dash and 1.4 mm gap with round caps. Other
+exporters may use different conventions. Unknown line types produce
+a warning and a solid fallback.
+
+| Export | Original sheet | Current default | Sheet mode | Original process | Sheet mode process | Sheet mode exact, full page |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| C01V04-VER.EX01 | 95.207% | 95.364% | 99.968% | 78.565% | 99.858% | 99.920% |
+| C02V03-VER.EX02 | 89.836% | 89.836% | 100.000% | 91.517% | 100.000% | 99.995% |
+| C03V04-VER.EX02 | 77.227% | 77.227% | 99.997% | 84.620% | 99.996% | 99.957% |
+
+Each side uses resvg with the same pinned Arial font in place of Calibri,
+eight pixels per mm and a one-pixel foreground tolerance. A3 sheets use
+the existing reference crop (12, 10, 408, 230) mm. C03 uses a proportional
+crop (7, 4, 233, 97) mm. These secondary crops were added after the
+initial full-sheet run. No registration or post-render shifts are used.
+This comparison controls font availability. It does not prove native CAD
+font fidelity.
+
+All 320 labels matched by string and multiplicity. Geometry F1 was
+99.953%, 100% and 99.994% respectively. C01's three blue dashed signals
+alone improved from 75.847% to 100% at one pixel and 99.899% exactly.
+The initial whole-sheet geometry score of 99.707% had hidden the solid
+line substitution.
+
+The probe edits the XML by stable ID and independently changes both
+matching labels in the published SVG. C01 changes P4711 to P4788 and C02
+changes K 2750 to K 2751. The changed foreground masks matched exactly
+for 1,036 and 482 pixels respectively, up from 54.213% and 26.694% exact
+F1. Edited page F1 was 99.968% and 100%. Reversing each edit restored
+the exact source bytes. C03 has no edit case here.
+
+## Reproduce
+
+Place the eight files under their local manifest names in one directory.
+Use the [visual environment](reference-visual.md#reproduce). The first
+command passes. The second compares the default and the third records
+the P02 failure before returning a nonzero exit code.
+
+```sh
+export PYTHONPATH=python
+fonts=/System/Library/Fonts/Supplemental
+python tools/check_proteus_pairs.py out/pairs "$fonts/Arial.ttf" --require
+python tools/check_proteus_pairs.py out/pairs "$fonts/Arial.ttf" --mode declared
+python tools/check_proteus_visual.py out/pairs "$fonts/Arial.ttf" \
+  "$fonts/Arial Narrow.ttf" out/p02 --p02 --require
+```

@@ -79,6 +79,12 @@ matched 5,293 placements across 21 XML exports after restoring the fills
 on 12 valve discs. Two Proteus 4.1.1 retags changed both intended labels
 and no pixels outside the expected windows.
 
+The [three published Proteus SVG pairs](proteus-pairs.md) passed the
+sheet and process gates with explicit sheet-axis alignment. Two tag edits
+also matched the independent change masks exactly. These are development
+cases. The additional P02 legacy connector plot scored 98.119% and
+remains below target.
+
 ## 4. Interoperability
 
 Publish [versioned evidence](interop-preview.md) for each operation. Test
