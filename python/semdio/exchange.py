@@ -176,12 +176,15 @@ def _dxf(path, records, token):
     doc = ezdxf.new("R2013")
     doc.units = 0
     doc.header.custom_vars.append("Semdio", token)
+    # Some CAD writers remove custom header variables but retain entity XDATA.
+    doc.appids.add("SEMDIO_SOURCE")
     m = doc.modelspace()
     for i, part in enumerate(records["parts"]):
         x, y, w, h = _geometry(part)
         block = doc.blocks.new(f"SEMDIO_{i}")
         block.add_lwpolyline([(-w, -h), (w, -h), (w, h), (-w, h)], close=True)
         ref = m.add_blockref(block.name, (x, -y))
+        ref.set_xdata("SEMDIO_SOURCE", [(1000, token), (1000, part["id"])])
         ref.add_attrib(
             "TAG", part["drawing"]["tag"], (x - w, -y + h + 2), dxfattribs={"height": 3}
         )
@@ -448,15 +451,109 @@ def open_drawing(path):
     return d
 
 
-def _losses(plant, formats, loops):
-    """Known standalone collapses indexed by format and source JSON Pointer."""
-    result = {}
-    for fmt in sorted(formats):
-        fields = {}
-        if fmt == "loops":
+def _pointer(path, key):
+    return path + "/" + key.replace("~", "~0").replace("/", "~1")
+
+
+def _standalone(plant, fmt):
+    """Report missing editable data even if the picture encodes the same values."""
+    fields = {}
+    csv_output = fmt == "csv"
+    xml = fmt in ("dexpi", "proteus")
+
+    def unmapped(path, item, mapped):
+        for key in sorted(item.keys() - mapped):
+            fields[_pointer(path, key)] = "not mapped as editable data"
+
+    top = {"version", "objects", "lines", "streams", "sheets", "controlLoops"}
+    if fmt == "dexpi":
+        top.add("name")
+    unmapped("", plant, top | {"history", "refs"})
+    for key in ("history", "refs"):
+        if plant.get(key):
+            fields["/" + key] = "requires Semdio JSON"
+
+    for uid, obj in sorted(plant["objects"].items()):
+        path = _pointer("/objects", uid)
+        d = obj["drawing"]
+        group = d["group"]
+        unmapped(path, obj, {"drawing", "kind", "tag", "refs", "values", "model"})
+        for key, default in (("refs", []), ("values", {}), ("model", "generic")):
+            if obj.get(key, default) != default:
+                fields[path + "/" + key] = "requires Semdio JSON"
+        mapped = {"tag"}
+        if csv_output:
+            mapped.update(
+                ("group", "name", "owner", "review", "positionsValve", "loopIds")
+            )
+        elif xml:
+            mapped.add("group")
+            if group == "nozzle":
+                mapped.update(("owner", "name"))
+                if fmt == "dexpi":
+                    fields[path + "/drawing/tag"] = "only nozzle SubTagName is explicit"
+            if group == "instrument" and fmt == "dexpi":
+                mapped.add("loopIds")
+                fields[path + "/kind"] = (
+                    "ProcessInstrumentationFunction omits instrument subtype"
+                )
+            elif obj["kind"] in ("vertical_vessel", "horizontal_vessel"):
+                fields[path + "/kind"] = "Vessel omits orientation"
+            elif obj["kind"] == "control_valve":
+                fields[path + "/kind"] = "OperatedValve omits the specific control role"
+        else:
+            fields[path + "/kind"] = "proxy geometry omits the component type"
+        unmapped(path + "/drawing", d, mapped)
+        if fmt == "dexpi":
+            fields[_pointer("/sheets/D01", uid)] = "no diagram layer"
+
+    for uid, stream in sorted(plant["streams"].items()):
+        path = _pointer("/streams", uid)
+        unmapped(path, stream, {"drawing", "medium"})
+        if stream.get("medium", "unspecified") != "unspecified":
+            fields[path + "/medium"] = "medium is not exported"
+        d = stream.get("drawing", {})
+        unmapped(path + "/drawing", d, {"tag", "mode", "review"})
+        if d.get("review"):
+            fields[path + "/drawing/review"] = "stream review requires JSON"
+        if fmt == "svg" and uid != "mount":
+            fields[path] = "label text without stream identity"
+
+    for uid, line in sorted(plant["lines"].items()):
+        path = _pointer("/lines", uid)
+        if line["streams"] == ["mount"]:
+            fields[path] = "attachment is not a standalone line record"
             continue
+        mapped = {"route", "medium"}
+        if fmt != "svg":
+            mapped.update(("streams", "start", "end"))
+        if csv_output or xml:
+            mapped.add("mode")
+        route = line["route"]
+        if csv_output:
+            for side in ("source", "target"):
+                if side + "Name" not in route:
+                    mapped.add(side + "Port")
+        unmapped(path, line, mapped)
+        if line.get("medium", "unspecified") != "unspecified":
+            fields[path + "/medium"] = "medium is not exported"
+        if fmt == "dexpi":
+            fields[path + "/route"] = "no diagram layer"
+        else:
+            unmapped(
+                path + "/route",
+                route,
+                {"sourceName", "targetName"} if csv_output else set(),
+            )
+    return fields
+
+
+def _losses(plant, formats, loops):
+    result = {}
+    for fmt in sorted(formats - {"loops"}):
+        fields = _standalone(plant, fmt)
         for row in loops:
-            path = "/controlLoops/" + row["id"]
+            path = _pointer("/controlLoops", row["id"])
             if fmt != "dexpi":
                 fields[path] = "loop definition requires loops.csv or JSON"
             elif any(
@@ -464,41 +561,6 @@ def _losses(plant, formats, loops):
                 for k in row["members"]
             ):
                 fields[path] = "only instrument membership maps to DEXPI loop functions"
-        for uid, stream in sorted(plant["streams"].items()):
-            if stream.get("drawing", {}).get("labels"):
-                path = "/streams/" + uid.replace("~", "~0").replace("/", "~1")
-                fields[path + "/drawing/labels"] = (
-                    "label placements and leaders require JSON"
-                )
-        for uid, obj in sorted(plant["objects"].items()):
-            group = obj["drawing"]["group"]
-            path = "/objects/" + uid.replace("~", "~0").replace("/", "~1")
-            if fmt in ("dexpi", "proteus"):
-                if obj["kind"] in ("vertical_vessel", "horizontal_vessel"):
-                    fields[path + "/kind"] = "Vessel omits orientation"
-                elif obj["kind"] == "control_valve":
-                    fields[path + "/kind"] = (
-                        "OperatedValve omits the specific control role"
-                    )
-                elif group == "instrument" and fmt == "dexpi":
-                    fields[path + "/kind"] = (
-                        "ProcessInstrumentationFunction omits instrument subtype"
-                    )
-            omitted = {
-                "state",
-                "fieldLayout",
-                "callout",
-                "outline",
-                "shape",
-                "angle",
-                "underlines",
-            }
-            if fmt != "csv":
-                omitted.add("positionsValve")
-                if fmt != "dexpi" or group != "instrument":
-                    omitted.add("loopIds")
-            for key in sorted(omitted.intersection(obj["drawing"])):
-                fields[path + "/drawing/" + key] = "not mapped as editable data"
         if fields:
             result[fmt] = fields
     return result
@@ -520,7 +582,7 @@ def _review(plant, formats):
     record("", plant, {"version", "name", "objects", "lines", "streams", "sheets"})
     for kind in ("objects", "streams", "lines"):
         for uid, item in sorted(plant[kind].items()):
-            path = "/" + kind + "/" + uid.replace("~", "~0").replace("/", "~1")
+            path = _pointer("/" + kind, uid)
             record(path, item, {"drawing", "route", "tag", "kind", "start", "end"})
             record(path + "/drawing", item.get("drawing", {}), {"tag"})
             if "route" in item:
@@ -532,6 +594,30 @@ def _review(plant, formats):
             for fmt in sorted(formats)
         },
     }
+
+
+def _prepare(drawing, formats, require_reopen):
+    if isinstance(formats, str):
+        formats = (formats,)
+    formats = set(formats)
+    if not formats or formats - {"dxf", "dexpi", "svg", "csv", "proteus", "loops"}:
+        raise ValueError("UNSUPPORTED_FORMAT")
+    if require_reopen and formats - {"dxf", "dexpi"}:
+        raise ValueError("REOPEN_REQUIRES_COMPANION")
+    drawing.validate()
+    inspect_drawing(drawing.plant)
+    plant = json.loads(_json(drawing.plant))
+    snapshot = Drawing(plant)
+    records = snapshot.records()
+    loops = records["loops"]
+    review = _review(plant, formats)
+    review["losses"] = _losses(plant, formats, loops)
+    return plant, records, formats, review
+
+
+def projection_report(drawing, formats=("dxf", "dexpi", "svg", "csv")):
+    """Inventory standalone losses without writing files or testing writer support."""
+    return _prepare(drawing, formats, False)[3]
 
 
 def export_drawing(
@@ -549,22 +635,9 @@ def export_drawing(
     reject_known_losses rejects the specific mappings inventoried in losses.
     Neither option certifies completeness of a standalone file.
     """
-    if isinstance(formats, str):
-        formats = (formats,)
-    formats = set(formats)
-    if not formats or formats - {"dxf", "dexpi", "svg", "csv", "proteus", "loops"}:
-        raise ValueError("UNSUPPORTED_FORMAT")
-    if require_reopen and formats - {"dxf", "dexpi"}:
-        raise ValueError("REOPEN_REQUIRES_COMPANION")
-    drawing.validate()
-    inspect_drawing(drawing.plant)
-    plant = json.loads(_json(drawing.plant))
-    snapshot = Drawing(plant)
-    records = snapshot.records()
+    plant, records, formats, review = _prepare(drawing, formats, require_reopen)
     loops = records["loops"]
     token = _sha(_json(plant).encode())
-    review = _review(plant, formats)
-    review["losses"] = _losses(plant, formats, loops)
     if reject_known_losses and review["losses"]:
         raise ValueError("KNOWN_PROJECTION_LOSS: " + _json(review["losses"]))
     target = Path(directory)

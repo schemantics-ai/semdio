@@ -5,7 +5,7 @@ from itertools import zip_longest
 from math import isclose, isfinite
 from pathlib import Path
 
-from .exchange import open_drawing
+from .exchange import _json, _sha, open_drawing
 from .project import Session
 
 
@@ -214,3 +214,128 @@ def propose_edits(original_path, edited_path, *, review_line_tags=False):
     if commands:
         Session(drawing).commit(commands)
     return commands
+
+
+def _visible_record(entity):
+    """Compare exported geometry across writer handle and font substitutions."""
+    data = entity.dxfattribs()
+    for key in ("handle", "owner", "style", "lock_position"):
+        data.pop(key, None)
+    if data.get("const_width") == 0:
+        del data["const_width"]
+    if "align_point" in data and data["align_point"] == data["insert"]:
+        del data["align_point"]
+    return data
+
+
+def _positions(doc, token):
+    """Read only the modelspace geometry of Semdio proxy drawings."""
+    audit = doc.audit()
+    _check(
+        not doc.units and not audit.errors and not audit.fixes, "invalid DXF or units"
+    )
+    _check(dict(doc.header.custom_vars).get("Semdio", token) == token, "source header")
+    blocks = {}
+    other = []
+    for e in doc.modelspace():
+        kind = e.dxftype()
+        data = _visible_record(e)
+        if kind == "INSERT":
+            key = e.get_attrib_text("ID")
+            _check(
+                key
+                and key not in blocks
+                and e.has_xdata("SEMDIO_SOURCE")
+                and list(e.get_xdata("SEMDIO_SOURCE")) == [(1000, token), (1000, key)],
+                "missing, duplicate or stale source identity",
+            )
+            block = doc.blocks.get(e.dxf.name)
+            _check(
+                block is not None
+                and len(block) == 1
+                and block[0].dxftype() == "LWPOLYLINE",
+                "proxy block",
+            )
+            outline = block[0]
+            attrs = sorted(e.attribs, key=lambda a: a.dxf.tag)
+            _check([a.dxf.tag for a in attrs] == ["ID", "TAG"], "attribute set")
+            point = data.pop("insert")
+            labels = [_visible_record(a) for a in attrs]
+            locations = [label.pop("insert") for label in labels]
+            signature = (
+                data,
+                labels,
+                block.block.dxf.base_point,
+                _visible_record(outline),
+                outline.get_points(),
+            )
+            blocks[key] = point, locations, signature
+        elif kind == "TEXT":
+            other.append((kind, data))
+        else:
+            _check(
+                kind in ("LWPOLYLINE", "POINT") and e.has_xdata("SEMDIO"),
+                "unexpected geometry",
+            )
+            other.append(
+                (
+                    kind,
+                    data,
+                    list(e.get_xdata("SEMDIO")),
+                    e.get_points() if kind == "LWPOLYLINE" else None,
+                )
+            )
+    return blocks, other
+
+
+def review_positions(original_path, edited_path):
+    """Propose translations only, even if CAD rewrote the header and handles.
+
+    Review the returned commands before applying them to the trusted original.
+    This does not import the edited DXF, its styles or document metadata.
+    """
+    import ezdxf
+
+    original, edited = Path(original_path), Path(edited_path)
+    _check(
+        original.suffix == ".dxf" and edited.suffix.lower() == ".dxf", "expected DXF"
+    )
+    _check(edited.is_file() and not original.samefile(edited), "separate copy required")
+    _check(edited.stat().st_size <= 128 * 1024**2, "oversized copy")
+    drawing = open_drawing(original)
+    source = ezdxf.readfile(original)
+    token = _sha(_json(drawing.plant).encode())
+    before, fixed = _positions(source, token)
+    after, returned = _positions(ezdxf.readfile(edited), token)
+    _check(
+        before.keys() == after.keys() and fixed == returned,
+        "object set, routes or labels changed",
+    )
+    commands = []
+    for uid, (point, labels, signature) in before.items():
+        target, moved, candidate = after[uid]
+        _check(signature == candidate and point.z == target.z, "block or tag changed")
+        delta = target - point
+        _check(
+            labels == moved
+            or all(
+                (a + delta).isclose(b, rel_tol=0, abs_tol=1e-8)
+                for a, b in zip(labels, moved, strict=True)
+            ),
+            "independent attribute displacement",
+        )
+        if target != point:
+            _check(
+                drawing.parts[uid]["group"] not in ("nozzle", "actuator"),
+                "attached object moved",
+            )
+            commands.append({"op": "move", "id": uid, "value": [target.x, -target.y]})
+    if commands:
+        Session(drawing).commit(commands)
+    return {
+        "source": token,
+        "commands": commands,
+        "limitations": [
+            "Only modelspace block translations are proposed. Styles, paper space, handles and other document metadata are not imported."
+        ],
+    }

@@ -18,6 +18,11 @@ Verificator example targets DEXPI 1.3. It provides no evidence of 2.0.1 support.
 
 ## Current evidence
 
+The [industrial inventory](industrial-coverage.md) checks every explicit
+conceptual ID in one public DEXPI drawing. It reports native indexing,
+partial projection, editable records and tested values separately.
+
+
 | Capability | What the check establishes | Boundary | Check |
 | --- | --- | --- | --- |
 | Object identity | Change tags while retaining references | Single sheet in the shared engines | [Edit parity](../tests/test_parity.py) |

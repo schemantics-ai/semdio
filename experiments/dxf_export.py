@@ -167,26 +167,35 @@ def verify(drawing, path, *, text_width=None, signal_dash=None):
 
 
 def publish(
-    drawing, target, *, require_artwork=False, text_width=None, signal_dash=None
+    drawing,
+    target,
+    *,
+    require_artwork=False,
+    text_width=None,
+    signal_dash=None,
+    shapes=None,
 ):
     style = {}
     if text_width is not None:
         style["textWidth"] = text_width
     if signal_dash is not None:
         style["signalDash"] = signal_dash
-    doc = export(drawing, style, require_artwork=require_artwork)
+    doc = export(drawing, style, shapes=shapes, require_artwork=require_artwork)
     with TemporaryDirectory(dir=target.parent) as folder:
         draft = Path(folder) / "draft.dxf"
         doc.saveas(draft)
         result = verify(drawing, draft, text_width=text_width, signal_dash=signal_dash)
         result["schematic"] = sorted(
-            k for k, v in symbol_sources(drawing).items() if v == "schematic"
+            k
+            for k, v in symbol_sources(drawing, shapes=shapes).items()
+            if v == "schematic"
         )
         os.link(draft, target)
     return result
 
 
-if __name__ == "__main__":
+def export_cli(shapes=None, *, text_width=None, signal_dash=None, argv=None):
+    """Run a checked two-path DXF command with optional custom shapes and style defaults."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
@@ -199,16 +208,22 @@ if __name__ == "__main__":
         metavar=("DASH", "GAP"),
         help="Positive lengths in drawing units",
     )
-    args = parser.parse_args()
+    parser.set_defaults(text_width=text_width, signal_dash=signal_dash)
+    args = parser.parse_args(argv)
     model = Drawing.from_json(args.source.read_text(encoding="utf-8"))
     print(
         json.dumps(
             publish(
                 model,
                 args.target,
+                shapes=shapes,
                 require_artwork=args.require_artwork,
                 text_width=args.text_width,
                 signal_dash=args.signal_dash,
             )
         )
     )
+
+
+if __name__ == "__main__":
+    export_cli()

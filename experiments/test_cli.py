@@ -160,3 +160,34 @@ class CommandLine(unittest.TestCase):
         ):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "dash"):
                 export(bleed(), {"signalDash": value})
+
+    def test_checked_cli_with_custom_artwork(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from dxf_export import export_cli
+        from semdio_render import Shape
+
+        d = bleed()
+        d.parts["pi"]["shape"] = "ring"
+        with TemporaryDirectory() as tmp:
+            src = Path(tmp) / "device.json"
+            src.write_text(json.dumps(d.plant))
+            dst = src.with_suffix(".dxf")
+            output = StringIO()
+            with redirect_stdout(output):
+                export_cli(
+                    {"ring": Shape().circle((0, 0), 7)},
+                    text_width=0.7,
+                    signal_dash=[5, 2],
+                    argv=[str(src), str(dst), "--text-width", "1"],
+                )
+            self.assertNotIn("pi", json.loads(output.getvalue())["schematic"])
+            verify(d, dst, text_width=1, signal_dash=[5, 2])
+            doc = ezdxf.readfile(dst)
+            ref = next(
+                e
+                for e in doc.modelspace().query("INSERT")
+                if e.get_attrib_text("TAG") == "PI441"
+            )
+            self.assertEqual(doc.blocks[ref.dxf.name][0].dxf.radius, 7)

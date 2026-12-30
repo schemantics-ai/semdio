@@ -52,15 +52,40 @@ not import arbitrary third-party changes. The optional [experimental
 renderer](../experiments/README.md) writes a different DXF with custom
 artwork and has no automatic JSON companion.
 
+### Preview before creating files
+
+```python
+from semdio.exchange import projection_report
+
+preview = projection_report(edited, formats=("csv", "dexpi"))
+assert "/lines/feed/route" in preview["losses"]["dexpi"]
+assert "/objects/tank/drawing/width" in preview["losses"]["csv"]
+```
+
+This validates the input and runs the same field inventory as export.
+It does not run the file writers, verify installed dependencies or guarantee
+that a particular format supports every component. See also the
+[external CAD move review](external-edit.md).
+
 ### What a standalone file drops
 
 `report["losses"]` maps a requested format to specific source paths and
-reasons. The checks cover known type collapses such as vertical and
+reasons. The inventory now includes unmapped extension keys, approval history,
+source references, design values, ports and route controls. A path can
+identify an entire omitted subtree. Vertices drawn in a file cannot restore
+every source offset or routing constraint. A nozzle mount can survive as
+ownership while losing its original attachment record. Only loop data is
+in scope for the dedicated loop register.
+
+The checks cover known type collapses such as vertical and
 horizontal vessels becoming Vessel, instrument subtypes, valve state,
 loop references, positioner targets and selected display fields. For
 legacy loop membership the path uses the logical loop ID even if the input
 had no registry. Pass `reject_known_losses=True` to abort before creating
-the destination when this inventory is nonempty. Read `review` and
+the destination when this inventory is nonempty. This conservative mode can now reject
+even ordinary drawings that earlier versions accepted. For workflows
+that retain the checked companion, use `require_reopen=True` and review
+standalone losses separately. Read `review` and
 `limitations` as well. An empty inventory cannot certify full fidelity.
 
 ### Extract a loop register

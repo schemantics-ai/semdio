@@ -1,5 +1,8 @@
 # Experimental DXF export
 
+Use the [short example](QUICKSTART.md) to add a custom symbol and keep
+the checked command.
+
 ## From a checkout to a checked DXF
 
 With uv and a single-sheet Semdio JSON file, run these commands at the

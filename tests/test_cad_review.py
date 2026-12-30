@@ -125,3 +125,89 @@ class CadReview(unittest.TestCase):
         self.path.write_bytes(self.path.read_bytes() + b"\n")
         with self.assertRaises(ValueError):
             propose_edits(self.path, self.copy)
+
+    def test_external_position_review(self):
+        from semdio.cad_review import review_positions
+
+        self.doc.header.custom_vars.remove("Semdio")
+        self.doc.saveas(self.copy)
+        # QCAD serializes group 43 even when the width is zero.
+        raw = self.copy.read_text()
+        self.copy.write_text(raw.replace("AcDbPolyline\n", "AcDbPolyline\n 43\n0.0\n"))
+        self.assertEqual(review_positions(self.path, self.copy)["commands"], [])
+        with self.assertRaises(ValueError):
+            propose_edits(self.path, self.copy)
+        self.refs["tank"].translate(14, -8, 0)
+        self.doc.saveas(self.copy)
+        result = review_positions(self.path, self.copy)
+        self.assertEqual(
+            result["commands"], [{"op": "move", "id": "tank", "value": [114, 108]}]
+        )
+        self.assertTrue(result["limitations"])
+        self.assertEqual(
+            Session(self.d).commit(result["commands"]).route("feed")[0], [154, 108]
+        )
+        self.assertEqual(open_drawing(self.path).position("tank"), [100, 100])
+
+    def test_external_changes_rejected(self):
+        from semdio.cad_review import review_positions
+
+        for issue in (
+            "token",
+            "missing",
+            "tag",
+            "shape",
+            "route",
+            "label",
+            "rotate",
+            "nozzle",
+            "attribute",
+            "other",
+            "duplicate",
+            "extra",
+            "units",
+        ):
+            with self.subTest(issue=issue):
+                doc = ezdxf.readfile(self.path)
+                space = doc.modelspace()
+                refs = {e.get_attrib_text("ID"): e for e in space.query("INSERT")}
+                tank = refs["tank"]
+                if issue == "token":
+                    tank.set_xdata("SEMDIO_SOURCE", [(1000, "other"), (1000, "tank")])
+                elif issue == "missing":
+                    tank.discard_xdata("SEMDIO_SOURCE")
+                elif issue == "tag":
+                    tank.get_attrib("TAG").dxf.text = "T-102"
+                elif issue == "shape":
+                    doc.blocks[tank.dxf.name][0].translate(3, 0, 0)
+                elif issue == "route":
+                    space.query("LWPOLYLINE").first.translate(0, 1, 0)
+                elif issue == "label":
+                    space.query("TEXT").first.dxf.text = "Return"
+                elif issue == "rotate":
+                    tank.dxf.rotation = 90
+                elif issue == "nozzle":
+                    refs["outlet"].translate(0, 20, 0)
+                elif issue == "attribute":
+                    tank.get_attrib("TAG").translate(0, 20, 0)
+                elif issue == "other":
+                    space.add_circle((0, 0), 3)
+                elif issue == "duplicate":
+                    tank.get_attrib("ID").dxf.text = "valve"
+                elif issue == "extra":
+                    tank.add_attrib("EXTRA", "42")
+                else:
+                    doc.units = 1
+                doc.saveas(self.copy)
+                with self.assertRaisesRegex(ValueError, "CAD_CONFLICT"):
+                    review_positions(self.path, self.copy)
+
+    def test_position_review_joint(self):
+        from semdio.cad_review import review_positions
+
+        d, _ = self.d.edit("move", "valve", [140, 100])
+        self.assertEqual(len(d.route("feed")), 1)
+        export_drawing(d, self.path.parent, formats="dxf")
+        doc = ezdxf.readfile(self.path)
+        doc.saveas(self.copy)
+        self.assertEqual(review_positions(self.path, self.copy)["commands"], [])

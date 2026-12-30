@@ -3,6 +3,9 @@
 See the [follow-up study](agent-style.md) for exact lettering widths, signal
 patterns, matched pixels and six fresh timed sessions.
 
+See the [first installation comparison](agent-cold.md) for installation time,
+a new symbol and a shorter checked command.
+
 ## Dimensioned control assemblies
 
 **The three assembly pairs cleared both targets under the observed cache

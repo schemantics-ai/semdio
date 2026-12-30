@@ -20,6 +20,11 @@ the model can express separately from how reliably it stores that data.
 - For a supported profile, account for every required element. Report
   unknowns and losses by stable ID before a user relies on a projection.
 
+The [industrial inventory](industrial-coverage.md) counts 214 conceptual
+objects in a public DEXPI drawing. The edit probe currently exercises 57
+of 204 explicit IDs. Ten objects have no ID. The [projection report](exchange.md#preview-before-creating-files)
+lists source paths at risk before writing a file.
+
 The [mounted actuator example](model-coverage.md#mounted-actuator) covers a
 valve, its drive and a signal from a positioner. The [loop register](model-coverage.md#control-loop-register)
 tracks membership independently of tags. Callouts follow their owners and
@@ -68,7 +73,9 @@ DEXPI and Proteus files. The [independent reader](../tools/check_reader.py)
 checks the piping graph in both standalone XML projections after edits. The [loop probe](loop-exchange.md) also
 checks standalone DEXPI instrument memberships after external edits.
 The [Proteus 4.1 probe](proteus-schema.md) checks 144 revisions against
-two strict validators and two readers. Native edits inside a plant design
+two strict validators and two readers. The [QCAD move test](external-edit.md)
+recovered a block translation, propagated it to the nozzle and pipe and
+reopened the revised DXF pair. Native edits inside a plant design
 tool and strict validation of the 4.1.1 and 4.2 profiles remain open.
 
 ## 5. Developer and agent experience
@@ -87,8 +94,11 @@ In the [style-controlled follow-up](agent-style.md), three synthetic
 assembly pairs passed in two or three shell commands. Median time fell
 61.4% and estimated cost fell 36.2% with observed caching. The uncached
 estimate fell 33.4% overall but only 10.1% for one pair. Reuse was 7.7%
-slower. Broader checks on unfamiliar drawings and first-time installation
-remain open.
+slower. See the [installation trials](agent-cold.md) for a new custom shape
+and two entry points. The checked CLI reduced median time by 45.1%
+and estimated cost by 32.0% with observed caching. At uncached rates
+median cost rose 9.6%. Broader checks on unfamiliar drawings and
+cache-independent cost savings remain open.
 
 ## Reproduce the loop and annotation checkpoint
 
@@ -107,7 +117,7 @@ python tools/faults.py --models 3334
 
 | Check | Local observation | Scope |
 | --- | --- | --- |
-| Python core | 1,702 of 1,702 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
+| Python core | 1,754 of 1,754 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
 | Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. 2,520 sequences include a drive, loop edits and a route label. |
 | Invalid models | Both engines rejected 126,692 mutations and accepted 3,334 controls | 38 mutation types per control. |
 | Visual agreement | Nine synthetic revisions scored 1.000 outline F1. [Two QCAD revisions](visual-evidence.md) also passed glyph checks. | Four pixels per unit and one pixel of tolerance along each axis. No scan recognition score. |
