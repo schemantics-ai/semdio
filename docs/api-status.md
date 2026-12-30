@@ -6,6 +6,7 @@ or a Git commit for development work. The package versions in this checkout
 
 | Task | Where to start | Boundary |
 | --- | --- | --- |
+| Create from observed objects | Experimental [Sheet and JSON](../experiments/SHEET.md) | Checkout only. Custom symbols and review fields require the experimental reader. |
 | Build, edit and validate one sheet | Public alpha [Python](../README.md#quick-start) `0.1.0a1` or [Rust](https://docs.rs/semdio/0.1.0-alpha.1/semdio/) `0.1.0-alpha.1` | Exchange Semdio JSON. The CSV examples extract lists. Keep the JSON for future edits. |
 | Apply a checked batch | Development [Python](batch.md) or [Rust transaction](../README.md#quick-start) in the alpha and checkout | The development Python API checks every intermediate state. The caller controls file publication. |
 | Review multiple sheets or trace signals | Development Python [projects](model-coverage.md) and [tracing](trace.md) | Tracing follows recorded links. Only explicit `loopIds` establish membership. |

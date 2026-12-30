@@ -54,6 +54,8 @@ Reopen it in a separate process. Verify that nozzle N1 is at [180, 100]
 and print both pipe connections through HV-103. Report any failed checks.
 ```
 
+Try the experimental [Python Sheet or JSON example](experiments/SHEET.md) for new drawings.
+
 For editable DXF from a source checkout, include the [short DXF reference](experiments/AGENT.md)
 in the prompt. See the [measured time, cost and limits](docs/agent-json.md).
 

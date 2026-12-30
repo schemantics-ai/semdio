@@ -1,5 +1,7 @@
 # Experimental DXF export
 
+Start a drawing with [Sheet or JSON](SHEET.md).
+
 Use the [short example](QUICKSTART.md) to add a custom symbol and keep
 the checked command.
 

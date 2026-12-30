@@ -36,6 +36,24 @@ class SheetTests(unittest.TestCase):
         self.t = self.s.tank("TK-1", at=(70, 120), id="tank")
         self.v = self.s.valve("V-1", at=(170, 120), id="v")
 
+    def test_live_handles_and_detached_queries(self):
+        self.s.pipe(self.t.right, self.v.left, id="feed")
+        self.s.signal(self.s.instrument("PI-1", at=(170, 20)), self.v, pending=True)
+        self.v.move(dx=10).rename("V-2")
+        self.assertEqual(self.v.position, (180, 120))
+        self.assertEqual(self.v.tag, "V-2")
+        self.assertEqual(self.v.kind, "gate_valve")
+        self.assertEqual(self.s.parts("valve"), (self.v,))
+        self.assertEqual(len(self.t.nozzles), 1)
+        self.assertEqual(self.t.connections, self.v.connections)
+        self.assertEqual([row["id"] for row in self.t.connections], ["feed"])
+        self.s.pending.clear()
+        self.assertEqual(len(self.s.pending), 1)
+        self.s.save(self.model)
+        loaded = Sheet.load(self.model)
+        self.assertEqual(loaded["tank"].connections, self.t.connections)
+        self.assertEqual(loaded.pending, self.s.pending)
+
     def test_connected_edit_after_reopening(self):
         pump = self.s.pump("P-1", at=(270, 120))
         sensor = self.s.instrument("PI-1", function="PI", at=(170, 40))
@@ -98,6 +116,20 @@ class SheetTests(unittest.TestCase):
         self.assertNotIn("tank_top", refs)
         with self.assertRaises(ValueError):
             restored.pipe(restored["tank"].top, restored["v"].left, id="guess")
+
+    def test_printed_identifier_is_independent_of_key_and_function(self):
+        one = self.s.add("flow_controller", "F 0017.1", function="FRC", at=(55, 66))
+        two = self.s.valve("V-1", at=(200, 55))
+        self.assertNotEqual(two.id, self.v.id)
+        self.assertEqual(two.tag, self.v.tag)
+        self.s.save(self.model)
+        loaded = Sheet.load(self.model)
+        self.assertEqual(loaded[one.id].tag, "F 0017.1")
+        self.assertEqual(loaded.drawing.parts[one.id]["function"], "FRC")
+        self.assertEqual(loaded[one.id].kind, "flow_controller")
+        for kind, code in [("pressure_indicator", "FT"), ("tank", "FRC")]:
+            with self.assertRaises(ValueError):
+                self.s.add(kind, "Z", at=(10, 20), function=code)
 
     def test_bad_inputs(self):
         foreign = Sheet().valve("V-1", at=(50, 50))
@@ -252,3 +284,67 @@ class SheetTests(unittest.TestCase):
         for kind in ("valve", "instrument", "tank"):
             with self.assertRaises(ValueError):
                 self.s.add(kind, "", at=(200, 200), id="bad")
+
+    def test_reusable_artwork_labels_and_notes_after_edit(self):
+        art = [
+            ["circle", [0, 0], 10],
+            ["line", [-10, 0], [10, 0]],
+            ["text", [0, 4], "X"],
+        ]
+        self.s.symbol("split", art)
+        art[0][-1] = 81
+        self.s.instrument("PI", at=(130, 40), shape="split", label=[-15, 5, 6, 90])
+        self.s.instrument("PT", at=(210, 40), shape="split", function="PT")
+        self.s.note("Fixed note", at=(70, 20), height=5, angle=30)
+        self.s.write(self.model, self.dxf)
+        restored = Sheet.load(self.model)
+        self.assertEqual(restored.scene(), self.s.scene())
+        restored["PI"].move(dx=10).rename("ALT")
+        scene = restored.scene()
+        part = scene["objects"]["PI"]
+        self.assertEqual(part["origin"], "custom")
+        self.assertEqual(part["kind"], "pressure_indicator")
+        self.assertEqual(part["block"], scene["objects"]["PT"]["block"])
+        self.assertEqual(part["annotations"][0]["position"], [125, 45])
+        self.assertEqual(part["annotations"][0]["text"], "ALT")
+        self.assertEqual(scene["annotations"][0]["position"], [70, 20])
+        restored.export(self.dxf)
+        doc = ezdxf.readfile(self.dxf)
+        model = doc.modelspace()
+        refs = {e.get_attrib_text("TAG"): e for e in model.query("INSERT")}
+        self.assertEqual(refs["ALT"].dxf.name, refs["PT"].dxf.name)
+        block = doc.blocks[refs["ALT"].dxf.name]
+        self.assertEqual(block.query("CIRCLE")[0].dxf.radius, 10)
+        labels = {
+            e.dxf.text: (tuple(e.dxf.insert)[:2], e.dxf.height, e.dxf.rotation)
+            for e in model.query("TEXT")
+        }
+        self.assertNotIn("PI", labels)
+        self.assertEqual(labels["ALT"], ((125, -45), 6, -90))
+        self.assertEqual(labels["Fixed note"], ((70, -20), 5, -30))
+
+    def test_bad_artwork_and_notes_fail_before_rendering(self):
+        self.s.symbol("ring", [["circle", [0, 0], 7]])
+        for action in (
+            lambda: self.s.symbol("ring", [["circle", [0, 0], 2]]),
+            lambda: self.s.symbol("tank", [["circle", [0, 0], 2]]),
+            lambda: self.s.symbol("broken", [["line", [0, 0], [0, 0]]]),
+            lambda: self.s.valve("X", at=(50, 50), shape="missing"),
+            lambda: self.s.valve("X", at=(50, 50), label=[0, 0, 0, 0]),
+            lambda: self.s.tee(at=(50, 50), label=[0, 0, 4, 0]),
+            lambda: self.s.note("", at=(5, 10)),
+            lambda: self.s.note("test", at=(5, 10), height=True),
+        ):
+            with self.assertRaises(ValueError):
+                action()
+        self.s.valve("X", at=(50, 50), shape="ring")
+        self.s.write(self.model, self.dxf)
+        source = self.model.read_text()
+        for value in (
+            {"symbols": {"missing": [["circle", [0, 0], 7]]}},
+            {"symbols": {"ring": []}},
+            {"notes": [[0, 0, -1, "X", 0]]},
+        ):
+            self.model.write_text(json.dumps({**json.loads(source), **value}))
+            with self.assertRaises(ValueError):
+                Sheet.load(self.model)

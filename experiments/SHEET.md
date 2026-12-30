@@ -1,0 +1,43 @@
+# Author a sheet
+
+Experimental Python in this checkout. Install the [DXF dependencies](README.md#from-a-checkout-to-a-checked-dxf), then run from the repository root in a scratch checkout with fresh output paths.
+
+```sh
+export PYTHONPATH="$PWD/python:$PWD/experiments"
+```
+
+```python
+from semdio_easy import Sheet
+
+sheet = Sheet(size=(360, 240))
+tank = sheet.tank("T-101", at=(60, 140))
+valve = sheet.valve("HV-1", at=(180, 140), id="v")
+sheet.pipe(tank.right, valve.left)
+sheet.write()
+
+edited = Sheet.load("model.json")
+edited["v"].move(dx=10).rename("HV-2")
+edited.write("edited.json", "edit.dxf")
+```
+
+Coordinates increase right and down. Keep stable IDs separate from tags. Use None for untagged objects. An equipment side creates an inferred nozzle. Give each pipe a free side. Use bare tees with distinct directions. For signals use bare instruments and valves. Use pending=True on uncertain links to keep them out of confirmed routes. Inspect sheet.pending before handoff.
+
+## JSON alternative
+
+In a separate empty directory, save input.json and run `python -m observations input.json` with the same PYTHONPATH.
+
+```json
+{
+  "size": [360, 240],
+  "objects": [
+    {"id":"t","kind":"tank","tag":"T-101","at":[60,140]},
+    {"id":"v","kind":"valve","tag":"HV-1","at":[180,140]}
+  ],
+  "pipes": [{"id":"feed","from":"t.right","to":"v.left"}],
+  "edit": {"id":"v","dx":10,"tag":"HV-2"}
+}
+```
+
+Keep model.json alongside sheet.dxf. The CLI reopens the original for edit.dxf. Review pending.json separately. Explicit null means untagged. The core stores the ID as a hidden placeholder.
+
+[Trial results and limits](../docs/agent-sheet.md)

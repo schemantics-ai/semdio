@@ -1,5 +1,7 @@
 # Semdio roadmap
 
+See the experimental [Sheet authoring trial](agent-sheet.md) for timing and limits.
+
 Semdio is a small engine for editing piping and instrumentation diagrams.
 The shared intermediate representation (IR) records what a component is,
 where it appears and how it connects. A renderer consumes that model.

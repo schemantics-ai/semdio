@@ -46,13 +46,18 @@ def _add(shape, part, name, index):
 
 def load_shapes(path: Path) -> dict[str, Shape]:
     """Load a nonempty object mapping DXF shape names to ordered drawing commands."""
-    data = parse_strict(path.read_text(encoding="utf-8"))
+    return parse_shapes(parse_strict(path.read_text(encoding="utf-8")))
+
+
+def parse_shapes(data) -> dict[str, Shape]:
+    """Validate decoded symbol data with the same rules as a local catalog."""
     if not isinstance(data, dict) or not data:
         raise ValueError("Expected a nonempty symbol map")
     shapes = {}
     for name, parts in data.items():
         if (
-            not name
+            not isinstance(name, str)
+            or not name
             or name != name.strip()
             or not name.isprintable()
             or len(name.encode()) > 255

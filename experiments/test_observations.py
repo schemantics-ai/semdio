@@ -54,6 +54,27 @@ def inspect(path):
 
 
 class TestObservations(unittest.TestCase):
+    def test_explicitly_untagged_valve(self):
+        data = sample()
+        valve = data["objects"][1]
+        valve["tag"] = None
+        sheet, _, _ = build(data)
+        with TemporaryDirectory() as folder:
+            model = Path(folder) / "sheet.json"
+            sheet.save(model)
+            restored = Sheet.load(model)
+            self.assertIsNone(restored["v"].tag)
+            self.assertNotIn("displayFields", restored.drawing.parts["v"])
+            restored["v"].rename("V-77")
+            self.assertEqual(restored["v"].tag, "V-77")
+            self.assertEqual(restored.drawing.parts["v"]["displayFields"], ["V-77"])
+            restored.drawing.parts["v"]["untagged"] = True
+            with self.assertRaisesRegex(ValueError, "untagged"):
+                restored.save(model)
+        del valve["tag"]
+        with self.assertRaisesRegex(ValueError, "missing tag"):
+            build(data)
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -83,6 +104,30 @@ class TestObservations(unittest.TestCase):
             json.loads((self.folder / "pending.json").read_text()),
             {"notes": [], "items": []},
         )
+
+    def test_artwork_label_and_independent_note(self):
+        spec = sample()
+        spec["symbols"] = {
+            "customV": [["circle", [0, 0], 7], ["line", [-12, 0], [12, 0]]]
+        }
+        spec["objects"][1].update(shape="customV", label=[3, -17, 5, 0])
+        spec["notes"] = [{"at": [210, 45], "text": "OFF SHEET", "height": 6}]
+        self.input.write_text(json.dumps(spec))
+        run(self.input, self.folder)
+        for filename, tag, x in (
+            ("sheet.dxf", "V-1", 203),
+            ("edit.dxf", "TEST-999", 213),
+        ):
+            doc = ezdxf.readfile(self.folder / filename)
+            texts = {e.dxf.text: e for e in doc.modelspace().query("TEXT")}
+            self.assertEqual(tuple(texts[tag].dxf.align_point)[:2], (x, -83))
+            self.assertEqual(tuple(texts["OFF SHEET"].dxf.align_point)[:2], (210, -45))
+            block = next(
+                e
+                for e in doc.modelspace().query("INSERT")
+                if e.get_attrib_text("TAG") == tag
+            )
+            self.assertEqual(block.block().query("CIRCLE")[0].dxf.radius, 7)
 
     def test_unlabeled_junction_and_boundary(self):
         spec = sample()

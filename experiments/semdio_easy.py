@@ -2,14 +2,17 @@
 
 import json
 import math
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
+from easy_contacts import check_contacts
 from semdio import Drawing
 from semdio.editable import VALVES, _loop_tag, _ordered, _point
 from semdio.library import SYMBOLS
 from semdio.rules import _identifier
-from semdio_render import export
+from semdio_render import export, scene_geometry
+from symbol_json import parse_shapes
 
 _ALIASES = {
     "pump": "centrifugal_pump",
@@ -61,6 +64,36 @@ def _inside(size, point, key):
         raise ValueError(f"{key} at {point} outside sheet bounds {size}")
 
 
+def _placement(values):
+    if not (
+        isinstance(values, (list, tuple))
+        and len(values) == 4
+        and all(type(v) in (int, float) and abs(v) <= 2**53 for v in values)
+        and values[2] > 0
+    ):
+        raise ValueError("Expected x, y, positive height and angle")
+    return list(values)
+
+
+def _artwork(d):
+    shapes = parse_shapes(d.plant["symbols"]) if "symbols" in d.plant else {}
+    if shapes.keys() & SYMBOLS.keys():
+        raise ValueError("Custom symbols cannot override core kinds")
+    for uid, part in d.parts.items():
+        if "shape" in part and (
+            not isinstance(part["shape"], str) or part["shape"] not in shapes
+        ):
+            raise ValueError(f"Unknown custom symbol on {uid}")
+    notes = d.plant.get("notes", [])
+    if not isinstance(notes, list):
+        raise TypeError("Expected a list of notes")
+    for row in notes:
+        if not isinstance(row, list) or len(row) != 5 or not _loop_tag(row[3]):
+            raise ValueError("Invalid sheet note")
+        _placement([*row[:3], row[4]])
+    return {"shapes": shapes, "extras": {"texts": notes}}
+
+
 def _role(kind):
     if kind == "pipe_tee":
         return "junction", (2, 2)
@@ -76,8 +109,20 @@ def _role(kind):
     return "equipment", (36, 36) if family == "pump" else (60, 80)
 
 
+def _function_matches(code, kind):
+    # Only the small shorthand table implies a kind. Keep other project
+    # codes verbatim when the caller explicitly identifies the instrument.
+    return (
+        _loop_tag(code)
+        and kind in SYMBOLS
+        and _role(kind)[0] == "instrument"
+        and _FUNCTIONS.get(code, kind) == kind
+    )
+
+
 def _check_extensions(d):
     """Validate facade-specific review records outside the core schema."""
+    check_contacts(d)
     size = _size(d.plant["sheetSize"]) if "sheetSize" in d.plant else None
     if size:
         for uid, points in d.routes().items():
@@ -86,12 +131,15 @@ def _check_extensions(d):
     unresolved = set()
     for uid, part in d.parts.items():
         _inside(size, d.position(uid), uid)
+        if "untagged" in part and (
+            part["untagged"] is not True
+            or part["tag"] != uid
+            or "displayFields" in part
+        ):
+            raise ValueError(f"Inconsistent untagged object {uid}")
         if "function" in part:
             code = part["function"]
-            if (
-                not isinstance(code, str)
-                or _FUNCTIONS.get(code) != d.plant["objects"][uid]["kind"]
-            ):
+            if not _function_matches(code, d.plant["objects"][uid]["kind"]):
                 raise ValueError(f"Invalid instrument function on {uid}")
         if type(part.get("pending", False)) is not bool:
             raise ValueError(f"Invalid pending marker on {uid}")
@@ -171,6 +219,37 @@ class Part:
     sheet: "Sheet"
     id: str
 
+    @property
+    def tag(self):
+        part = self.sheet.drawing.parts[self.id]
+        return None if part.get("untagged") else part["tag"]
+
+    @property
+    def kind(self):
+        return self.sheet.drawing.plant["objects"][self.id]["kind"]
+
+    @property
+    def position(self):
+        return tuple(self.sheet.drawing.position(self.id))
+
+    @property
+    def nozzles(self):
+        return tuple(
+            self.sheet[k]
+            for k, part in self.sheet.drawing.parts.items()
+            if part["group"] == "nozzle" and part.get("owner") == self.id
+        )
+
+    @property
+    def connections(self):
+        """Incident pipes and signals, including those on owned nozzles."""
+        ids = {self.id, *(part.id for part in self.nozzles)}
+        return [
+            edge
+            for edge in self.sheet.drawing.connections()
+            if edge["start"] in ids or edge["end"] in ids
+        ]
+
     def __getattr__(self, name):
         if name not in _SIDES:
             raise AttributeError(name)
@@ -185,7 +264,15 @@ class Part:
         return self
 
     def rename(self, tag):
-        self.sheet.drawing = self.sheet.drawing.edit("rename", self.id, tag)[0]
+        revision = self.sheet.drawing.edit("rename", self.id, tag)[0]
+        part = revision.parts[self.id]
+        if part.pop("untagged", False):
+            part.update(
+                displayFields=[tag], fieldLayout=[[0, part["height"] / 2 + 8, 4, 0]]
+            )
+            revision.validate()
+        _check_extensions(revision)
+        self.sheet.drawing = revision
         return self
 
 
@@ -210,12 +297,43 @@ class Sheet:
 
     @property
     def pending(self):
-        return self.drawing.plant.get("pending", [])
+        return deepcopy(self.drawing.plant.get("pending", []))
+
+    def parts(self, group=None):
+        """Return handles for the current revision, including objects under review."""
+        return tuple(
+            self[key]
+            for key, meta in self.drawing.parts.items()
+            if group is None or meta["group"] == group
+        )
 
     def __getitem__(self, key):
         if key not in self.drawing.parts:
             raise KeyError(key)
         return Part(self, key)
+
+    def note(self, text, *, at, height=4, angle=0):
+        """Add a fixed sheet annotation, independent of object tags."""
+        if not _loop_tag(text):
+            raise ValueError("Expected printable note text")
+        x, y, h, a = _placement([*_pair(at), height, angle])
+        self.drawing.plant.setdefault("notes", []).append([x, y, h, text, a])
+
+    def symbol(self, name, primitives):
+        """Register local CAD primitives in drawing units, positive Y up."""
+        if (
+            not isinstance(name, str)
+            or name in SYMBOLS
+            or name in self.drawing.plant.get("symbols", {})
+        ):
+            raise ValueError("Expected a fresh custom symbol name")
+        parse_shapes({name: primitives})
+        self.drawing.plant.setdefault("symbols", {})[name] = deepcopy(primitives)
+
+    def scene(self):
+        """Return the same geometry, tags and notes used for DXF export."""
+        _check_extensions(self.drawing)
+        return scene_geometry(self.drawing, **_artwork(self.drawing))
 
     def tank(self, tag, **options):
         return self.add("tank", tag, **options)
@@ -233,17 +351,27 @@ class Sheet:
         return self.add("tee", tag, **options)
 
     def add(
-        self, kind, tag=None, *, at, size=None, id=None, function=None, pending=False
+        self,
+        kind,
+        tag=None,
+        *,
+        at,
+        size=None,
+        id=None,
+        function=None,
+        pending=False,
+        label=None,
+        shape=None,
     ):
         if type(pending) is not bool:
             raise ValueError("Expected boolean pending")
         if function is not None:
-            if function not in _FUNCTIONS or kind not in (
-                "instrument",
-                _FUNCTIONS[function],
-            ):
-                raise ValueError("Unsupported or conflicting instrument function")
-            kind = _FUNCTIONS[function]
+            if kind == "instrument" and isinstance(function, str):
+                kind = _FUNCTIONS.get(function, kind)
+            if not _function_matches(function, kind):
+                raise ValueError(
+                    "Supply a matching explicit instrument kind for this function"
+                )
         kind = _ALIASES.get(kind, kind)
         if kind not in SYMBOLS or kind in ("actuator", "blind_flange"):
             raise ValueError(f"Unsupported standalone symbol {kind}")
@@ -254,13 +382,32 @@ class Sheet:
         if tag == "" and kind in ("pipe_tee", "pipe_boundary"):
             tag = None
         uid = id if id is not None else tag
-        if uid is None:
-            uid = f"part_{len(self.drawing.parts) + 1}"
+        if id is None and (
+            not _identifier(uid)
+            or uid in self.drawing.parts
+            or uid in self.drawing.groups
+        ):
+            i = len(self.drawing.parts) + 1
+            while (
+                f"part_{i}" in self.drawing.parts or f"part_{i}" in self.drawing.groups
+            ):
+                i += 1
+            uid = f"part_{i}"
         fields = (
-            {}
+            {"untagged": True}
             if tag is None
             else {"displayFields": [tag], "fieldLayout": [[0, h / 2 + 8, 4, 0]]}
         )
+        if label is not None:
+            if tag is None:
+                raise ValueError("A label needs a visible tag")
+            fields["fieldLayout"] = [_placement(label)]
+        if shape is not None:
+            if not isinstance(shape, str) or shape not in self.drawing.plant.get(
+                "symbols", {}
+            ):
+                raise ValueError(f"Unknown custom symbol {shape!r}")
+            fields["shape"] = shape
         if function is not None:
             fields["function"] = function
         if pending:
@@ -388,11 +535,12 @@ class Sheet:
         sheet = cls()
         sheet.drawing = Drawing.from_json(Path(model).read_text(encoding="utf-8"))
         _check_extensions(sheet.drawing)
+        _artwork(sheet.drawing)
         return sheet
 
     def _document(self):
         _check_extensions(self.drawing)
-        doc = export(self.drawing)
+        doc = export(self.drawing, **_artwork(self.drawing))
         if self.size:
             w, h = self.size
             doc.modelspace().reset_limits((0, -h), (w, 0))
@@ -404,11 +552,17 @@ class Sheet:
     def export(self, dxf="sheet.dxf"):
         self._document().saveas(dxf)
 
+    def save(self, model="model.json"):
+        """Save editable JSON without rendering."""
+        self.drawing.validate()
+        _check_extensions(self.drawing)
+        Path(model).write_text(
+            json.dumps(self.drawing.plant, allow_nan=False), encoding="utf-8"
+        )
+
     def write(self, model="model.json", dxf="sheet.dxf"):
         if Path(model).resolve() == Path(dxf).resolve():
             raise ValueError("Expected separate model and DXF paths")
         doc = self._document()
-        Path(model).write_text(
-            json.dumps(self.drawing.plant, allow_nan=False), encoding="utf-8"
-        )
+        self.save(model)
         doc.saveas(dxf)

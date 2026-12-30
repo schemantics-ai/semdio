@@ -85,28 +85,37 @@ def _endpoint(ref, objects, junctions, *, signal):
 
 def build(data):
     """Return the unedited sheet, the requested edit and review notes."""
-    _keys(data, "input", "objects", "pipes signals pending edit size")
+    _keys(data, "input", "objects", "pipes signals pending edit size symbols notes")
     notes = [_text(note, "pending") for note in _rows(data, "pending")]
     sheet = (
         Sheet(size=_pair(data["size"], "size", positive=True))
         if "size" in data
         else Sheet()
     )
+    symbols = data.get("symbols", {})
+    if not isinstance(symbols, dict):
+        raise TypeError("symbols must map names to local drawing commands")
+    for name, primitives in symbols.items():
+        sheet.symbol(name, primitives)
+    for i, note in enumerate(_rows(data, "notes")):
+        where = f"notes[{i}]"
+        _keys(note, where, "at text", "height angle")
+        sheet.note(**note)
     objects = {}
     ids = set()
     junctions = set()
     for index, row in enumerate(_rows(data, "objects")):
         where = f"objects[{index}]"
-        _keys(row, where, "id kind at", "tag size function pending")
+        _keys(row, where, "id kind at", "tag size function pending label shape")
         if row["kind"] in ("tee", "boundary", "pipe_tee", "pipe_boundary"):
             junctions.add(_text(row["id"], where))
             if row.get("tag") is None or row.get("tag") == "":
                 row = {k: v for k, v in row.items() if k != "tag"}
         elif "tag" not in row:
             raise ValueError(f"{where}: missing tag")
+        elif row["tag"] is None:
+            row = {k: v for k, v in row.items() if k != "tag"}
         _record(row, where, ids)
-        if "function" in row and row["kind"] != "instrument":
-            raise ValueError(f"{where}: function requires kind instrument")
         params = dict(row, at=_pair(row["at"], where))
         if "size" in row:
             params["size"] = _pair(row["size"], where, positive=True)
