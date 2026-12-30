@@ -51,6 +51,9 @@ by label. A group with no recorded segments appears under review with
 A pending pipe that competes for a recorded pipe socket creates a
 `PENDING_SOCKET` warning on the recorded segment. Inspect the proposal IDs
 with `sheet.review_connections()`. The proposal itself stays out of traces.
+At a tee, the first segment leaving the junction identifies the occupied
+leg even when the route names the center. An explicit proposal on a
+different leg does not compete. A point joint has no departure direction.
 A different side on the same valve does not compete. Signal fan-out uses
 separate rules. This check only compares declared sockets, without guessing
 connections from nearby drawing coordinates.
@@ -112,6 +115,18 @@ medium check cannot settle a separate identity dispute. Version 4 of the
 saved connection checks includes these flags and detects a proposed link
 at the wall of a projecting nozzle. Older saved checks are compared using
 their original rules before the current flags are derived.
+
+Version 5 checks occupied tee legs and holds routes with nonempty
+`scanEvidence` as `INFERRED_ROUTE`. The source value remains available on
+`connections(include_review=True)`. A verified medium only confirms the
+line type. Unrecognized endpoint resolution values produce
+`UNKNOWN_RESOLUTION`. The recognized values are `unresolved`, `inferred`
+and, for boundaries, `internal`. An absent resolution adds no flag.
+
+A missing printed tag keeps an asset in register review. Its internal ID
+can still be used to trace recorded connections, even if the ID starts
+with TMP. A derived nozzle alias cannot disqualify another nozzle with a
+matching printed tag. Actual temporary nozzle names still require review.
 
 ```python
 from semdio_easy import Sheet

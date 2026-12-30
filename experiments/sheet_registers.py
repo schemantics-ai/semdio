@@ -20,7 +20,25 @@ def source_flags(meta):
     ]
 
 
-def placeholder(meta):
+def unknown_resolution(meta):
+    if "resolution" not in meta:
+        return False
+    if meta["group"] == "boundary" and meta["resolution"] == "internal":
+        return False
+    return meta["resolution"] not in ("unresolved", "inferred")
+
+
+def placeholder(meta, parts=None):
+    # Legacy v4 snapshots treated all internal IDs as printed labels.
+    if parts is not None:
+        if meta.get("untagged"):
+            return False
+        if (
+            meta["group"] == "nozzle"
+            and parts[meta["owner"]].get("untagged")
+            and meta.get("sourceTag") != meta["tag"]
+        ):
+            return temporary(meta["name"])
     return temporary(meta["tag"]) or (
         meta["group"] == "nozzle" and temporary(meta["name"])
     )
@@ -57,7 +75,8 @@ def object_rows(sheet):
                 row[field] = deepcopy(meta[field])
         primary_element = group == "fitting" and meta.get("function") == "FE"
         rows.append((key, row, primary_element))
-        if tag and (group in _CATEGORIES or primary_element):
+        derived = group == "nozzle" and meta.get("sourceTag") != tag
+        if tag and not derived and (group in _CATEGORIES or primary_element):
             role = "instrument" if primary_element else group
             function = (
                 _tag_key(meta.get("function", "")) if role == "instrument" else ""
@@ -67,17 +86,18 @@ def object_rows(sheet):
             reasons_by_id[key].append("PENDING")
         if "contactReview" in meta:
             row["contactReview"] = deepcopy(meta["contactReview"])
-        elif meta.get("generated") or meta.get("resolution") in (
-            "inferred",
-            "unresolved",
+        elif (
+            unknown_resolution(meta)
+            or meta.get("generated")
+            or meta.get("resolution") in ("inferred", "unresolved")
         ):
             reasons_by_id[key].append("CHECK_RESOLUTION")
         if flags := source_flags(meta):
             reasons_by_id[key].append("SOURCE_REVIEW")
             row["sourceReview"] = {name: deepcopy(meta[name]) for name in flags}
-        if tag and placeholder(meta):
+        if tag and placeholder(meta, d.parts):
             reasons_by_id[key].append("TEMPORARY_TAG")
-        if group == "nozzle" and meta.get("sourceTag") != tag:
+        if derived:
             row["derivedTag"] = tag
             row["tag"] = None
             if "sourceTag" in meta:

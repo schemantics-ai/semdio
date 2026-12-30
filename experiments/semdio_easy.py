@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
-from easy_contacts import check_contacts
+from easy_contacts import _departure, check_contacts
 from profiles import geometry, vessel_offset
 from semdio import Drawing
 from semdio.editable import VALVES, _loop_tag, _ordered, _point
@@ -17,7 +17,7 @@ from semdio.library import SYMBOLS
 from semdio.rules import _identifier
 from semdio_render import export, scene_geometry
 from sheet_registers import placeholder as placeholder_tag
-from sheet_registers import source_flags, temporary
+from sheet_registers import source_flags, temporary, unknown_resolution
 from symbol_json import parse_shapes
 
 _ALIASES = {
@@ -948,16 +948,14 @@ class Sheet:
         version = plant.pop("connectionReviewVersion", None)
         if version is not None and (
             type(version) is not int
-            or version not in (1, 2, 3, 4)
+            or version not in (1, 2, 3, 4, 5)
             or "connectionReview" not in plant
         ):
             raise ValueError("Invalid connectionReviewVersion")
         if "connectionReview" in plant:
             # Always derive flags from the graph. Legacy files recorded fewer checks.
             saved = plant.pop("connectionReview")
-            current = sheet._connection_issues(
-                legacy_tags=version in (1, 2), legacy_sources=version != 4
-            )
+            current = sheet._connection_issues(version=version)
             if version == 1:
                 current = [r for r in current if r["code"] != "INFERRED_ENDPOINT"]
             older = [
@@ -1023,7 +1021,7 @@ class Sheet:
         model_data = dict(self.drawing.plant)
         if review := self._connection_issues():
             model_data["connectionReview"] = review
-            model_data["connectionReviewVersion"] = 4
+            model_data["connectionReviewVersion"] = 5
         Path(model).write_text(
             json.dumps(model_data, allow_nan=False), encoding="utf-8"
         )
@@ -1044,6 +1042,9 @@ class Sheet:
                 continue
             row["review"] = flags.get(uid, [])
             record = self.drawing.plant["lines"][uid].get("mediumReview")
+            route = self.drawing.plant["lines"][uid]["route"]
+            if route.get("scanEvidence"):
+                row["scanEvidence"] = deepcopy(route["scanEvidence"])
             if record:
                 row["mediumReview"] = deepcopy(record)
             contacts = {
@@ -1117,12 +1118,16 @@ class Sheet:
         _check_extensions(self.drawing)
         return self._connection_issues()
 
-    def _connection_issues(self, *, legacy_tags=False, legacy_sources=False):
+    def _connection_issues(self, *, version=5):
+        legacy_tags = version in (1, 2)
+        legacy_sources = version not in (4, 5)
         issues = []
         sockets = {} if legacy_tags else _pending_sockets(self.drawing, legacy_sources)
         for link in self.drawing.connections():
             roles = {self.drawing.parts[link[k]]["group"] for k in ("start", "end")}
             edge = self.drawing.plant["lines"][link["id"]]
+            if version == 5 and edge["route"].get("scanEvidence"):
+                issues.append({"code": "INFERRED_ROUTE", "line": link["id"]})
             if sockets and link["mode"] == "pipe":
                 conflicts = set()
                 for end, name in (("start", "sourceName"), ("end", "targetName")):
@@ -1135,6 +1140,16 @@ class Sheet:
                         legacy_sources,
                     )
                     conflicts.update(sockets.get(socket, ()))
+                    # A tee has coincident sockets. A center-labelled route
+                    # also occupies the leg of its first nonzero segment.
+                    if (
+                        version == 5
+                        and self.drawing.plant["objects"][link[end]]["kind"]
+                        == "pipe_tee"
+                        and len(link["vertices"]) > 1
+                    ):
+                        leg = _departure(link["vertices"], end == "start")
+                        conflicts.update(sockets.get((link[end], leg), ()))
                 if conflicts:
                     issues.append(
                         {
@@ -1177,8 +1192,18 @@ class Sheet:
                         if legacy_tags
                         else temporary(tag)
                         if legacy_sources
-                        else placeholder_tag(meta)
+                        else placeholder_tag(
+                            meta, self.drawing.parts if version == 5 else None
+                        )
                     )
+                    if version == 5 and unknown_resolution(meta):
+                        issues.append(
+                            {
+                                "code": "UNKNOWN_RESOLUTION",
+                                "line": link["id"],
+                                "object": key,
+                            }
+                        )
                     if meta.get("resolution") == "unresolved" or placeholder:
                         issues.append(
                             {
