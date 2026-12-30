@@ -218,3 +218,19 @@ fn engineering_data_and_updates_require_the_full_validator() {
     assert!(edit(&extended, update).is_none());
     assert!(edit(raw, update).is_none());
 }
+
+#[test]
+fn instrumentation_never_uses_the_plain_drawing_path() {
+    let raw = r#"{"version":1,"name":"D","objects":{"v":{"tag":"V","kind":"gate_valve","model":"generic","ports":["in","out"],"refs":[],"values":{},"drawing":{"tag":"V","group":"valve"}}},"lines":{},"streams":{},"refs":{},"sheets":{"D01":{"v":[100,100,0]}},"history":[]}"#;
+    let registry = r#""instrumentation":{"functions":{},"systems":{},"generators":{},"actuations":{},"signals":{},"nozzles":{}}"#;
+    let extended = format!("{},{registry}}}", raw.strip_suffix('}').unwrap());
+    let cmd = r#"[{"op":"move","id":"v","value":[125,100]}]"#;
+    assert!(edit(raw, cmd).is_some());
+    assert!(edit(&extended, cmd).is_none());
+    for raw_cmd in [
+        r#"[{"op":"retarget_sensor","id":"v","value":"N"}]"#,
+        r#"[{"op":"set_fail_action","id":"v","value":"FailClose"}]"#,
+    ] {
+        assert!(edit(raw, raw_cmd).is_none());
+    }
+}

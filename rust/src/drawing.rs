@@ -1,6 +1,8 @@
 //! Editable single-sheet projection over Semdio JSON. Keep unknown fields intact.
 #[path = "engineering.rs"]
 mod engineering;
+#[path = "instrumentation.rs"]
+mod instrumentation;
 use crate::{fx::FxHashMap, rules::drawing_checks, value::Map, Error, Value};
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, Error>;
@@ -534,6 +536,9 @@ impl<'a> Graph<'a> {
             return Err(invalid("sheets", "Expected single sheet D01"));
         }
         let sheet = field(sheets, "D01")?;
+        if let Some(registry) = map(p)?.get("instrumentation") {
+            instrumentation::validate(objects, registry)?;
+        }
         if let Some(registry) = map(p)?.get("engineering") {
             engineering::validate(p, registry)?;
         }
@@ -909,7 +914,13 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
     let id = ObjectId(k);
     if matches!(
         text(cmd, "op")?,
-        "define_loop" | "rename_loop" | "remove_loop" | "set_loops" | "update_piping"
+        "define_loop"
+            | "rename_loop"
+            | "remove_loop"
+            | "set_loops"
+            | "update_piping"
+            | "retarget_sensor"
+            | "set_fail_action"
     ) && map(cmd)?
         .keys()
         .any(|key| !matches!(key.as_str(), "op" | "id" | "value"))
@@ -926,6 +937,12 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
     }
     let graph = Graph::read(p)?;
     match text(cmd, "op")? {
+        "retarget_sensor" => {
+            *at(p, &["instrumentation", "generators", k, "sensing"])? =
+                Value::str(text(cmd, "value")?);
+            return Ok(());
+        }
+        "set_fail_action" => return instrumentation::set_fail_action(p, k, text(cmd, "value")?),
         "update_engineering" => return engineering::update(p, cmd, k),
         "update_piping" => {
             let updates = map(field(cmd, "value")?)?;

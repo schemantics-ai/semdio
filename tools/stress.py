@@ -223,6 +223,57 @@ def run(proc, number, seed, *, vary_geometry=False):
                 components={"valve": {"PipingClassCode": "A"}},
             )
             expected_engineering = d.engineering_records()
+        controlled = vary_geometry and n % 4 == 2
+        if controlled:
+            d.nozzle("probe", "tank", "N3", [0, -50])
+            d.actuator("motor", "valve", f"YC-{n}", [0, -36])
+            d.add(
+                "controller",
+                f"PIC-{n}",
+                "process_function",
+                200,
+                50,
+                "instrument",
+                loopIds=[f"F-{n}"],
+            )
+            d = d.with_instrumentation(
+                functions={
+                    "controller": {
+                        "category": "P",
+                        "functions": "IC",
+                        "location": "CentralLocation",
+                    }
+                },
+                systems={
+                    "system": {
+                        "number": f"PV-{n}",
+                        "actuator": "motor",
+                        "device": "general",
+                        "valveTag": "YV",
+                        "fail": "FailClose",
+                    }
+                },
+                generators={
+                    "sensor": {
+                        "function": "controller",
+                        "number": "PT",
+                        "sensing": "probe",
+                    }
+                },
+                actuations={
+                    "output": {
+                        "function": "controller",
+                        "system": "system",
+                        "number": "PV",
+                    }
+                },
+                signals={
+                    "measured": {"source": "sensor", "target": "controller"},
+                    "command": {"source": "controller", "target": "output"},
+                },
+                nozzles={"probe": "InstrumentNozzle"},
+            )
+            sensing, fail = "probe", "FailClose"
         original = deepcopy(d.plant)
         commands = []
         for i in range(100):
@@ -280,6 +331,13 @@ def run(proc, number, seed, *, vary_geometry=False):
                 expected_engineering["internals"]["C"]["properties"][
                     "UpperLimitDesignPressure"
                 ] = limit
+            if controlled:
+                if i in (9, 70):
+                    sensing = "port_tank_N1" if i == 9 else "probe"
+                    cmd = {"op": "retarget_sensor", "id": "sensor", "value": sensing}
+                elif cmd["op"] == "state" or i == 35:
+                    fail = "FailOpen" if fail == "FailClose" else "FailClose"
+                    cmd = {"op": "set_fail_action", "id": "system", "value": fail}
             commands.append(cmd)
             before = deepcopy(d.plant)
             new = execute(d, cmd)
@@ -312,6 +370,11 @@ def run(proc, number, seed, *, vary_geometry=False):
                 assert d.parts["drive"]["displayFields"] == ["A", f"-{n}"]
             if engineering:
                 assert d.plant["engineering"] == expected_engineering
+            if controlled:
+                (row,) = d.control_paths()
+                assert row["inputs"][0]["sensing"] == sensing
+                assert row["outputs"][0]["fail"] == fail
+                assert row["outputs"][0]["valve"] == "valve"
             graph = inspect_drawing(d.plant)
             assert len(graph["lines"]) == 1 + (i >= 60) + identified + terminated
             if identified:

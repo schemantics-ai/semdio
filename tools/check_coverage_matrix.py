@@ -36,32 +36,29 @@ INLINE = {
     "PipeReducer": ("reducer", "fitting"),
 }
 PARTIAL = {
-    "PlantModel": "Single sheet only",
-    "PlantMetaData": "Project name only",
+    "PlantModel": "Container outside the editable subset",
+    "PlantMetaData": "Metadata outside the editable subset",
     "PlateHeatExchanger": "Exact engineering subtype, generic drawing symbol",
     "TubularHeatExchanger": "Exact engineering subtype, generic drawing symbol",
     "PipingNode": "No port mapped",
     "PipingNetworkSegment": "No mapped pipe",
     "DirectPipingConnection": "Anonymous joint with a local line ID",
-    "ControlledActuator": "Mounted drive without the system model",
-    "InstrumentationLoopFunction": "Number only in this fixture",
-    "ProcessInstrumentationFunction": "No unambiguous physical instrument kind",
-    "SignalConveyingFunction": "Signal lines lack function endpoints",
-    "FlowInPipeOffPageConnector": "Generic boundary",
-    "FlowOutPipeOffPageConnector": "Generic boundary",
-    "AccessNozzle": "Generic nozzle",
-    "InstrumentNozzle": "Generic nozzle",
+    "FlowInPipeOffPageConnector": "Typed boundary",
+    "FlowOutPipeOffPageConnector": "Typed boundary",
 }
 INTERNALS = {"Chamber", "TubeBundle", "Impeller", "Displacer"}
-GAPS = {
+NOZZLES = {"InstrumentNozzle", "AccessNozzle"}
+INSTRUMENTATION = {
     "ActuatingSystem",
     "OperatedValveReference",
     "ActuatingFunction",
     "MeasuringLineFunction",
     "ProcessSignalGeneratingFunction",
+    "ControlledActuator",
+    "InstrumentationLoopFunction",
+    "ProcessInstrumentationFunction",
+    "SignalConveyingFunction",
 }
-
-
 DIAMETER = {
     "NominalDiameterNumericalValueRepresentation",
     "NominalDiameterRepresentation",
@@ -291,7 +288,8 @@ def inventory(raw):
             | INLINE.keys()
             | PARTIAL.keys()
             | INTERNALS
-            | GAPS
+            | NOZZLES
+            | INSTRUMENTATION
             | {
                 "ProcessNozzle",
                 "Pipe",
@@ -314,9 +312,7 @@ def inventory(raw):
             "references": refs,
             "fields": [a.get("property") for a in n.findall("Data")],
             "checked_fields": [],
-            "basis": PARTIAL.get(
-                cls, "no direct role" if cls in GAPS else "untested occurrence"
-            ),
+            "basis": PARTIAL.get(cls, "untested occurrence"),
         }
     return nodes, parents, rows
 
@@ -375,6 +371,241 @@ def local_boundary(line, side):
     return f"local_open_{line}_{side}"
 
 
+def enum(obj, name):
+    ref = obj.find(f"Data[@property='{name}']/DataReference")
+    return ref.attrib["data"].rsplit(".", 1)[-1]
+
+
+def attach_instrumentation(d, nodes, rows, checked):
+    functions, systems, actuations = {}, {}, {}
+    generators, signals, nozzles = {}, {}, {}
+    loops = {}
+    d.plant["controlLoops"] = {}
+    for key, obj in zip(rows, nodes, strict=True):
+        if kind(obj) != "InstrumentationLoopFunction":
+            continue
+        row = rows[key]
+        uid = row["local_loop"] = f"local_loop_{len(loops) + 1}"
+        member = dict(row["references"])["ProcessInstrumentationFunctions"]
+        require(member not in loops, "Repeated loop member")
+        loops[member] = uid
+        d.plant["controlLoops"][uid] = field(obj, "InstrumentationLoopFunctionNumber")
+    for key, obj in zip(rows, nodes, strict=True):
+        row = rows[key]
+        role = row["role"]
+        if role in NOZZLES:
+            nozzles[key] = role
+        if role not in INSTRUMENTATION:
+            continue
+        checked[key] = None
+        refs = dict(row["references"])
+        if role == "ProcessInstrumentationFunction":
+            d.add(
+                key,
+                field(obj, "ProcessInstrumentationFunctionNumber"),
+                "process_function",
+                100 + 140 * len(functions),
+                750,
+                "instrument",
+                loopIds=[loops[key]],
+            )
+            functions[key] = {
+                "location": enum(obj, "Location"),
+                "category": field(obj, "ProcessInstrumentationFunctionCategory"),
+                "functions": field(obj, "ProcessInstrumentationFunctions"),
+            }
+        elif role == "ActuatingSystem":
+            actuator = obj.find("Components[@property='ControlledActuator']/Object")
+            operated = obj.find("Components[@property='OperatedValveReference']/Object")
+            owner = (
+                operated.find("References[@property='Valve']")
+                .attrib["objects"]
+                .removeprefix("#")
+            )
+            uid = actuator.attrib["id"]
+            d.actuator(uid, owner, field(actuator, "SubTagName"), [0, -35])
+            systems[key] = {
+                "number": field(obj, "ActuatingSystemNumber"),
+                "actuator": uid,
+                "device": field(actuator, "DeviceTypeName"),
+                "fail": enum(actuator, "FailAction"),
+                "valveTag": field(operated, "SubTagName"),
+            }
+        elif role == "ActuatingFunction":
+            actuations[key] = {
+                "function": row["parent"],
+                "number": field(obj, "ActuatingFunctionNumber"),
+                "system": refs["Systems"],
+            }
+        elif role == "ProcessSignalGeneratingFunction":
+            generators[key] = {
+                "function": row["parent"],
+                "number": field(obj, "ProcessSignalGeneratingFunctionNumber"),
+                "sensing": refs["SensingLocation"],
+            }
+        elif role in ("MeasuringLineFunction", "SignalConveyingFunction"):
+            signals[key] = {"source": refs["Source"], "target": refs["Target"]}
+    return d.with_instrumentation(
+        functions=functions,
+        systems=systems,
+        actuations=actuations,
+        generators=generators,
+        signals=signals,
+        nozzles=nozzles,
+    )
+
+
+def verify_instrumentation(d, original, rows):
+    # Reconstruct DEXPI roles from the live graph, including derived labels and references.
+    registry = d.instrumentation_records()
+    loops = {r["id"]: r for r in d.loop_records()}
+    require(len(loops) == 4, "Unexpected loop count")
+    prefix = "Plant/Enumerations."
+    for key, row in rows.items():
+        role = row["role"]
+        if role in NOZZLES:
+            require(registry["nozzles"][key] == role, "Wrong nozzle role")
+        if role not in INSTRUMENTATION:
+            continue
+        fields, refs = {}, {}
+        owner = row["parent"]
+        if role == "InstrumentationLoopFunction":
+            loop = loops[row["local_loop"]]
+            fields["InstrumentationLoopFunctionNumber"] = loop["tag"]
+            (member,) = loop["members"]
+            refs["ProcessInstrumentationFunctions"] = member
+        elif role == "ProcessInstrumentationFunction":
+            record = registry["functions"][key]
+            require(
+                d.plant["objects"][key]["kind"] == "process_function",
+                "Wrong process function role",
+            )
+            fields = {
+                "Location": prefix + "LocationClassification." + record["location"],
+                "ProcessInstrumentationFunctionCategory": record["category"],
+                "ProcessInstrumentationFunctionNumber": d.parts[key]["tag"],
+                "ProcessInstrumentationFunctions": record["functions"],
+            }
+        elif role == "ActuatingSystem":
+            fields["ActuatingSystemNumber"] = registry["systems"][key]["number"]
+        elif role == "ControlledActuator":
+            system = registry["systems"][owner]
+            require(system["actuator"] == key, "Wrong mounted drive")
+            fields = {
+                "DeviceTypeName": system["device"],
+                "FailAction": prefix + "FailActionClassification." + system["fail"],
+                "FailActionRepresentation": {"FailClose": "F.C.", "FailOpen": "F.O."}[
+                    system["fail"]
+                ],
+                "SubTagName": d.parts[key]["tag"],
+            }
+        elif role == "OperatedValveReference":
+            system = registry["systems"][owner]
+            fields["SubTagName"] = system["valveTag"]
+            refs["Valve"] = d.parts[system["actuator"]]["owner"]
+        elif role == "ActuatingFunction":
+            record = registry["actuations"][key]
+            require(record["function"] == owner, "Wrong actuation owner")
+            fields["ActuatingFunctionNumber"] = record["number"]
+            refs["Systems"] = record["system"]
+        elif role == "ProcessSignalGeneratingFunction":
+            record = registry["generators"][key]
+            require(record["function"] == owner, "Wrong generator owner")
+            fields["ProcessSignalGeneratingFunctionNumber"] = record["number"]
+            refs["SensingLocation"] = record["sensing"]
+        else:
+            signal = registry["signals"][key]
+            source, target = signal["source"], signal["target"]
+            if role == "MeasuringLineFunction":
+                require(
+                    target == owner
+                    and registry["generators"][source]["function"] == owner,
+                    "Wrong measuring line",
+                )
+            else:
+                require(
+                    source == owner
+                    and registry["actuations"][target]["function"] == owner,
+                    "Wrong actuation signal",
+                )
+            refs = {"Source": source, "Target": target}
+        require(
+            fields == source_values(original[key]), f"Instrument field drift on {key}"
+        )
+        require(
+            sorted(refs.items()) == sorted(row["references"]),
+            f"Instrument link drift on {key}",
+        )
+        row["checked_fields"] = sorted(fields)
+        row["checked_references"] = sorted(refs)
+
+
+def instrument_edits():
+    for i, target in enumerate(("BlindFlange2", "Nozzle17", "BlindFlange1"), 1):
+        yield {
+            "op": "retarget_sensor",
+            "id": f"ProcessSignalGeneratingFunction{i}",
+            "value": target,
+        }
+    for i, action in enumerate(("FailOpen", "FailOpen", "FailClose"), 1):
+        yield {"op": "set_fail_action", "id": f"ActuatingSystem{i}", "value": action}
+
+
+def instrument_controls(d, original, rows):
+    for problem in (
+        "Instrument link drift",
+        "Wrong nozzle role",
+        "Wrong measuring line",
+    ):
+        plant = deepcopy(d.plant)
+        registry = plant["instrumentation"]
+        if problem == "Instrument link drift":
+            first, second = [
+                plant["objects"][f"ProcessInstrumentationFunction{i}"]["drawing"]
+                for i in (1, 2)
+            ]
+            first["loopIds"], second["loopIds"] = second["loopIds"], first["loopIds"]
+        elif problem == "Wrong nozzle role":
+            registry["nozzles"]["Nozzle17"] = "AccessNozzle"
+        else:
+            signals = registry["signals"]
+            a, b = "MeasuringLineFunction1", "MeasuringLineFunction2"
+            signals[a], signals[b] = signals[b], signals[a]
+        reopened = Drawing.from_json(json.dumps(plant))
+        try:
+            verify_instrumentation(reopened, original, rows)
+        except ValueError as exc:
+            require(str(exc).startswith(problem), f"Expected {problem}, got {exc}")
+        else:
+            raise ValueError(f"Missed {problem}")
+
+
+def exercise_instruments(d, original, rows):
+    before = d.control_paths()
+    require(
+        [(p["number"], len(p["inputs"]), len(p["outputs"])) for p in before]
+        == [("4712.01", 1, 0), ("4712.02", 1, 1), ("4750.01", 0, 1), ("4750.03", 1, 1)],
+        "Unexpected function paths",
+    )
+    for command in instrument_edits():
+        key, value = command["id"], command["value"]
+        if command["op"] == "retarget_sensor":
+            table, field, side, match = "generators", "sensing", "inputs", "generator"
+        else:
+            table, field, side, match = "systems", "fail", "outputs", "system"
+        expected = deepcopy(d.plant)
+        expected["instrumentation"][table][key][field] = value
+        paths = deepcopy(before)
+        (link,) = [edge for path in paths for edge in path[side] if edge[match] == key]
+        require(link[field] != value, "No change to control path")
+        link[field] = value
+        revised = d.transaction([command])
+        reopened = Drawing.from_json(json.dumps(revised.plant))
+        require(reopened.plant == expected, "Unexpected instrumentation edit scope")
+        require(reopened.control_paths() == paths, "Wrong edited control path")
+        verify_instrumentation(d, original, rows)
+
+
 def project(nodes, parents, rows):
     d = Drawing.create("Reference subset")
     ports = {}
@@ -390,6 +621,7 @@ def project(nodes, parents, rows):
                 if name in ("SourceNode", "TargetNode"):
                     directions[target] = "out" if name == "SourceNode" else "in"
     checked = {}
+    source_keys = {obj: key for key, obj in zip(rows, nodes, strict=True)}
     for i, o in enumerate(nodes):
         cls = kind(o)
         key = o.get("id")
@@ -420,7 +652,7 @@ def project(nodes, parents, rows):
             if group == "boundary":
                 d.parts[key]["offPage"] = cls
             checked[key] = name if label else None
-        elif cls == "ProcessNozzle" and parents[o].get("id") in d.parts:
+        elif cls in NOZZLES | {"ProcessNozzle"} and parents[o].get("id") in d.parts:
             owner = parents[o]
             slot = owner.findall("Components[@property='Nozzles']/Object").index(o)
             d.nozzle(key, owner.get("id"), field(o, "SubTagName"), [30, slot * 20 - 50])
@@ -428,22 +660,22 @@ def project(nodes, parents, rows):
         else:
             continue
         for j, node in enumerate(o.findall("Components[@property='Nodes']/Object")):
+            row_key = source_keys[node]
             uid = node.get("id")
-            socket = (
-                directions.get(uid)
-                if cls
-                in (
-                    "ProcessNozzle",
-                    "FlowInPipeOffPageConnector",
-                    "FlowOutPipeOffPageConnector",
-                )
-                else ["in", "out", "branch"][j]
-            )
-            if uid and socket:
-                ports[uid] = {"object": key, "port": socket}
-                if node.find("Data") is not None:
-                    ports[uid]["properties"] = properties(node, DIAMETER)
-                checked[uid] = None
+            if uid is None:
+                require(cls == "AccessNozzle", "Unexpected anonymous node")
+                uid = rows[row_key]["local_node"] = "local_access_node"
+            if cls in NOZZLES | {"ProcessNozzle"}:
+                # An unused socket needs a local name. This supplies no flow evidence.
+                socket = directions.get(uid, "out")
+            elif cls in ("FlowInPipeOffPageConnector", "FlowOutPipeOffPageConnector"):
+                socket = directions[uid]
+            else:
+                socket = ["in", "out", "branch"][j]
+            ports[uid] = {"object": key, "port": socket}
+            if node.find("Data") is not None:
+                ports[uid]["properties"] = properties(node, DIAMETER)
+            checked[row_key] = None
     for i, o in enumerate(nodes):
         if kind(o) not in CONNECTIONS:
             continue
@@ -521,6 +753,7 @@ def project(nodes, parents, rows):
     d = base.with_piping_identity(ports, segments)
     require("pipingIdentity" not in base.plant, "Original drawing was changed")
     d = attach_engineering(d, nodes, rows, checked)
+    d = attach_instrumentation(d, nodes, rows, checked)
     d.validate()
     inspect_drawing(d.plant)
     return d, checked
@@ -550,8 +783,17 @@ def verify_piping(d, original, rows):
         if not row["projected"]:
             continue
         if row["role"] == "PipingNode":
-            verify_properties(original[key], registry["nodes"][key], row)
-            socket = registry["nodes"][key]
+            uid = row["id"] or row["local_node"]
+            socket = registry["nodes"][uid]
+            verify_properties(original[key], socket, row)
+            if uid in {"PipingNode60", "PipingNode61", "local_access_node"}:
+                require(
+                    socket["port"] == "out"
+                    and all(
+                        uid not in (r["sourceNode"], r["targetNode"]) for r in records
+                    ),
+                    "Unexpected unused socket link",
+                )
             require(socket["object"] == row["parent"], "Wrong node owner")
             boundary_port = {
                 "FlowInPipeOffPageConnector": "out",
@@ -769,7 +1011,7 @@ def verify_projection(d, checked, original, rows, *, edited=False):
                 actual = d.parts[key]["name" if label == "SubTagName" else "tag"]
             require(source and actual == source, "Source value changed")
             row["checked_fields"] = [label]
-        if row["role"] == "ProcessNozzle":
+        if row["role"] in NOZZLES | {"ProcessNozzle"}:
             require(d.parts[key]["owner"] == row["parent"], "Owner changed")
         if row["role"] in INLINE:
             symbol, group = INLINE[row["role"]]
@@ -785,6 +1027,7 @@ def verify_projection(d, checked, original, rows, *, edited=False):
             )
 
     verify_engineering(d, original, rows)
+    verify_instrumentation(d, original, rows)
 
 
 def engineering_edits(d):
@@ -858,12 +1101,13 @@ def engineering_controls(d, original, rows):
 def exercise(d, checked, nodes, rows):
     reopened = Drawing.from_json(json.dumps(d.plant))
     require(reopened.plant == d.plant, "Round-trip changed the graph")
-    original = {n.get("id"): n for n in nodes if n.get("id")}
+    original = dict(zip(rows, nodes, strict=True))
     for key, row in rows.items():
         row["projected"] = key in checked
     verify_projection(reopened, checked, original, rows)
     piping_controls(reopened, original, rows)
     engineering_controls(reopened, original, rows)
+    instrument_controls(reopened, original, rows)
     renamed = reopened.transaction(
         [{"id": "CentrifugalPump1", "op": "rename", "value": "P-NEW"}]
     )
@@ -886,6 +1130,7 @@ def exercise(d, checked, nodes, rows):
         "Changed piping registry",
     )
     inspect_drawing(again.plant, baseline=d.plant)
+    exercise_instruments(again, original, rows)
     for command in engineering_edits(again):
         expected_plant = deepcopy(again.plant)
         record = expected_plant["engineering"][command["table"]][command["id"]]
@@ -893,6 +1138,7 @@ def exercise(d, checked, nodes, rows):
         revised = again.transaction([command])
         saved = Drawing.from_json(json.dumps(revised.plant))
         require(saved.plant == expected_plant, "Unexpected engineering edit scope")
+        verify_instrumentation(saved, original, rows)
         verify_engineering(saved, original, rows, edit=command)
         verify_engineering(again, original, rows)
     # Change one class at a time.
@@ -903,6 +1149,7 @@ def exercise(d, checked, nodes, rows):
         saved = Drawing.from_json(json.dumps(changed.plant))
         inspect_drawing(saved.plant, baseline=again.plant)
         verify_items(saved, original, rows)
+        verify_instrumentation(saved, original, rows)
         verify_engineering(saved, original, rows)
         expected = deepcopy(before)
         touched = 0
@@ -962,6 +1209,7 @@ def compare_edits(d, executable):
     segments = d.plant["pipingIdentity"]["segments"]
     cases = [base[:1], base]
     cases.extend([*base, command] for command in engineering_edits(d))
+    cases.extend([*base, command] for command in instrument_edits())
     cases.extend(
         [
             *base,
@@ -973,7 +1221,20 @@ def compare_edits(d, executable):
         ]
         for sid in segments
     )
-    rejected = []
+    rejected = [
+        [
+            *base,
+            {
+                "op": "retarget_sensor",
+                "id": "ProcessSignalGeneratingFunction1",
+                "value": "Tank1",
+            },
+        ],
+        [
+            *base,
+            {"op": "set_fail_action", "id": "ActuatingSystem1", "value": "unknown"},
+        ],
+    ]
     for segment in segments.values():
         for uid in segment.get("direct", ()):
             edge = d.plant["lines"][uid]
@@ -1007,9 +1268,9 @@ def compare_edits(d, executable):
             except ValueError:
                 pass
             else:
-                raise ValueError("Python allowed a detached flange")
+                raise ValueError("Python accepted an invalid edit")
             ok, _ = replay(proc, d.plant, commands)
-            require(not ok, "Rust allowed a detached flange")
+            require(not ok, "Rust accepted an invalid edit")
     require(proc.returncode == 0, "Replay process failed")
     return {"accepted": len(cases), "rejected": len(rejected)}
 
@@ -1062,6 +1323,17 @@ def check(path, replay_path=None):
         "local_refs": sum(len(r["references"]) for r in rows.values()),
         "projected_ids": sum(rows[k]["id"] is not None for k in checked),
         "projected_classes": len({rows[k]["role"] for k in checked if rows[k]["id"]}),
+        "anonymous_occurrences": sum(rows[k]["id"] is None for k in checked),
+        "instrumentation_fields": sum(
+            len(r["checked_fields"])
+            for r in rows.values()
+            if r["role"] in INSTRUMENTATION
+        ),
+        "instrumentation_refs": sum(
+            len(r["checked_references"])
+            for r in rows.values()
+            if r["role"] in INSTRUMENTATION
+        ),
         "anonymous_joints": sum(
             rows[k]["role"] == "DirectPipingConnection" for k in checked
         ),
@@ -1115,25 +1387,28 @@ def check(path, replay_path=None):
             204,
             781,
             234,
-            176,
-            24,
+            202,
+            33,
+            10,
+            44,
+            25,
             2,
             29,
             4,
-            59,
+            62,
             58,
             23,
             21,
             6,
             0,
-            228,
+            240,
             190,
             198,
             60,
-            659,
+            717,
             9,
             84,
-            209,
+            234,
         ),
         f"Unexpected reference inventory {counts}",
     )

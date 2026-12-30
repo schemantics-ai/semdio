@@ -18,6 +18,7 @@ static INDEX: LazyLock<HashMap<&'static str, Symbol>> = LazyLock::new(|| {
         ("swing_check_valve", "valve", &["in", "out"]),
         ("spring_loaded_globe_safety_valve", "valve", &["in", "out"]),
         ("blind_flange", "inline", &["in", "out"]),
+        ("process_function", "instrument", &["in", "out"]),
     ];
     SYMBOLS
         .iter()

@@ -92,6 +92,17 @@ def _fixed(p):
         piping,
         ownership,
         registry.get("nozzles", {}),
+        {
+            table: {
+                key: (
+                    {name: value for name, value in row.items() if name != "fail"}
+                    if table == "systems"
+                    else row
+                )
+                for key, row in entries.items()
+            }
+            for table, entries in p.get("instrumentation", {}).items()
+        },
     )
 
 

@@ -45,7 +45,7 @@ partial projection, editable records and tested values separately.
 
 ## Gaps to keep visible
 
-- A mounted actuator has a valve owner. Its operating principle, fail action,
+- A mounted actuator has a valve owner. Its operating principle, declared fail action,
   travel limits and mechanical feasibility still require engineering review.
   Both XML writers reject the actuator when they cannot represent it.
 - An instrument tag and a signal edge do not establish loop membership or
@@ -83,6 +83,35 @@ and hyphens. Omit `loopIds` if membership is unknown. Membership groups
 records by ID without asserting that the loop is complete or functional.
 Neither relationship requires a tag naming convention. Keep the JSON
 when exchanging these records with other tools.
+
+### Instrumentation paths
+
+The [pressure control fixture](../tests/test_instrumentation.py) uses
+`with_instrumentation` to bind a sensing point and an actuator to a
+process function through explicit signals. Run this from the checkout
+with `PYTHONPATH=python:tests:.` in a development environment.
+
+```python
+from test_instrumentation import example
+
+d = example()
+changed = d.transaction([
+    {"op": "retarget_sensor", "id": "sensor", "value": "n"},
+    {"op": "set_fail_action", "id": "system", "value": "FailOpen"},
+])
+path, = changed.control_paths()
+assert path["inputs"][0]["sensing"] == "n"
+assert path["outputs"][0]["valve"] == "v"
+assert path["outputs"][0]["fail"] == "FailOpen"
+```
+
+This profile supports field and central locations and open or closed
+failure positions. A displayed valve state must agree with the declared
+failure position. Changing it through the system updates an existing
+state label. Missing input or output signals stay absent. Paths describe
+references only and imply neither wire geometry nor control logic.
+External readers can replace anonymous identities, so compare the
+operated valve reference through its parent.
 
 ### Mounted actuator
 

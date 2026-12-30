@@ -116,7 +116,7 @@ def _project(drawing):
         "limitations": [
             "Diagnostic subset only. Check all omissions before use.",
             "No graphics, routing, named ports, review history or signal connectivity.",
-            "Instrument functions retain their label only. Control loops, engineering data and source piping identities omitted. No plant identity inferred.",
+            "Instrument functions retain their label only. Control functions, loops, engineering data and source piping identities omitted. No plant identity inferred.",
             "Conceptual profile only. Third-party interoperability unverified.",
         ],
     }
@@ -126,7 +126,7 @@ def _project(drawing):
             {
                 k: v
                 for k, v in plant.items()
-                if k not in ("pipingIdentity", "engineering")
+                if k not in ("pipingIdentity", "engineering", "instrumentation")
             },
             subset,
             digest,

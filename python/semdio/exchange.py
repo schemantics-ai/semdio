@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
-from . import _engineering, _piping
+from . import _engineering, _instrumentation, _piping
 from ._atomic import publish_set
 from ._integrity import inspect_drawing
 from .editable import Drawing
@@ -282,6 +282,8 @@ def _dexpi(plant, records, token):
 
     objects = {}
     registry = plant.get("engineering", {})
+    controls = plant.get("instrumentation", {})
+    drives = {s["actuator"] for s in controls.get("systems", {}).values()}
     valves = {
         "gate_valve": "GateValve",
         "ball_valve": "BallValve",
@@ -329,6 +331,8 @@ def _dexpi(plant, records, token):
                 issues["endpoint:" + group] += 1
     for key, p in parts.items():
         group = p["drawing"]["group"]
+        if key in drives:
+            continue
         if group == "boundary" and p["kind"] == "pipe_boundary" and key in used:
             part = p["drawing"]
             if part.get("resolution") == "unresolved":
@@ -376,6 +380,68 @@ def _dexpi(plant, records, token):
                 uid(key),
             )
             data(row, "ProcessInstrumentationFunctionNumber", d["tag"])
+            objects[key] = row
+
+    def reference(parent, name, target):
+        ET.SubElement(parent, "References", property=name, objects="#" + target)
+
+    def classification(parent, name, value):
+        ET.SubElement(
+            ET.SubElement(parent, "Data", property=name),
+            "DataReference",
+            data=f"Plant/Enumerations.{name}Classification.{value}",
+        )
+
+    for key, spec in controls.get("functions", {}).items():
+        row = objects[key]
+        classification(row, "Location", spec["location"])
+        data(row, "ProcessInstrumentationFunctionCategory", spec["category"])
+        data(row, "ProcessInstrumentationFunctions", spec["functions"])
+    for key, spec in controls.get("systems", {}).items():
+        system = obj(model, "ActuatingSystems", "Instrumentation.ActuatingSystem", key)
+        data(system, "ActuatingSystemNumber", spec["number"])
+        aid = spec["actuator"]
+        actuator = parts[aid]["drawing"]
+        drive = obj(
+            system, "ControlledActuator", "Instrumentation.ControlledActuator", uid(aid)
+        )
+        data(drive, "SubTagName", actuator["tag"])
+        data(drive, "DeviceTypeName", spec["device"])
+        classification(drive, "FailAction", spec["fail"])
+        data(drive, "FailActionRepresentation", _instrumentation.FAIL[spec["fail"]])
+        valve = obj(
+            system, "OperatedValveReference", "Instrumentation.OperatedValveReference"
+        )
+        data(valve, "SubTagName", spec["valveTag"])
+        reference(valve, "Valve", uid(actuator["owner"]))
+    for key, spec in controls.get("generators", {}).items():
+        row = obj(
+            objects[spec["function"]],
+            "ProcessSignalGeneratingFunctions",
+            "Instrumentation.ProcessSignalGeneratingFunction",
+            key,
+        )
+        data(row, "ProcessSignalGeneratingFunctionNumber", spec["number"])
+        reference(row, "SensingLocation", uid(spec["sensing"]))
+    for key, spec in controls.get("actuations", {}).items():
+        row = obj(
+            objects[spec["function"]],
+            "ActuatingFunctions",
+            "Instrumentation.ActuatingFunction",
+            key,
+        )
+        data(row, "ActuatingFunctionNumber", spec["number"])
+        reference(row, "Systems", spec["system"])
+    for key, spec in controls.get("signals", {}).items():
+        source, target = spec["source"], spec["target"]
+        measuring = source in controls["generators"]
+        owner = target if measuring else source
+        kind = "MeasuringLineFunction" if measuring else "SignalConveyingFunction"
+        row = obj(
+            objects[owner], "SignalConveyingFunctions", "Instrumentation." + kind, key
+        )
+        reference(row, "Source", source if measuring else uid(source))
+        reference(row, "Target", uid(target) if measuring else target)
     for loop in records["loops"]:
         row = obj(
             model,
@@ -403,7 +469,8 @@ def _dexpi(plant, records, token):
             row = obj(
                 objects[d["owner"]],
                 "Nozzles",
-                "ProcessEquipment.ProcessNozzle",
+                "ProcessEquipment."
+                + controls.get("nozzles", {}).get(key, "ProcessNozzle"),
                 uid(key),
             )
             data(row, "SubTagName", d["name"])
@@ -541,7 +608,7 @@ def _dexpi(plant, records, token):
         key, _ = socket
         if key in pending:
             continue
-        if key not in objects:
+        if key not in objects or parts[key]["drawing"]["group"] == "instrument":
             raise ValueError(f"DEXPI_UNSUPPORTED: node owner {key}")
         row = obj(objects[key], "Nodes", "Piping.PipingNode", sockets[socket])
         properties(row, identity["nodes"][sockets[socket]])
@@ -645,7 +712,13 @@ def _standalone(plant, fmt):
             fields[f"/pipingIdentity/segments/{sid}/sourceCount"] = (
                 "incomplete source segment"
             )
-    top.update(("pipingIdentity", "engineering"))
+    top.update(("pipingIdentity", "engineering", "instrumentation"))
+    if fmt != "dexpi":
+        for table, entries in plant.get("instrumentation", {}).items():
+            for key in entries:
+                fields[_pointer("/instrumentation/" + table, key)] = (
+                    "control function requires JSON"
+                )
     if fmt != "dexpi":
         for table, entries in plant.get("engineering", {}).items():
             for key in entries:
@@ -694,9 +767,10 @@ def _standalone(plant, fmt):
                     fields[path + "/drawing/tag"] = "only nozzle SubTagName is explicit"
             if group == "instrument" and fmt == "dexpi":
                 mapped.add("loopIds")
-                fields[path + "/kind"] = (
-                    "ProcessInstrumentationFunction omits instrument subtype"
-                )
+                if obj["kind"] != "process_function":
+                    fields[path + "/kind"] = (
+                        "ProcessInstrumentationFunction omits instrument subtype"
+                    )
             elif obj["kind"] in ("vertical_vessel", "horizontal_vessel"):
                 fields[path + "/kind"] = "Vessel omits orientation"
             elif obj["kind"] == "control_valve":

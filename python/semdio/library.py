@@ -188,6 +188,7 @@ for _name, _family, _code, _path in (
         SHAPES["valve"] + " M0 0V-7L-5 -10L5 -14L-5 -18L0 -21",
     ),
     ("blind_flange", "inline", "BLF", "M-24 0H-4 M-4 -14V14H4V-14Z"),
+    ("process_function", "instrument", "PIF", SHAPES["instrument"]),
 ):
     SYMBOLS[_name] = {
         "family": _family,

@@ -5,7 +5,7 @@ import re
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from . import _engineering, _piping, check
+from . import _engineering, _instrumentation, _piping, check
 from ._strict import parse_strict
 from .core import add, connect, load_data, new
 
@@ -347,6 +347,44 @@ class Drawing:
                 rows[-1]["direct"] = True
                 rows[-1]["vertices"] = path[:1]
         return deepcopy(rows)
+
+    def with_instrumentation(
+        self,
+        *,
+        functions=None,
+        systems=None,
+        actuations=None,
+        generators=None,
+        signals=None,
+        nozzles=None,
+    ):
+        """Return a revision with a complete control function registry."""
+        self.validate()
+        revision = Drawing(deepcopy(self.plant))
+        tables = {
+            "functions": functions,
+            "systems": systems,
+            "actuations": actuations,
+            "generators": generators,
+            "signals": signals,
+            "nozzles": nozzles,
+        }
+        revision.plant["instrumentation"] = {
+            key: {} if table is None else deepcopy(table)
+            for key, table in tables.items()
+        }
+        revision.validate()
+        return revision
+
+    def instrumentation_records(self):
+        """Return a detached copy of the control registry."""
+        self.validate()
+        return deepcopy(self.plant.get("instrumentation", {}))
+
+    def control_paths(self):
+        """Extract incoming measurements and outgoing actuator links by function."""
+        self.validate()
+        return _instrumentation.paths(self.plant)
 
     def with_engineering(
         self,
@@ -693,6 +731,7 @@ class Drawing:
 
         _piping.index(self.plant)
         _engineering.validate(self.plant)
+        _instrumentation.validate(self.plant)
 
     def _link(self, op, key, target, port, side, group, line):
         objects = self.plant["objects"]
@@ -879,6 +918,8 @@ class Drawing:
             "remove_loop",
             "set_loops",
             "update_piping",
+            "retarget_sensor",
+            "set_fail_action",
         ):
             raise ValueError("Unexpected command option")
         # The previous command's validated output is the next command's input.
@@ -915,6 +956,16 @@ class Drawing:
     ):
         objects = self.plant["objects"]
         loc = self.plant["sheets"]["D01"]
+        if op == "retarget_sensor":
+            self.plant["instrumentation"]["generators"][key]["sensing"] = value
+            return key
+        if op == "set_fail_action":
+            system = self.plant["instrumentation"]["systems"][key]
+            system["fail"] = value
+            valve = self.parts[self.parts[system["actuator"]]["owner"]]
+            if valve.get("state"):
+                valve["state"] = _instrumentation.FAIL[value].replace(".", "")
+            return key
         if op == "update_piping":
             if not isinstance(value, dict) or not value:
                 raise ValueError("Expected a nonempty piping property update")

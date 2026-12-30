@@ -37,6 +37,7 @@ EQUIPMENT = {
     "PlateHeatExchanger",
     "TubularHeatExchanger",
 }
+NOZZLES = {"ProcessNozzle", "InstrumentNozzle", "AccessNozzle"}
 INTERNALS = {"Chamber", "TubeBundle", "Impeller", "Displacer"}
 PRESSURE = {"value": 61.0, "unit": "Core/PhysicalQuantities.PressureGaugeUnit.Bar"}
 
@@ -58,7 +59,7 @@ def equipment_ids(original, plant):
             members = [
                 item
                 for item in children(source, name)
-                if kind(item) in INTERNALS | {"ProcessNozzle"}
+                if kind(item) in INTERNALS | NOZZLES
             ]
             if not members:
                 continue
@@ -78,8 +79,20 @@ def equipment_ids(original, plant):
                 f"Wrong {name} for {key}",
             )
             expected.update(k for k, _ in wanted)
+            if name == "Nozzles":
+                for item in members:
+                    pins = sorted(
+                        n.get("id") or "local_access_node"
+                        for n in children(item, "Nodes")
+                    )
+                    nozzle = next(n for n in actual if n.id == uid(item.get("id")))
+                    require(
+                        sorted(n.id for n in nozzle.nodes or []) == pins,
+                        f"Wrong nozzle nodes for {nozzle.id}",
+                    )
+                    expected.update(pins)
     require(
-        len(equipment) == 5 and len(expected) == 33, "Unexpected equipment inventory"
+        len(equipment) == 5 and len(expected) == 54, "Unexpected equipment inventory"
     )
     return expected
 
@@ -99,7 +112,11 @@ def quantity(data):
 def verify_values(root, original, by_id, edited):
     checked = quantities = links = 0
     for source in original:
+        if source.get("type").startswith("Plant/Instrumentation."):
+            continue
         key = source.get("id")
+        if not key and kind(source) == "PipingNode":
+            key = "local_access_node"
         if not key:
             continue
         cls = kind(source)
@@ -171,12 +188,132 @@ def verify_values(root, original, by_id, edited):
         if expected:
             check_properties(root, obj, expected)
     require(
-        (checked, quantities, links) == (659, 60, 9),
+        (checked, quantities, links) == (673, 60, 9),
         f"Unexpected values {checked}, quantities {quantities}, links {links}",
     )
 
 
-def verify(path, schema, original, *, edited):
+def control_id(key):
+    if key.startswith(
+        (
+            "ProcessInstrumentationFunction",
+            "ControlledActuator",
+            "Nozzle",
+            "BlindFlange",
+            "GlobeValve",
+        )
+    ):
+        return uid(key)
+    return key
+
+
+def verify_controls(root, original, plant, by_id, edited, external):
+    """Verify source compositions, XML field values and pyDEXPI object identities."""
+    expected = set()
+    checked = links = 0
+    loops = {
+        x.instrumentationLoopFunctionNumber: x
+        for x in plant.instrumentationLoopFunctions
+    }
+    control_objects = (
+        (parent, group.get("property"), source)
+        for parent in original
+        for group in parent.findall("Components")
+        for source in group.findall("Object")
+        if source.get("type").startswith("Plant/Instrumentation.")
+    )
+    loop_count = 0
+    for parent, name, source in control_objects:
+        key = source.get("id")
+        cls = kind(source)
+        owner = (
+            plant
+            if kind(parent) == "PlantModel"
+            else by_id[control_id(parent.get("id"))]
+        )
+        children_of_owner = getattr(owner, name[0].lower() + name[1:])
+        if cls == "OperatedValveReference":
+            # pyDEXPI assigns an ID even when the original element is anonymous.
+            obj = children_of_owner
+            (xml,) = root.findall(
+                f".//Object[@id='{owner.id}']/Components[@property='OperatedValveReference']/Object"
+            )
+            require(
+                xml.get("id") == (obj.id if external else None),
+                "Unexpected operated-valve reference identity",
+            )
+            require(
+                field(xml, "SubTagName")
+                == obj.subTagName
+                == field(source, "SubTagName"),
+                "Wrong operated-valve tag",
+            )
+            checked += 1
+        else:
+            if cls == "InstrumentationLoopFunction":
+                number = field(source, "InstrumentationLoopFunctionNumber")
+                obj = loops[number]
+                loop_count += 1
+                require(
+                    obj.id == "loop_" + uid(f"local_loop_{loop_count}"),
+                    "Missing local loop identity",
+                )
+            else:
+                obj = by_id[control_id(key)]
+            (xml,) = root.findall(f".//Object[@id='{obj.id}']")
+            values = {}
+            for data in source.findall("Data"):
+                prop = data.get("property")
+                value = (
+                    data[0].get("data")
+                    if data[0].tag == "DataReference"
+                    else data[0].text
+                )
+                if edited and key == "ControlledActuator1":
+                    value = {
+                        "FailAction": "Plant/Enumerations.FailActionClassification.FailOpen",
+                        "FailActionRepresentation": "F.O.",
+                    }.get(prop, value)
+                values[prop] = value
+            check_properties(root, obj, values)
+            checked += len(values)
+        members = (
+            children_of_owner
+            if isinstance(children_of_owner, list)
+            else [children_of_owner]
+        )
+        require(
+            any(x is obj for x in members) and type(obj).__name__ == cls,
+            f"Wrong control type or parent for {obj.id}",
+        )
+        expected.add(obj.id)
+        for ref in source.findall("References"):
+            prop = ref.get("property")
+            ids = [control_id(k.removeprefix("#")) for k in ref.get("objects").split()]
+            if (
+                edited
+                and key == "ProcessSignalGeneratingFunction1"
+                and prop == "SensingLocation"
+            ):
+                ids = [uid("BlindFlange2")]
+            (written,) = xml.findall(f"References[@property='{prop}']")
+            require(
+                written.get("objects").split() == ["#" + k for k in ids],
+                f"Wrong XML {obj.id}.{prop}",
+            )
+            targets = getattr(obj, prop[0].lower() + prop[1:])
+            targets = targets if isinstance(targets, list) else [targets]
+            for k, target in zip(ids, targets, strict=True):
+                require(target is by_id[k], f"Wrong typed {obj.id}.{prop}")
+                links += 1
+    require(
+        (len(expected), checked, links) == (29, 44, 25),
+        f"Unexpected instrumentation inventory {len(expected)}, {checked}, {links}",
+    )
+    return expected
+
+
+def verify(path, schema, original, *, edited, external=False):
     if schema:
         validate_dexpi_schema(path.read_bytes(), schema)
     require(
@@ -264,6 +401,9 @@ def verify(path, schema, original, *, edited):
         for o in objects(plant)
         if type(o).__name__ not in ("PlantModel", "PlantMetaData")
     ]
+    root = ET.parse(path).getroot()
+    by_id = {o.id: o for o in entities}
+    expected_ids.update(verify_controls(root, original, plant, by_id, edited, external))
     require(
         {o.id for o in entities} == expected_ids and len(entities) == len(expected_ids),
         "Missing or synthetic entities",
@@ -283,8 +423,6 @@ def verify(path, schema, original, *, edited):
     )
     # Independently decode each supported value from the source XML. Avoid
     # comparing the generated model with itself or counting repeated reads.
-    root = ET.parse(path).getroot()
-    by_id = {o.id: o for o in entities}
     verify_values(root, original, by_id, edited)
     return model
 
@@ -297,6 +435,12 @@ def exercise(path, folder, schema):
     original, parents, rows = inventory(raw)
     d, _ = project(original, parents, rows)
     commands = [
+        {
+            "op": "retarget_sensor",
+            "id": "ProcessSignalGeneratingFunction1",
+            "value": "BlindFlange2",
+        },
+        {"op": "set_fail_action", "id": "ActuatingSystem1", "value": "FailOpen"},
         {"op": "rename", "id": "CentrifugalPump1", "value": "P-NEW"},
         {"op": "move", "id": "CentrifugalPump1", "value": [120, 160]},
         {
@@ -321,9 +465,9 @@ def exercise(path, folder, schema):
         model = verify(output, schema, original, edited=drawing is edited)
     saved = folder / "external.dexpi.xml"
     saved.write_bytes(DexpiXmlSerializer().export_to_bytes(model))
-    verify(saved, schema, original, edited=True)
+    verify(saved, schema, original, edited=True, external=True)
     print(
-        "Three public topology checks passed: 23 segments, 31 connections, 21 items, 200 piping references, 11 internals, 9 chamber links, 659 values (60 quantities) and four open pipe ends per file"
+        "Three public topology checks passed: 23 segments, 31 connections, 21 items, 200 piping references, 11 internals, 9 chamber links, 25 instrumentation references, 717 values (60 quantities) and four open pipe ends per file"
     )
 
 
