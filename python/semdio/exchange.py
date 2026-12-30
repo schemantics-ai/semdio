@@ -406,18 +406,56 @@ def open_drawing(path):
     return d
 
 
-def export_drawing(drawing, directory, formats=("dxf", "dexpi", "svg", "csv")):
-    """Publish validated projections. Existing output files are replaced as a set."""
+def _review(plant, formats):
+    """Conservatively inventory fields outside the common standalone projection.
+
+    A field may affect the picture without being recoverable as data. Retain
+    the JSON source for all formats. Only two also have checked companions.
+    """
+    inventory = {}
+
+    def record(path, item, known):
+        keys = sorted(item.keys() - known)
+        if keys:
+            inventory[path] = keys
+
+    record("", plant, {"version", "name", "objects", "lines", "streams", "sheets"})
+    for kind in ("objects", "streams", "lines"):
+        for uid, item in sorted(plant[kind].items()):
+            path = "/" + kind + "/" + uid.replace("~", "~0").replace("/", "~1")
+            record(path, item, {"drawing", "route", "tag", "kind", "start", "end"})
+            record(path + "/drawing", item.get("drawing", {}), {"tag"})
+            if "route" in item:
+                record(path + "/route", item["route"], set())
+    return {
+        "review": inventory,
+        "companion": {
+            fmt: {"dxf": "drawing.dxf.json", "dexpi": "drawing.dexpi.xml.json"}.get(fmt)
+            for fmt in sorted(formats)
+        },
+    }
+
+
+def export_drawing(
+    drawing, directory, formats=("dxf", "dexpi", "svg", "csv"), *, require_reopen=False
+):
+    """Publish projections and flag fields that need review outside Semdio.
+
+    require_reopen restricts export to formats with a checked JSON companion.
+    """
     if isinstance(formats, str):
         formats = (formats,)
     formats = set(formats)
     if not formats or formats - {"dxf", "dexpi", "svg", "csv", "proteus"}:
         raise ValueError("UNSUPPORTED_FORMAT")
+    if require_reopen and formats - {"dxf", "dexpi"}:
+        raise ValueError("REOPEN_REQUIRES_COMPANION")
     drawing.validate()
     inspect_drawing(drawing.plant)
     plant = json.loads(_json(drawing.plant))
     records = Drawing(plant).records()
     token = _sha(_json(plant).encode())
+    review = _review(plant, formats)
     target = Path(directory)
     target.mkdir(parents=True, exist_ok=True)
     limitations = []
@@ -470,4 +508,4 @@ def export_drawing(drawing, directory, formats=("dxf", "dexpi", "svg", "csv")):
         if any((target / n).is_dir() for n in names):
             raise ValueError("OUTPUT_DIRECTORY_COLLISION")
         publish_set(stage, target, names, backup)
-    return {"files": names, "limitations": limitations}
+    return {"files": names, "limitations": limitations, **review}

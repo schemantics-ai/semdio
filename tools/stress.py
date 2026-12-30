@@ -90,6 +90,12 @@ def run(proc, number, seed, *, vary_geometry=False):
     counts = Counter()
     for n in range(number):
         d = fixture(n)
+        if vary_geometry and n % 2 == 0:
+            d.parts["valve"].update(
+                loopIds=[f"F-{n}"],
+                displayFields=["V-", str(n)],
+                fieldLayout=[None, [0, 5, 3, 90]],
+            )
         original = deepcopy(d.plant)
         commands = []
         for i in range(100):
@@ -105,6 +111,9 @@ def run(proc, number, seed, *, vary_geometry=False):
                 other if not ok else "state mismatch",
             )
             d = Drawing(json.loads(json.dumps(new.plant, allow_nan=False)))
+            if vary_geometry and n % 2 == 0:
+                assert d.parts["valve"]["fieldLayout"] == [None, [0, 5, 3, 90]]
+                assert d.parts["valve"]["loopIds"] == [f"F-{n}"]
             graph = inspect_drawing(d.plant)
             assert len(graph["lines"]) == 1 + (i >= 60)
             assert len(graph["components"]) == 1

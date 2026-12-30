@@ -179,3 +179,59 @@ class Parity(unittest.TestCase):
                 d = fixture(7)
                 corrupt(d)
                 self.check_commands(d, cmd("rename", "valve", "V-9"), accept=False)
+
+    def test_field_layout(self):
+        d = fixture(1)
+        v = d.parts["valve"]
+        v["displayFields"] = ["V-", "1"]
+        v["fieldLayout"] = [None, [0, 4.25, 3, -90]]
+        self.check_commands(d, cmd("rename", "valve", "HV-12"))
+        for bad in (
+            None,
+            {},
+            [4],
+            [[]],
+            [[0, 4, True, 0]],
+            [[0, 4, 0, 0]],
+            [[2**54, 4, 1, 0]],
+        ):
+            v["fieldLayout"] = bad
+            self.check_commands(d, cmd("rename", "valve", "V-77"), accept=False)
+        del v["displayFields"]
+        v["fieldLayout"] = []
+        self.check_commands(d, cmd("rename", "valve", "V-77"), accept=False)
+
+    def test_control_relationships(self):
+        d = fixture(1)
+        d.add(
+            "pos",
+            "FY-1",
+            "positioner",
+            120,
+            80,
+            "instrument",
+            positionsValve="valve",
+            loopIds=["F-1", "S_2.1"],
+        )
+        d.parts["valve"]["loopIds"] = ["F-1"]
+        result = self.check_commands(
+            d,
+            cmd("rename", "valve", "FV-102"),
+            cmd("replace", "valve", "control_valve"),
+            cmd("move", "pos", [70, 40]),
+        )
+        self.assertEqual(result.parts["pos"]["positionsValve"], "valve")
+        self.assertEqual(result.parts["pos"]["loopIds"], ["F-1", "S_2.1"])
+        self.assertEqual(len(result.connections()), 1)
+        for uid, key, values in (
+            ("pos", "positionsValve", [None, "tank", "unknown", "V-1"]),
+            ("valve", "positionsValve", ["valve"]),
+            ("tank", "loopIds", [["F-1"]]),
+            ("pos", "loopIds", [None, [], [2], [""], ["F 1"], ["A", "A"]]),
+        ):
+            for value in values:
+                invalid = Drawing(deepcopy(d.plant))
+                invalid.parts[uid][key] = value
+                self.check_commands(
+                    invalid, cmd("rename", "valve", "V-77"), accept=False
+                )

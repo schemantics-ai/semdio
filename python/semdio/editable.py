@@ -336,6 +336,47 @@ class Drawing:
                     )
                 ):
                     raise ValueError(f"{k}.displayFields disagree with tag")
+            if "positionsValve" in t:
+                target = t["positionsValve"]
+                if (
+                    obj["kind"] != "positioner"
+                    or t["group"] != "instrument"
+                    or not isinstance(target, str)
+                    or self.parts.get(target, {}).get("group") != "valve"
+                ):
+                    raise ValueError(f"{k}.positionsValve requires a valve ID")
+            if "loopIds" in t:
+                loops = t["loopIds"]
+                if (
+                    t["group"] not in ("instrument", "control", "valve")
+                    or not isinstance(loops, list)
+                    or not loops
+                    or any(
+                        not isinstance(v, str)
+                        or not re.fullmatch(r"[A-Za-z0-9_.-]+", v)
+                        for v in loops
+                    )
+                    or len(set(loops)) != len(loops)
+                ):
+                    raise ValueError(f"{k}.loopIds requires distinct loop IDs")
+            if "fieldLayout" in t:
+                layout = t["fieldLayout"]
+                if "displayFields" not in t or not isinstance(layout, list):
+                    raise ValueError(
+                        f"{k}.fieldLayout requires displayFields and a list"
+                    )
+                for slot in layout:
+                    if slot is not None and not (
+                        isinstance(slot, list)
+                        and len(slot) == 4
+                        and all(
+                            type(v) in (int, float) and abs(v) <= 2**53 for v in slot
+                        )
+                        and slot[2] > 0
+                    ):
+                        raise ValueError(
+                            f"{k}.fieldLayout expects dx, dy, height, angle"
+                        )
             cache = t.get("vacantSockets", {})
             if not isinstance(cache, dict):
                 raise ValueError("Invalid vacant sockets")

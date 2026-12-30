@@ -227,6 +227,50 @@ impl<'a> Graph<'a> {
             if let Some(fields) = map(d)?.get("displayFields") {
                 check_display(k, tag, fields)?;
             }
+            if let Some(target) = map(d)?.get("positionsValve") {
+                let valve = field(objects, target.as_str().ok_or(Error::Structure)?)?;
+                if kind != "positioner"
+                    || group != "instrument"
+                    || text(field(valve, "drawing")?, "group")? != "valve"
+                {
+                    return Err(invalid(k, "Invalid positioner target"));
+                }
+            }
+            if let Some(ids) = map(d)?.get("loopIds") {
+                let loops = ids.as_array().ok_or(Error::Structure)?;
+                let mut seen = BTreeSet::new();
+                if !matches!(group, "instrument" | "control" | "valve") || loops.is_empty() {
+                    return Err(invalid(k, "Invalid loop member"));
+                }
+                for value in loops {
+                    let name = value.as_str().ok_or(Error::Structure)?;
+                    if name.is_empty()
+                        || !name
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+                        || !seen.insert(name)
+                    {
+                        return Err(invalid(k, "Invalid or duplicate loop ID"));
+                    }
+                }
+            }
+            if let Some(layout) = map(d)?.get("fieldLayout") {
+                field(d, "displayFields")?;
+                for slot in layout.as_array().ok_or(Error::Structure)? {
+                    if matches!(slot, Value::Null) {
+                        continue;
+                    }
+                    let values = slot.as_array().ok_or(Error::Structure)?;
+                    if values.len() != 4 || number(&values[2])? <= 0.0 {
+                        return Err(invalid(k, "Invalid field layout"));
+                    }
+                    for v in values {
+                        if number(v)?.abs() > (1u64 << 53) as f64 {
+                            return Err(invalid(k, "Field layout out of range"));
+                        }
+                    }
+                }
+            }
             if let Some(h) = map(d)?
                 .get("sourceHandle")
                 .and_then(Value::as_str)

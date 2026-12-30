@@ -283,3 +283,70 @@ class Appearance(unittest.TestCase):
         ):
             with self.subTest(extras=extras), self.assertRaises(ValueError):
                 export(bleed(), extras)
+
+
+class PersistentLayout(unittest.TestCase):
+    def test_move_rename_and_reopen_without_inference(self):
+        import json
+
+        from label_links import embed_labels
+
+        source = bleed()
+        extras = {
+            "texts": [
+                [195, 66, 4, "PI", 0],
+                [195, 74, 3, "441", 30],
+                [550, 70, 2, "441", 0],
+            ]
+        }
+        before = deepcopy(extras)
+        linked, remaining = embed_labels(source, extras)
+        self.assertEqual(extras, before)
+        self.assertNotIn("fieldLayout", source.parts["pi"])
+        self.assertEqual(remaining["texts"], before["texts"][2:])
+        self.assertEqual(embed_labels(linked, remaining)[0].plant, linked.plant)
+        revised = Drawing.from_json(json.dumps(linked.plant))
+        revised, _ = revised.edit("rename", "pi", "PT442")
+        revised, _ = revised.edit("move", "pi", [295, 70])
+        doc = reopen(export(Drawing.from_json(json.dumps(revised.plant)), remaining))
+        texts = {e.dxf.text: e.dxf for e in doc.modelspace().query("TEXT")}
+        self.assertEqual(set(texts), {"PT", "442", "441"})
+        self.assertEqual(tuple(texts["442"].align_point), (295, -74, 0))
+        self.assertEqual(tuple(texts["441"].align_point), (550, -70, 0))
+        self.assertEqual(texts["442"].height, 3)
+        self.assertEqual(texts["442"].rotation, -30)
+
+    def test_explicit_label_ownership(self):
+        from label_links import embed_labels
+
+        source = bleed()
+        extras = {"texts": [[195, 74, 3, "441", 0], [550, 70, 2, "441", 0]]}
+        linked, rest = embed_labels(source, extras, assignments={1: ("pi", 1)})
+        self.assertEqual(rest["texts"], extras["texts"][:1])
+        self.assertEqual(linked.parts["pi"]["fieldLayout"], [None, [355, 0, 2, 0]])
+        for bad in (
+            {0: ("pi", 0)},
+            {0: ("pi", -1)},
+            {-1: ("pi", 1)},
+            {1: ("missing", 1)},
+            {0: ("pi", 1), 1: ("pi", 1)},
+        ):
+            with self.assertRaises(ValueError):
+                embed_labels(source, extras, assignments=bad)
+        with self.assertRaises(ValueError):
+            embed_labels(linked, rest, assignments={0: ("pi", 1)})
+        self.assertNotIn("fieldLayout", source.parts["pi"])
+
+    def test_require_artwork_distinguishes_fallback(self):
+        from semdio_render import symbol_sources
+
+        d = Drawing.create("Detail")
+        d.add("filter", "F1", "filter", 144, 240, "fitting", shape="mesh")
+        d.add("tank", "T1", "tank", 400, 110, "equipment", outline="M-4 -5 H4 V5 H-4 Z")
+        self.assertEqual(symbol_sources(d), {"filter": "schematic", "tank": "outline"})
+        with self.assertRaisesRegex(ValueError, "Missing explicit artwork for filter"):
+            export(d, require_artwork=True)
+        shapes = {"mesh": Shape().circle((0, 0), 7)}
+        self.assertEqual(symbol_sources(d, shapes=shapes)["filter"], "custom")
+        doc = reopen(export(d, shapes=shapes, require_artwork=True))
+        self.assertEqual(len(doc.modelspace().query("INSERT")), 2)

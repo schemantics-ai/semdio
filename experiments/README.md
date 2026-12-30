@@ -1,5 +1,25 @@
 # Experimental DXF export
 
+## From a checkout to a checked DXF
+
+With uv and a single-sheet Semdio JSON file, run these commands at the
+repository root on macOS or Linux. Choose an unused output name.
+
+```sh
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python "./python[exchange]"
+.venv/bin/python experiments/dxf_export.py input.json drawing.dxf
+```
+
+The command renders to a temporary file on the destination filesystem,
+reads it back and compares object IDs, tags, positions, route vertices, ports,
+modes and groups before publishing with a hard link. It refuses to overwrite
+an existing path. It prints counts and the IDs that used schematic shapes.
+Add `--require-artwork` to reject these. Keep your JSON for further edits.
+Use Python for separate annotations and custom symbol definitions.
+
+## Python API
+
 ```python
 from semdio_render import export
 
@@ -34,18 +54,36 @@ anchor. Independent sheet annotations stay fixed when equipment moves.
 
 ## Editing display fields
 
-When changing tags or positions, bind nearby field annotations once before edits.
+Use the checkout with `PYTHONPATH=python:experiments`. Before the first edit,
+associate each known text row with its object ID and display field index.
+For example, rows 0 and 1 in `extras["texts"]` contain PI and 441 for
+instrument `pi`. Both indices start at zero.
 
 ```python
-from label_links import bind_labels
+import json
+from semdio import Drawing
+from label_links import embed_labels
+from semdio_render import export
 
-update = bind_labels(original, extras)
-doc = export(revised, update(revised))
+drawing, free = embed_labels(original, extras, assignments={0: ("pi", 0), 1: ("pi", 1)})
+edited, _ = drawing.edit("rename", "pi", "PT442")
+saved = json.dumps(edited.plant)
+reopened = Drawing.from_json(saved)
+export(reopened, free).saveas("revised.dxf")
 ```
 
-Matching is by text, proximity and field order. Equal-distance ties stay on
-the sheet. Only displayFields follow edits. Independent captions, leaders
-and arrows stay fixed. Store original data to rebuild the links on reopen.
+Save the returned free annotations alongside the model. Passing the original
+texts again would duplicate the labels. Explicit assignments disable inference.
+A missing field, conflicting assignment or different text fails the import.
+Omit `assignments` to infer matches from exact text and proximity. Review
+the result, especially repeated values. Equal distances to different owners
+leave the text unbound. Captions and independent arrows stay on the sheet.
+The older `bind_labels` helper keeps links in memory only.
+
+The output uses unitless sheet coordinates. Call `symbol_sources(drawing)`
+from `semdio_render` to inspect artwork by ID. Pass `require_artwork=True`
+to `export` to reject schematic fallbacks. This checks the source of each
+symbol. Use a reference drawing to judge visual accuracy.
 
 ## Strict symbol library
 

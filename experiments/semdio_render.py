@@ -74,7 +74,25 @@ def render(drawing: Drawing, shapes=None):
     return _write(drawing, shapes, None)
 
 
-def export(plant, extras=None, *, shapes=None):
+def _sources(drawing, shapes):
+    for uid, part in drawing.parts.items():
+        name = part.get("shape", drawing.plant["objects"][uid]["kind"])
+        if name in shapes:
+            yield uid, "custom"
+        elif part.get("outline"):
+            yield uid, "outline"
+        else:
+            yield uid, "schematic"
+
+
+def symbol_sources(plant, *, shapes=None):
+    """Classify each symbol by origin. Schematic families approximate missing artwork."""
+    drawing = Drawing(plant.plant if isinstance(plant, Drawing) else plant)
+    drawing.validate()
+    return dict(_sources(drawing, shapes or {}))
+
+
+def export(plant, extras=None, *, shapes=None, require_artwork=False):
     """Build a dimensioned DXF from validated Semdio JSON or a Drawing."""
     extras = {} if extras is None else extras
     if not isinstance(extras, dict):
@@ -88,7 +106,7 @@ def export(plant, extras=None, *, shapes=None):
     for x, y, angle in extras.get("arrows", []):
         if not all(map(_finite, (x, y, angle))):
             raise ValueError("Invalid arrow placement")
-    return _write(plant, shapes, extras)
+    return _write(plant, shapes, extras, require_artwork)
 
 
 def _finite(value):
@@ -124,14 +142,23 @@ def _symbol(part, x, y, angle):
     return result
 
 
-def _write(source, shapes, extras):
+def _write(source, shapes, extras, require_artwork=False):
     # Never dispatch validation to a presentation adapter.
     drawing = Drawing(source.plant if isinstance(source, Drawing) else source)
     drawing.validate()
     modern = extras is not None
     library = {} if modern else defaults()
     library.update(shapes or {})
+    if require_artwork:
+        missing = [
+            uid for uid, origin in _sources(drawing, library) if origin == "schematic"
+        ]
+        if missing:
+            raise ValueError(
+                "Missing explicit artwork for " + ", ".join(sorted(missing))
+            )
     doc = ezdxf.new("R2013")
+    doc.units = 0  # Sheet coordinates carry no implied physical scale.
     doc.appids.add("SEMDIO")
     space = doc.modelspace()
     blocks = {}
@@ -206,9 +233,16 @@ def _write(source, shapes, extras):
             space.add_circle((x + u, -y - v), callout["width"] / 2)
             if callout.get("leader"):
                 path([(x + u, y + v) for u, v in callout["leader"]])
-        fields = [str(f) for f in part.get("displayFields", []) if f]
+        fields = part.get("displayFields", [])
+        slots = part.get("fieldLayout", [])
         span = max(part.get("width", 16), part.get("height", 16))
         for j, value in enumerate(fields):
+            if not value:
+                continue
+            if j < len(slots) and slots[j] is not None:
+                dx, dy, h, rotation = slots[j]
+                label(x + dx, y + dy, h, value, rotation)
+                continue
             matches = available.get(value, [])
 
             def dist(q, x=x, y=y):

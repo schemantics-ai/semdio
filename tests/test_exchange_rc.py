@@ -189,3 +189,38 @@ class Exchange(unittest.TestCase):
             ValueError, "boundary:pipe_boundary=1.*isolated:valve=1"
         ):
             export_drawing(self.d, self.out, formats="dexpi")
+
+    def test_projection_inventory_and_strict_reopen(self):
+        self.d.add(
+            "p",
+            "FY-1",
+            "positioner",
+            400,
+            50,
+            "instrument",
+            positionsValve="valve",
+            loopIds=["F-1"],
+        )
+        self.d.parts["valve"].update(
+            displayFields=["HV-", "102"],
+            fieldLayout=[None, [0, 5, 3, 90]],
+            supplierGeometry={"unrecognized": [1, 2, 3]},
+        )
+        bad = self.out / "incomplete"
+        for kind in ("svg", "csv", "proteus"):
+            with self.assertRaisesRegex(ValueError, "REOPEN_REQUIRES_COMPANION"):
+                export_drawing(
+                    self.d, bad, formats=["dexpi", kind], require_reopen=True
+                )
+            self.assertFalse(bad.exists())
+        result = export_drawing(
+            self.d, self.out, formats=["dexpi", "dxf"], require_reopen=True
+        )
+        for key in ("fieldLayout", "supplierGeometry"):
+            self.assertIn(key, result["review"]["/objects/valve/drawing"])
+        for key in ("positionsValve", "loopIds"):
+            self.assertIn(key, result["review"]["/objects/p/drawing"])
+        self.assertIn("via", result["review"]["/lines/feed/route"])
+        for name in ("drawing.dexpi.xml", "drawing.dxf"):
+            self.assertIn(name + ".json", result["companion"].values())
+            self.assertEqual(open_drawing(self.out / name).plant, self.d.plant)

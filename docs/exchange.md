@@ -1,7 +1,7 @@
 # Python drawing exchange
 
 Use `semdio.exchange` on a validated single-sheet `Drawing`. Install the
-`exchange` extra for DXF. The other three projections use the standard library.
+`exchange` extra for DXF. The other projections use the standard library.
 
 ```python
 from pathlib import Path
@@ -31,6 +31,26 @@ four projections. A failing format prevents publication of the entire set.
 Successful exports replace the requested filenames in the destination.
 Files from earlier exports of other formats remain there. Use a fresh
 directory for each revision.
+
+## Checking for loss before handoff
+
+`export_drawing(edited, folder, formats=("dxf", "dexpi"), require_reopen=True)`
+accepts only formats with an integrity-checked JSON companion. Requesting
+CSV, SVG or Proteus in this mode fails before writing. The return value
+includes three checks for a handoff.
+
+- `report["companion"]` maps each requested format to the file to keep, or
+  `None` if that projection has no checked recovery path.
+- `report["limitations"]` describes known losses by format.
+- `report["review"]` lists fields to inspect, grouped by JSON Pointer.
+  For example, `/objects/pi/drawing` may include `fieldLayout`. This shared
+  inventory includes extension fields. It does not certify that unlisted
+  fields survive a standalone export.
+
+Keep the original model. Reopening the pair restores Semdio data and does
+not import arbitrary third-party changes. The optional [experimental
+renderer](../experiments/README.md) writes a different DXF with custom
+artwork and has no automatic JSON companion.
 
 ## Reopening a pair
 

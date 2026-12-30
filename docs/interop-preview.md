@@ -19,3 +19,27 @@ The prototype identifies the pump by ID, checks its old tag and updates the tag,
 These checks cover specific files and edit types. Arbitrary CAD imports, full conversion of XML to an editable Semdio drawing and vendor-certified interchange remain unverified.
 
 The additional DEXPI samples are the [HAZOP drawing](https://github.com/ChemE-as-Code/core/blob/0ba1775ebd9c719a157ad099b34537db4995afc2/examples/safety-hazop/pid/P-01.xml) and [nozzle layout](https://github.com/ChemE-as-Code/core/blob/0ba1775ebd9c719a157ad099b34537db4995afc2/tests/data/layout_nozzles.xml). Proteus checks used [training sheets C01–C03 and E01–E02](https://github.com/process-intelligence-research/pyDEXPI/tree/802b8d812734e97f1dc9c41ee174acdf0753ff6e/data/dexpi_training_test_cases).
+
+## Reproducing the development probes
+
+From a checkout with the Python exchange and schema extras installed,
+supply a local copy of the linked DEXPI schema and paths to QCAD's tools.
+Each option also runs independently.
+
+```sh
+PYTHONPATH=python:experiments python tools/check_projection.py \
+  --dexpi "$DEXPI_XSD" --dwg2svg "$DWG2SVG" --dwg2dwg "$DWG2DWG"
+```
+
+The synthetic transfer passed the DEXPI 2.0.1 schema check and companion
+recovery. QCAD Professional 3.33.1 trial rendered the expected circles,
+route and revised instrument fields. Its DXF round trip preserved the
+checked records, including Semdio IDs and port metadata. CAD handles may
+change. The probe exercises file conversion. A person editing the model in a
+plant design application could trigger other behavior.
+
+Run `PYTHONPATH=python python tools/check_projection.py --proteus "$PROTEUS_XSD"`
+separately. With the 4.1.1 candidate tested locally, libxml2 rejected a
+non-deterministic content model when compiling the schema at line 2078.
+The probe stopped before checking the exported file. Strict validation
+remains unverified for that schema.

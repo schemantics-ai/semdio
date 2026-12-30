@@ -28,7 +28,7 @@ jobs:
           rust=$!
           python -m pip install --target "$RUNNER_TEMP/native" ./fast &
           native=$!
-          python -m pip install "./python[exchange,schema]" "coverage==7.18.1"
+          python -m pip install "./python[exchange,schema]" "coverage==7.18.1" "pillow>=11"
           wait "$rust"
           wait "$native"
           test -x rust/target/release/examples/replay
@@ -46,6 +46,9 @@ jobs:
           python -m coverage combine
           python -m coverage report --fail-under=100 --show-missing
           PYTHONPATH="python:$RUNNER_TEMP/native" python tools/bench_batch.py --require-native --sizes 1 10 100 --repeat 3
+
+      - name: Check optional DXF renderer and independent geometry references
+        run: PYTHONPATH=python:experiments python -m unittest discover -s experiments
 
       - name: Verify large native batch
         if: github.event_name != 'pull_request'

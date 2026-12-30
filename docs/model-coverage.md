@@ -1,0 +1,99 @@
+# Model coverage and limits
+
+This matrix covers the development tree. Each row names a concrete operation.
+A test establishes behavior for its fixtures. It cannot establish that an
+upstream reader found every component on a scan.
+
+## Reference questions
+
+| Public reference | Question for Semdio |
+| --- | --- |
+| [DEXPI 2.0.1 reference drawing](https://dexpi.org/specification/2.0.1/html/_static/reference_pid.xml) | Do equipment references and associated labels agree after a tag edit? |
+| [Autodesk Plant 3D and P&ID API](https://aps.autodesk.com/developer/overview/autocad-plant-3d-and-pid) | Can an application manipulate a component and its attachments as identifiable objects? |
+| [pnb PID Verificator and Toolbox](https://www.plants-and-bytes.de/en/p-id-and-dexpi) | Can a reviewer see both the conceptual data and its graphical representation? |
+| [CADMATIC object mapping](https://docs.cadmatic.com/plant/2026H1/Content/Diagram/Interfaces/objects_from_to_file.htm) | Can a caller distinguish an explicit mapping from an inferred symbol? |
+
+These are design references. No vendor API compatibility is implied. The pnb
+Verificator example targets DEXPI 1.3. It provides no evidence of 2.0.1 support.
+
+## Current evidence
+
+| Capability | What the check establishes | Boundary | Check |
+| --- | --- | --- | --- |
+| Object identity | Change tags while retaining references | Single sheet in the shared engines | [Edit parity](../tests/test_parity.py) |
+| Equipment and nozzles | Move an owner, slide a nozzle and reject conflicts | Attachment is distinct from a pipe | [Validation](../tests/test_validation_editable.py) |
+| Ports and pipe segments | Reconnect, split, branch and regroup by stable ID | A crossing alone creates no junction | [Edit parity](../tests/test_parity.py) |
+| Pipe and signal paths | Trace physical adjacency separately | No flow calculation or valve-state simulation | [Tracing](../tests/test_trace.py) |
+| Positioners and loops | Retain the valve reference on rename and reject invalid targets and duplicate memberships | No mechanical constraints or control logic | [Control relationships](../tests/test_parity.py) |
+| Instrument fields | Bind field placement to an object and preserve it through a rename | Optional positions indexed by field order | [Python and Rust](../tests/test_parity.py) |
+| Equipment across sheets | Link occurrences and confirm off-page references | Python project API | [Project](../tests/test_project.py) |
+| Unknown identity | Keep temporary IDs and unbound labels in review | Requires evidence to confirm | [Review](../tests/test_review.py) |
+| Failed edits and writes | Protect previous state, redo history and published files | See filesystem assumptions in [reliability](reliability.md) | [Failure injection](../tests/test_reliability.py) |
+| Custom geometry | Move an outline and reuse symbol blocks | Experimental DXF, SVG curves use chords | [Export](../experiments/test_export.py) |
+| Original artwork | Identify custom, outline and schematic sources, reject implicit fallback on request | Origin alone says nothing about visual accuracy | [Export](../experiments/test_export.py) |
+| Field labels | Reopen an edited drawing without stale matched text | Free captions and arrowheads remain independent | [Label tests](../experiments/test_export.py) |
+| Standalone XML | Inspect and reverse selected tag edits | Supported versions and object types only | [XML probes](../tools/check_xml.py) |
+| Extension fields | Inventory keys that need review and recover exact JSON with companions | No universal standalone mapping | [Exchange](../tests/test_exchange_rc.py) |
+
+## Gaps to keep visible
+
+- A valve can carry a state and a symbol. The shared model lacks a tested,
+  independently editable actuator assembly and its mechanical relationships.
+- An instrument tag and a signal edge do not establish loop membership or
+  control logic. Avoid deriving those relationships from text alone.
+- A project link carries evidence. It does not imply that two off-page
+  connectors are a confirmed pair unless the link is confirmed.
+- Text near an instrument can belong to another object. Review inferred
+  matches before committing them. Arbitrary leaders, notes and title blocks
+  have no general persistent ownership contract.
+- Extension data can survive JSON round trips without a typed interpretation.
+  Retain the original source. The export review is a conservative inventory,
+  not a field-by-field certification of a third-party format.
+
+## Control relationships
+
+```python
+from semdio import Drawing
+
+d = Drawing.create("Flow control")
+d.add("v", "FV-1", "control_valve", 200, 100, "valve", loopIds=["F-1"])
+d.add("p", "FY-1", "positioner", 200, 60, "instrument",
+      positionsValve="v", loopIds=["F-1"])
+d.validate()
+changed, _ = d.edit("rename", "v", "FV-101")
+assert changed.parts["p"]["positionsValve"] == "v"
+assert changed.connections() == []
+```
+
+A positioner in the instrument group can name one valve by object ID.
+Several positioners can reference the same valve. Their sheet placements
+are independent. The relationship creates no pipe or signal line.
+An instrument, control or valve can declare one or more distinct loop IDs.
+IDs are case-sensitive and use ASCII letters, digits, underscores, dots
+and hyphens. Omit `loopIds` if membership is unknown. Membership groups
+records by ID without asserting that the loop is complete or functional.
+Neither relationship requires a tag naming convention. Keep the JSON
+when exchanging these records with other tools.
+
+## Field placement contract
+
+An object's optional `drawing.fieldLayout` is an array indexed like
+`drawing.displayFields`. A slot is `null` for automatic placement or
+`[dx, dy, height, angle]`. Offsets are relative to the owning object in
+sheet coordinates, with positive Y down. Angles are clockwise degrees in
+sheet axes. Positions translate with the owner. They do not rotate with it.
+Height must be positive. Each number is finite and has magnitude at most
+2⁵³. Missing slots use defaults. Slots beyond the current field count are
+retained but draw no text. The displayed strings come only from the fields.
+
+```json
+{
+  "tag": "PI441",
+  "displayFields": ["PI", "441"],
+  "fieldLayout": [[0, -7, 7, 0], [0, 7, 7, 0]]
+}
+```
+
+This fragment belongs inside an object's drawing record. A rename to
+`PT442` changes the strings while retaining both placements. See the
+[renderer example](../experiments/README.md) for importing existing labels.

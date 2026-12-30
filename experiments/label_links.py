@@ -23,6 +23,30 @@ def bind_labels(plant, extras):
     """
     original = _validated(plant)
     snapshot = deepcopy(extras)
+    links = _match(original, snapshot)
+
+    def update(current_plant):
+        current = _validated(current_plant)
+        result = deepcopy(snapshot)
+        if not links:
+            return result
+        texts = []
+        for i, row in enumerate(result["texts"]):
+            if i not in links:
+                texts.append(row)
+                continue
+            uid, j, dx, dy = links[i]
+            fields = current.parts.get(uid, {}).get("displayFields", [])
+            if j < len(fields) and fields[j]:
+                x, y = current.position(uid)
+                texts.append([x + dx, y + dy, row[2], fields[j], row[4]])
+        result["texts"] = texts
+        return result
+
+    return update
+
+
+def _match(original, snapshot):
     by_text = {}
     for uid, part in original.parts.items():
         x, y = original.position(uid)
@@ -51,22 +75,51 @@ def bind_labels(plant, extras):
             claimed.add((uid, j))
             links[i] = (uid, j, dx, dy)
 
-    def update(current_plant):
-        current = _validated(current_plant)
-        result = deepcopy(snapshot)
-        if not links:
-            return result
-        texts = []
-        for i, row in enumerate(result["texts"]):
-            if i not in links:
-                texts.append(row)
-                continue
-            uid, j, dx, dy = links[i]
-            fields = current.parts.get(uid, {}).get("displayFields", [])
-            if j < len(fields) and fields[j]:
-                x, y = current.position(uid)
-                texts.append([x + dx, y + dy, row[2], fields[j], row[4]])
-        result["texts"] = texts
-        return result
+    return links
 
-    return update
+
+def embed_labels(plant, extras, *, assignments=None):
+    """Copy matched field positions into the model. Return (drawing, remaining annotations).
+
+    Call once on unedited inputs. Reuse only the remaining annotations for
+    future exports. Pass {text_index: (object_id, field_index)} to disable
+    inference. Explicit links must match field text and use vacant slots.
+    """
+    original = _validated(plant)
+    result = Drawing(deepcopy(original.plant))
+    remaining = deepcopy(extras)
+    if assignments is None:
+        links = _match(original, remaining)
+    else:
+        links = {}
+        rows = remaining.get("texts", [])
+        for i, (uid, j) in assignments.items():
+            fields = original.parts.get(uid, {}).get("displayFields", [])
+            if (
+                type(i) is not int
+                or not 0 <= i < len(rows)
+                or type(j) is not int
+                or not 0 <= j < len(fields)
+                or not fields[j]
+                or str(rows[i][3]) != fields[j]
+            ):
+                raise ValueError(f"Invalid field assignment for text {i}")
+            x, y = original.position(uid)
+            links[i] = (uid, j, rows[i][0] - x, rows[i][1] - y)
+    consumed = set()
+    for i, (uid, j, dx, dy) in links.items():
+        part = result.parts[uid]
+        slots = part.setdefault("fieldLayout", [])
+        slots.extend([None] * (j + 1 - len(slots)))
+        if slots[j] is None:
+            _, _, h, _, angle = remaining["texts"][i]
+            slots[j] = [dx, dy, h, angle]
+            consumed.add(i)
+        elif assignments is not None:
+            raise ValueError(f"Field already placed: {uid}[{j}]")
+    if consumed:
+        remaining["texts"] = [
+            v for i, v in enumerate(remaining["texts"]) if i not in consumed
+        ]
+    result.validate()
+    return result, remaining
