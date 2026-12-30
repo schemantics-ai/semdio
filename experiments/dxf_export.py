@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 import ezdxf
 from ezdxf.enums import TextEntityAlignment as Align
+from ezdxf.lldxf.tagwriter import TagCollector
 from route_labels import placed
 from semdio import Drawing
 from semdio_render import DISPLAY, export, symbol_sources
@@ -76,11 +77,61 @@ def _geometry(entity):
     raise ValueError("Invalid owned annotation")
 
 
-def verify(drawing, path, *, text_width=None, signal_dash=None):
+def _planar(entity):
+    d = entity.dxf
+    if d.invisible or d.extrusion != (0, 0, 1):
+        raise ValueError("Hidden or reflected entity")
+    layer = entity.doc.layers.get(d.layer)
+    if layer.is_off() or layer.is_frozen():
+        raise ValueError("Hidden layer")
+    if entity.dxftype() == "LWPOLYLINE" and (
+        entity.closed
+        or d.elevation
+        or d.thickness
+        or any(a or b or curve for a, b, curve in entity.get_points("seb"))
+    ):
+        raise ValueError("Expected open straight sheet path")
+
+
+def _placement(ref):
+    d = ref.dxf
+    block = ref.doc.blocks.get(d.name)
+    if (
+        not block
+        or block.block.dxf.base_point != (0, 0, 0)
+        or d.insert.z
+        or (d.xscale, d.yscale, d.zscale, d.row_count, d.column_count)
+        != (1, 1, 1, 1, 1)
+        or len(ref.attribs) != 1
+        or ref.attribs[0].dxf.tag != "TAG"
+    ):
+        raise ValueError("Invalid block placement or tag")
+    return (d.insert.x, -d.insert.y), d.rotation, ref.attribs[0].is_invisible
+
+
+def _artwork(doc):
+    """Exact writer round trip, independent of entity handles and owners."""
+    assignments = {}
+    definitions = {}
+    for ref in doc.modelspace().query("INSERT"):
+        name = ref.dxf.name
+        if not ref.has_xdata("SEMDIO"):
+            raise ValueError("Untracked block")
+        assignments[ref.get_xdata("SEMDIO")[0].value] = name
+        if name not in definitions:
+            definitions[name] = [
+                [t for t in TagCollector.dxftags(e) if t.code not in (5, 330)]
+                for e in doc.blocks[name]
+            ]
+    return assignments, definitions
+
+
+def verify(drawing, path, *, text_width=None, signal_dash=None, reference=None):
     doc = ezdxf.readfile(path)
     if doc.units or doc.audit().errors:
         raise ValueError("Invalid DXF or unexpected units")
-    if doc.appids.has_entry(DISPLAY) or signal_dash is not None:
+    modern = doc.appids.has_entry(DISPLAY)
+    if modern or signal_dash is not None:
         dash, gap = signal_dash if signal_dash is not None else (8, 4)
         if "SIGNAL_DASH" not in doc.linetypes or doc.header["$LTSCALE"] != 1:
             raise ValueError("Signal pattern missing or rescaled")
@@ -95,6 +146,8 @@ def verify(drawing, path, *, text_width=None, signal_dash=None):
     blocks = Counter()
     lines = Counter()
     for entity in doc.modelspace():
+        if entity.has_xdata(DISPLAY) or entity.has_xdata("SEMDIO"):
+            _planar(entity)
         if entity.has_xdata(DISPLAY):
             key = tuple(t.value for t in entity.get_xdata(DISPLAY))
             annotations[key, _geometry(entity)] += 1
@@ -112,8 +165,7 @@ def verify(drawing, path, *, text_width=None, signal_dash=None):
             continue
         row = tuple(t.value for t in entity.get_xdata("SEMDIO"))
         if entity.dxftype() == "INSERT":
-            point = entity.dxf.insert
-            blocks[row, entity.get_attrib_text("TAG"), (point.x, -point.y)] += 1
+            blocks[row, entity.get_attrib_text("TAG"), *_placement(entity)] += 1
         elif entity.dxftype() == "LWPOLYLINE":
             points = tuple((x, -y) for x, y in entity.get_points("xy"))
             lines[
@@ -123,6 +175,9 @@ def verify(drawing, path, *, text_width=None, signal_dash=None):
                     entity.dxf.layer,
                     entity.dxf.linetype,
                     entity.dxf.ltscale,
+                    entity.dxf.const_width,
+                    entity.dxf.color,
+                    entity.dxf.hasattr("true_color"),
                 )
             ] += 1
     objects = Counter()
@@ -135,12 +190,20 @@ def verify(drawing, path, *, text_width=None, signal_dash=None):
             part.get("owner", ""),
             *obj["ports"],
         )
-        objects[key, part["tag"], tuple(drawing.position(uid))] += 1
+        objects[
+            key,
+            part["tag"],
+            tuple(drawing.position(uid)),
+            -part.get("angle", 0),
+            modern and not part.get("showTag", False),
+        ] += 1
     if blocks != objects:
         raise ValueError("Object or tag mismatch")
     expected = Counter()
     for edge in drawing.connections():
         line = drawing.plant["lines"][edge["id"]]
+        route = line.get("route", {}) if modern else {}
+        width = route.get("strokeWidth", 0)
         signal = edge["mode"] == "signal"
         dashed = signal and line.get("route", {}).get("style") in (
             "dashed",
@@ -158,11 +221,16 @@ def verify(drawing, path, *, text_width=None, signal_dash=None):
             "SIGNAL" if signal else "0",
             "SIGNAL_DASH" if dashed else "BYLAYER",
             1,
+            width if width > 2 else 0,
+            1 if route.get("color") == "red" else 256,
+            False,
         ] += 1
     if lines != expected:
         raise ValueError("Connection mismatch")
     if annotations != Counter(_placements(drawing)):
         raise ValueError("Annotation mismatch")
+    if reference is not None and _artwork(doc) != _artwork(reference):
+        raise ValueError("Block artwork mismatch")
     return {"objects": blocks.total(), "connections": lines.total()}
 
 
@@ -184,7 +252,13 @@ def publish(
     with TemporaryDirectory(dir=target.parent) as folder:
         draft = Path(folder) / "draft.dxf"
         doc.saveas(draft)
-        result = verify(drawing, draft, text_width=text_width, signal_dash=signal_dash)
+        result = verify(
+            drawing,
+            draft,
+            text_width=text_width,
+            signal_dash=signal_dash,
+            reference=doc,
+        )
         result["schematic"] = sorted(
             k
             for k, v in symbol_sources(drawing, shapes=shapes).items()
@@ -200,6 +274,9 @@ def export_cli(shapes=None, *, text_width=None, signal_dash=None, argv=None):
     parser.add_argument("source", type=Path)
     parser.add_argument("target", type=Path)
     parser.add_argument("--require-artwork", action="store_true")
+    parser.add_argument(
+        "--symbols", type=Path, help="Custom symbol definitions in JSON"
+    )
     parser.add_argument("--text-width", type=float, help="Positive TEXT width factor")
     parser.add_argument(
         "--signal-dash",
@@ -210,6 +287,13 @@ def export_cli(shapes=None, *, text_width=None, signal_dash=None, argv=None):
     )
     parser.set_defaults(text_width=text_width, signal_dash=signal_dash)
     args = parser.parse_args(argv)
+    if args.symbols is not None:
+        from symbol_json import load_shapes
+
+        definitions = load_shapes(args.symbols)
+        if shapes and shapes.keys() & definitions.keys():
+            parser.error("Symbol defined in both Python and JSON")
+        shapes = {**(shapes or {}), **definitions}
     model = Drawing.from_json(args.source.read_text(encoding="utf-8"))
     print(
         json.dumps(

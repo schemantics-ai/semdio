@@ -19,7 +19,11 @@ reads it back and compares object IDs, kinds, shapes, owners, tags, positions, r
 modes and groups before publishing with a hard link. It refuses to overwrite
 an existing path. It prints counts and the IDs that used schematic shapes.
 Add `--require-artwork` to reject these. Keep your JSON for further edits.
-Use Python for separate annotations and custom symbol definitions.
+Add `--symbols symbols.json` for [custom symbols](QUICKSTART.md). Use Python
+for separate annotations. The command also compares reloaded block definitions
+and assignments with the writer's in-memory DXF. This detects serialization
+damage. The [independent comparison](../docs/visual-cases.md) checks the
+intended drawing against separately authored geometry.
 
 ### Match known text and signal styles
 

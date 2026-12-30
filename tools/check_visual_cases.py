@@ -61,12 +61,14 @@ def evaluate(case, out):
         ref = folder / f"{phase}-reference.dxf"
         actual = folder / f"{phase}-semdio.dxf"
         data.reference(phase == "after").saveas(ref)
-        export(drawing, data.STYLE, shapes=data.SHAPES).saveas(actual)
+        candidate = export(drawing, data.STYLE, shapes=data.SHAPES)
+        candidate.saveas(actual)
         readback = verify(
             drawing,
             actual,
             text_width=data.STYLE["textWidth"],
             signal_dash=data.STYLE["signalDash"],
+            reference=candidate,
         )
         labels = visible_text(ref)
         if not labels or labels != visible_text(actual):

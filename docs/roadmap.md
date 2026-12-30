@@ -62,8 +62,10 @@ Both images use the same font for scoring. A separate [DXF style check](style-vi
 compares a complete synthetic model to independently authored geometry.
 It checks the whole sheet, six regions and the changed pixels after edits.
 
-A broader release needs independent reference drawings with dense text,
-leaders, styles and mixed symbol families. Freeze the input before scoring.
+The [three frozen DXF pairs](visual-cases.md) exercise repeated instruments,
+leaders, two valve families and a custom vessel. All six pages, 30 local
+regions and three change masks passed the one-pixel gate. The next test
+needs unfamiliar industrial sheets with independently specified artwork.
 Keep scan recovery, full-page agreement and process-area agreement separate.
 
 ## 4. Interoperability
@@ -91,6 +93,10 @@ API. Count reading, retries and verification through the first passing result.
 Report execution time and one-time implementation effort separately.
 
 The [checked DXF command](../experiments/README.md) covers single-sheet JSON.
+[JSON symbol files](../experiments/QUICKSTART.md) allow the same command to
+render new shapes without writing a Python wrapper. The [cold-start rubric](../tools/agent_eval/test_declarative.py)
+accepted all three revisions of a new assembly. Timing and model cost for
+this entry point have not been measured.
 The [agent experiment](agent-evaluation.md) reports results separately for each entry point.
 Target at least 30% less time and estimated model cost, at most three shell
 commands for the standard path, and equal or better output quality. Use

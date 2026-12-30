@@ -1,5 +1,24 @@
 # A checked DXF command
 
+For a new symbol, save this as `symbols.json`. Each primitive uses local
+CAD coordinates relative to the insert, with positive Y pointing up.
+
+```json
+{"badge":[["polygon",[-8,0],[0,6],[8,0],[0,-6]],["circle",[0,0],2],["line",[-2,0],[2,0]]]}
+```
+
+From the checkout, use a fresh destination and a complete Semdio JSON input.
+
+```sh
+uv run --no-project --python 3.12 --with "./python[exchange]" python experiments/dxf_export.py input.json drawing.dxf --symbols symbols.json --text-width 0.9 --signal-dash 6 3
+```
+
+Reuse the same file after edits. Keys match `drawing.shape` or the object
+kind when shape is absent. Other primitives include
+`["arc",[0,0],6,0,180]` and `["text",[0,0],"A",3]`. Angles use degrees.
+
+## Python equivalent
+
 Install `./python[exchange]` from the checkout. Save this as a script in
 the checkout root and run it with input JSON and a fresh output DXF path.
 

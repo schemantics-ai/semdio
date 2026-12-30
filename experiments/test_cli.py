@@ -54,6 +54,73 @@ class CommandLine(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Connection mismatch"):
                 verify(d, dst)
 
+    def test_visual_damage_with_intact_metadata(self):
+        from semdio_render import export
+
+        d = bleed()
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / "edited.dxf"
+            source = export(d)
+            source.saveas(target)
+            verify(d, target, reference=source)
+            for fault in (
+                "rotate",
+                "stretch",
+                "unhide",
+                "curve",
+                "close",
+                "duplicate",
+                "width",
+                "color",
+                "height",
+                "extrusion",
+                "swap",
+                "erase",
+                "base",
+                "layer",
+            ):
+                with self.subTest(fault=fault):
+                    doc = export(d)
+                    space = doc.modelspace()
+                    ref = space.query("INSERT")[0]
+                    line = space.query("LWPOLYLINE")[0]
+                    if fault == "rotate":
+                        ref.dxf.rotation = 35
+                    elif fault == "stretch":
+                        ref.dxf.xscale = 2
+                    elif fault == "unhide":
+                        ref.attribs[0].is_invisible = False
+                    elif fault == "curve":
+                        line[0] = (*line[0][:4], 0.5)
+                    elif fault == "close":
+                        line.closed = True
+                    elif fault == "duplicate":
+                        ref.add_attrib("TAG", "wrong")
+                    elif fault == "width":
+                        line.dxf.const_width = 10
+                    elif fault == "color":
+                        line.dxf.color = 1
+                    elif fault == "height":
+                        line.dxf.elevation = 10
+                    elif fault == "extrusion":
+                        ref.dxf.extrusion = (0, 0, -1)
+                    elif fault == "swap":
+                        ref.dxf.name = space.query("INSERT")[1].dxf.name
+                    elif fault == "erase":
+                        block = doc.blocks[ref.dxf.name]
+                        block.delete_entity(block[0])
+                    elif fault == "base":
+                        doc.blocks[ref.dxf.name].block.dxf.base_point = (1, 0, 0)
+                    else:
+                        doc.layers.get("0").off()
+                    doc.saveas(target)
+                    with self.assertRaises(ValueError):
+                        verify(
+                            d,
+                            target,
+                            reference=source if fault in ("swap", "erase") else None,
+                        )
+
     def test_wrong_owner_with_unchanged_geometry(self):
         d = bleed()
         d.actuator("a", "iso", "AY-1", [0, -36])
@@ -144,6 +211,27 @@ class CommandLine(unittest.TestCase):
                     doc.saveas(dst)
                     with self.assertRaises(ValueError):
                         verify(d, dst, **style)
+
+    def test_symbol_collision_and_failure_leave_no_output(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        from dxf_export import export_cli
+        from semdio_render import Shape
+
+        with TemporaryDirectory() as tmp:
+            src = Path(tmp) / "source.json"
+            src.write_text(json.dumps(bleed().plant))
+            dst = src.with_suffix(".dxf")
+            symbols = Path(tmp) / "symbols.json"
+            argv = [str(src), str(dst), "--symbols", str(symbols)]
+            symbols.write_text('{"tank":[["circle",[0,0],5]]}')
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                export_cli({"tank": Shape()}, argv=argv)
+            symbols.write_text('{"tank":[["arc",[0,0],-1,0,180]]}')
+            with self.assertRaises(ValueError):
+                export_cli(argv=argv)
+            self.assertFalse(dst.exists())
 
     def test_bad_dash_lengths(self):
         from semdio_render import export

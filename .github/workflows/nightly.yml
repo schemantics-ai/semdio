@@ -35,3 +35,9 @@ jobs:
           python tools/check_loop_exchange.py
           python tools/check_piping_exchange.py
           python tools/check_joint_exchange.py
+      - name: Compare frozen DXF revisions and changed regions
+        env:
+          PYTHONPATH: python:experiments
+        run: |
+          python -m pip install "ezdxf==1.4.5" "matplotlib==3.11.2" "numpy==2.6.0" "pillow==13.0.0"
+          python tools/check_visual_cases.py "$RUNNER_TEMP/visual-cases"
