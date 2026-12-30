@@ -20,7 +20,7 @@ edited["v"].move(dx=10).rename("HV-2")
 edited.write("edited.json", "edit.dxf")
 ```
 
-Coordinates increase right and down. Keep stable IDs separate from tags. Use None for untagged objects. Sides infer midpoint nozzles. For multiple sockets use `tank.nozzle("N1", offset=(30,-12))` as a pipe endpoint. Use bare tees with distinct directions. For signals use bare instruments and valves. Use pending=True on uncertain links to keep them out of confirmed routes. Inspect sheet.pending before handoff.
+Coordinates increase right and down. Keep stable IDs separate from tags. Use None for untagged objects. Sides infer midpoint nozzles. The sketch remains visible, but inferred contacts trigger a review warning and stay out of normal connection queries. See [checking a contact](REGISTERS.md#checking-a-contact). For multiple sockets use `tank.nozzle("N1", offset=(30,-12))` as a pipe endpoint. Use bare tees with distinct directions. For signals use bare instruments and valves. Use pending=True on uncertain links to keep them out of confirmed routes. Inspect sheet.pending before handoff.
 
 Shortcuts accept PI/PT/TI/TT/LI/LT/FI/FT. Other uppercase letter codes stay generic. For mixed codes use `sheet.add("process_function", "101", function="HS-1", at=(90, 60))`.
 

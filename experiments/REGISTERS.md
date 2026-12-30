@@ -50,3 +50,22 @@ Sheet.load keeps older contact-only checks as `legacyMediumReview` history and f
 Sheet JSON includes derived connectionReview records where needed. DXF carries SEMDIO_REVIEW XDATA on flagged lines. Use strict=True on write or export to stop when a connection is flagged. Inspect pending and the register review list separately. Low-level Drawing APIs expose the raw graph and do not enforce these experimental Sheet filters.
 
 [Optional signal checks against a registered source image](SOURCE_REVIEW.md) produce a separate candidate view for review.
+
+## Checking a contact
+
+Connecting a pipe to an equipment side creates a midpoint nozzle. It gives the drawing a convenient anchor. The same position may be wrong on the real equipment. The Sheet marks the line with `INFERRED_ENDPOINT` and omits it from ordinary traversal. The warning also covers inferred valves, instruments and the owners of mounted components.
+
+```python
+s = Sheet()
+t = s.tank("T", at=(60, 100), size=(40, 80))
+v = s.valve("V", at=(160, 100))
+s.pipe(t.right, v.left, id="feed", group="g", tag="P-01")
+assert s.trace("V")["segments"] == []
+assert s.trace("V", include_review=True)["segments"] == ["feed"]
+```
+
+After checking the socket against independent evidence, the reviewer can call
+`s.verify_contact("T_right", reviewer=name, evidence=source_reference)`.
+A check binds the generated nozzle ID, local offset, mount direction and equipment identity. Moving the owner preserves the check. A stale binding fails validation. The original inference remains recorded. The Sheet returns a detached copy of the evidence under `contactReviews` on each affected connection.
+
+The operation confirms only the socket. A second inferred endpoint still blocks traversal. Checking a medium does not check either contact. A generated tag is still excluded from the nozzle schedule, and the corresponding line group stays in register review. If the source gives a named nozzle, author it explicitly with its owner, offset and full tag. Older Sheet files recompute these checks when opened. Use the JSON to retain evidence, since DXF carries warning codes only.

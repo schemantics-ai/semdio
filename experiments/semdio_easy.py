@@ -180,6 +180,17 @@ def _contact_binding(d, key):
     ]
 
 
+def _nozzle_binding(d, uid):
+    part = d.parts[uid]
+    mount = d.plant["lines"]["bind_" + uid]
+    return {
+        "id": uid,
+        "contact": _contact_binding(d, uid),
+        "offset": list(part["offset"]),
+        "mount": [mount[k] for k in ("start", "sourcePort", "end", "targetPort")],
+    }
+
+
 def _medium_binding(d, uid, line):
     return [
         uid,
@@ -248,6 +259,17 @@ def _check_extensions(d, *, legacy=None):
             or part["group"] != "nozzle"
         ):
             raise ValueError(f"Invalid generated nozzle on {uid}")
+        if "contactReview" in part:
+            record = part["contactReview"]
+            if (
+                not part.get("generated")
+                or not isinstance(record, dict)
+                or set(record) != {"binding", "reviewer", "evidence"}
+                or not _loop_tag(record["reviewer"])
+                or not _loop_tag(record["evidence"])
+                or record["binding"] != _nozzle_binding(d, uid)
+            ):
+                raise ValueError(f"Invalid or stale contact review for {uid}")
 
     seen = set()
     for uid, line in d.plant["lines"].items():
@@ -809,13 +831,17 @@ class Sheet:
         plant = sheet.drawing.plant
         version = plant.pop("connectionReviewVersion", None)
         if version is not None and (
-            type(version) is not int or version != 1 or "connectionReview" not in plant
+            type(version) is not int
+            or version not in (1, 2)
+            or "connectionReview" not in plant
         ):
             raise ValueError("Invalid connectionReviewVersion")
         if "connectionReview" in plant:
             # Always derive flags from the graph. Legacy files recorded fewer checks.
             saved = plant.pop("connectionReview")
             current = sheet._connection_issues()
+            if version == 1:
+                current = [r for r in current if r["code"] != "INFERRED_ENDPOINT"]
             older = [
                 row
                 for row in current
@@ -865,7 +891,7 @@ class Sheet:
         model_data = dict(self.drawing.plant)
         if review := self._connection_issues():
             model_data["connectionReview"] = review
-            model_data["connectionReviewVersion"] = 1
+            model_data["connectionReviewVersion"] = 2
         Path(model).write_text(
             json.dumps(model_data, allow_nan=False), encoding="utf-8"
         )
@@ -888,8 +914,21 @@ class Sheet:
             record = self.drawing.plant["lines"][uid].get("mediumReview")
             if record:
                 row["mediumReview"] = deepcopy(record)
+            contacts = {
+                k: deepcopy(self.drawing.parts[k]["contactReview"])
+                for k in (row["start"], row["end"])
+                if "contactReview" in self.drawing.parts[k]
+            }
+            if contacts:
+                row["contactReviews"] = contacts
             row["status"] = (
-                "review" if uid in flags else "medium_checked" if record else "declared"
+                "review"
+                if uid in flags
+                else "medium_checked"
+                if record
+                else "contact_checked"
+                if contacts
+                else "declared"
             )
             rows.append(row)
         return rows
@@ -905,6 +944,21 @@ class Sheet:
         from sheet_registers import trace
 
         return trace(self, start, mode, include_review)
+
+    def verify_contact(self, nozzle, *, reviewer, evidence):
+        """Confirm a generated socket, without asserting a tag or a line medium."""
+        if not _loop_tag(reviewer) or not _loop_tag(evidence):
+            raise ValueError("Supply reviewer and evidence")
+        self.drawing.validate()
+        _check_extensions(self.drawing)
+        part = self.drawing.parts.get(nozzle)
+        if not part or not part.get("generated") or "contactReview" in part:
+            raise ValueError("Expected an unchecked generated nozzle")
+        part["contactReview"] = {
+            "binding": _nozzle_binding(self.drawing, nozzle),
+            "reviewer": reviewer,
+            "evidence": evidence,
+        }
 
     def verify_medium(self, line, mode, *, reviewer, evidence):
         """Record an explicit check of the existing line type against source evidence."""
@@ -961,6 +1015,16 @@ class Sheet:
                         issues.append(
                             {
                                 "code": "UNRESOLVED_ENDPOINT",
+                                "line": link["id"],
+                                "object": key,
+                            }
+                        )
+                    elif meta.get("resolution") == "inferred" and not meta.get(
+                        "contactReview"
+                    ):
+                        issues.append(
+                            {
+                                "code": "INFERRED_ENDPOINT",
                                 "line": link["id"],
                                 "object": key,
                             }

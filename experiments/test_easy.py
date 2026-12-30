@@ -46,6 +46,8 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(self.s.parts("valve"), (self.v,))
         self.assertEqual(len(self.t.nozzles), 1)
         self.assertEqual(self.t.connections, self.v.connections)
+        self.assertEqual(self.t.connections, [])
+        self.s.verify_contact("tank_right", reviewer="J", evidence="source 1")
         self.assertEqual([row["id"] for row in self.t.connections], ["feed"])
         self.s.pending.clear()
         self.assertEqual(len(self.s.pending), 1)

@@ -203,7 +203,13 @@ class TestObservations(unittest.TestCase):
             self.assertAlmostEqual(revised[uid][1][i][0] - lines[uid][1][i][0], 10)
         self.assertEqual(
             json.loads((self.folder / "pending.json").read_text()),
-            {"notes": [], "items": []},
+            {
+                "notes": [],
+                "items": [],
+                "review": [
+                    {"code": "INFERRED_ENDPOINT", "line": "l", "object": "t_right"}
+                ],
+            },
         )
 
     def test_artwork_label_and_independent_note(self):
@@ -281,7 +287,14 @@ class TestObservations(unittest.TestCase):
             run(self.folder / "model.json", self.folder, replace=True)
         self.input.write_text(json.dumps(sample()))
         self.assertEqual(
-            run(self.input, self.folder, replace=True), {"notes": [], "items": []}
+            run(self.input, self.folder, replace=True),
+            {
+                "notes": [],
+                "items": [],
+                "review": [
+                    {"code": "INFERRED_ENDPOINT", "line": "l", "object": "t_right"}
+                ],
+            },
         )
 
     def test_import_without_edit_and_retain_sheet_limits(self):

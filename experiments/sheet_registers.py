@@ -31,7 +31,9 @@ def registers(sheet):
         rows.append((key, row, primary_element))
         if meta.get("pending"):
             reasons_by_id[key].append("PENDING")
-        if meta.get("generated") or meta.get("resolution") in (
+        if "contactReview" in meta:
+            row["contactReview"] = deepcopy(meta["contactReview"])
+        elif meta.get("generated") or meta.get("resolution") in (
             "inferred",
             "unresolved",
         ):
