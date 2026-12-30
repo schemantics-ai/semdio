@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="examples/first_edit.ipynb"><strong>Open notebook</strong></a>　 ·　 <a href="#use-cases">Use cases</a>　 ·　 <a href="#quick-start">Quick start</a>　 ·　 <a href="https://docs.rs/semdio/0.1.0-alpha.1/semdio/">Rust API</a>
+  <a href="examples/first_edit.ipynb"><strong>Open notebook</strong></a>　 ·　 <a href="#use-cases">Use cases</a>　 ·　 <a href="#quick-start">Quick start</a>　 ·　 <a href="https://docs.rs/semdio/0.1.0-alpha.1/semdio/">Rust API</a>　 ·　 <a href="docs/principles.md">Design principles</a>
 </p>
 
 <p align="center"><strong>Semdio</strong> lets you edit piping and instrumentation diagrams (P&amp;IDs) in Python and Rust.</p>
