@@ -92,6 +92,10 @@ arbitrary networks or an interactive CAD session.
 
 ### Proteus limits
 
+The [strict 4.1 check](proteus-schema.md) covers a separate projection,
+including direct XML component and line renames. The tests below refer
+to the default 4.1.1 path.
+
 The first Proteus export included the symbol origin among the process ports.
 The reader consequently attached a pipe to the origin. The corrected export
 leaves the first node untyped and marks only the following nodes as process

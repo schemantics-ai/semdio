@@ -139,15 +139,33 @@ def snapshot(path, source=ROOT):
     shutil.copy(HERE / "assembly-guide.md", path / "README.md")
 
 
-def checker():
-    return (HERE / "check.py").read_text().split("def check(")[0] + (
+def checker(styled=False):
+    base = (HERE / "check.py").read_text().split("def check(")[0] + (
         HERE / "assembly_check.py"
     ).read_text().split("# Assembly checks\n")[1]
 
+    if not styled:
+        return base
+    audit = (
+        (HERE / "style.py").read_text().split("def audit(")[1].split("def render(")[0]
+    )
+    return (
+        base.split('if __name__ == "__main__":')[0]
+        + "from collections import Counter\n\ndef audit("
+        + audit
+        + """if __name__ == "__main__":
+    for name in sys.argv[1:] or ["initial", "revision"]:
+        issues = audit(json.loads(Path(name + ".json").read_text()), Path(name + ".dxf"))["issues"]
+        if issues:
+            raise ValueError(issues)
+    print("DXF_ACCEPTED")
+"""
+    )
 
-def execute(folder, semdio, pair):
+
+def execute(folder, semdio, pair, styled=False):
     folder.mkdir(parents=True)
-    (folder / "check.py").write_text(checker())
+    (folder / "check.py").write_text(checker(styled))
     (folder / "py").write_text(
         f'#!/bin/sh\nPYTHONPATH=lib exec "{sys.executable}" "$@"\n'
     )
@@ -159,7 +177,14 @@ def execute(folder, semdio, pair):
         extra = "Use Semdio's dimensioned export API available via ./py. Its guide is lib/README.md."
     else:
         extra = "Use ezdxf directly, without Semdio or any rendering library."
-    launch(folder, TASK + extra)
+    details = ""
+    if styled:
+        details = (
+            "Use standard ezdxf defaults, layer 0 except signals, standard TEXT width factor 1. "
+            "For SIGNAL_DASH use exactly 4 units of ink then 2 units of gap, pattern [6,4,-2], all scales 1. "
+            "Preserve default lineweights, colors, visibility and widths. "
+        )
+    launch(folder, TASK + details + extra)
 
 
 if __name__ == "__main__":
@@ -172,6 +197,11 @@ if __name__ == "__main__":
         default=ROOT,
         help="Directory containing python/ and experiments/ to freeze",
     )
+    parser.add_argument(
+        "--styled",
+        action="store_true",
+        help="Require exact text widths and signal patterns",
+    )
     args = parser.parse_args()
     if len(set(args.pairs)) != len(args.pairs) or any(p < 1 for p in args.pairs):
         parser.error("Supply distinct positive pair numbers")
@@ -179,9 +209,17 @@ if __name__ == "__main__":
     if folder.exists():
         parser.error("Use a new folder to avoid mixing snapshots or overwriting trials")
     snapshot(folder / "snapshot", args.source.resolve())
+    if args.styled:
+        (folder / "styled").touch()
+        with (folder / "snapshot/README.md").open("a") as guide:
+            guide.write(
+                "\nPass optional style settings in the second argument to export. "
+                "Use a dictionary with textWidth (positive width factor) and "
+                "signalDash ([stroke length, gap length] in sheet units).\n"
+            )
     with ThreadPoolExecutor(2 * len(args.pairs)) as pool:
         jobs = [
-            pool.submit(execute, folder / f"{arm}{pair}", arm == "C", pair)
+            pool.submit(execute, folder / f"{arm}{pair}", arm == "C", pair, args.styled)
             for pair in args.pairs
             for arm in ("AC" if pair % 2 else "CA")
         ]

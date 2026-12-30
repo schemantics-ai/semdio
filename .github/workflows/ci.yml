@@ -48,7 +48,12 @@ jobs:
           PYTHONPATH="python:$RUNNER_TEMP/native" python tools/bench_batch.py --require-native --sizes 1 10 100 --repeat 3
 
       - name: Check optional DXF renderer and independent geometry references
-        run: PYTHONPATH=python:experiments python -m unittest discover -s experiments
+        run: |
+          export PYTHONPATH=python:experiments
+          python -m unittest discover -s experiments &
+          renderer=$!
+          python -m unittest discover -s tools/agent_eval
+          wait "$renderer"
 
       - name: Verify large native batch
         if: github.event_name != 'pull_request'

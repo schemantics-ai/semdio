@@ -143,4 +143,4 @@ release.
 
 ## Additional XML tools
 
-Use the opt-in [Proteus export and standalone XML review](interop.md) for a bounded 4.1.1 projection, or for inspection of a third-party sheet. The default export set and the integrity requirements for reopening a complete Semdio drawing are unchanged.
+Use the opt-in [Proteus export and standalone XML review](interop.md) for a bounded 4.1.1 projection or the [4.1 profile](proteus-schema.md), or for inspection of a third-party sheet. The default export set and the integrity requirements for reopening a complete Semdio drawing are unchanged.

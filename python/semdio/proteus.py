@@ -1,4 +1,4 @@
-"""Conservative single-sheet Proteus 4.1.1 projection. One sheet unit maps to one mm."""
+"""Conservative single-sheet Proteus 4.1 and 4.1.1 projections. One sheet unit maps to one mm."""
 
 from datetime import UTC, datetime
 from xml.etree import ElementTree as ET
@@ -51,13 +51,15 @@ def _attribute(element, name, value):
     )
 
 
-def project(records):
+def project(records, *, version="4.1.1"):
+    if version not in ("4.1", "4.1.1"):
+        raise ValueError("Unsupported Proteus version")
     now = datetime.now(UTC)
     root = ET.Element("PlantModel")
     header = ET.SubElement(
         root,
         "PlantInformation",
-        SchemaVersion="4.1.1",
+        SchemaVersion=version,
         OriginatingSystem="Semdio",
         OriginatingSystemVendor="Schemantics",
         OriginatingSystemVersion="1",
@@ -199,23 +201,27 @@ def retag(raw, root, offsets, key, expected, replacement):
 
     objects, _ = _index(root, True)
     unit = objects.get(key)
+    roles = {
+        "Equipment": "TagName",
+        "PipingComponent": "PipingComponentName",
+        "PipingNetworkSystem": "LineNumber",
+    }
     if (
         unit is None
-        or unit.tag != "Equipment"
+        or unit.tag not in roles
         or not expected
         or _tag(unit, True) != expected
     ):
         raise ValueError("Equipment tag conflict")
     if any(
-        other is not unit
-        and other.tag == "Equipment"
-        and _tag(other, True) == replacement
+        other is not unit and other.tag == unit.tag and _tag(other, True) == replacement
         for other in objects.values()
     ):
         raise ValueError("Duplicate tag")
     if any(i["reason"] != "unresolved" for i in _inspect(root)["issues"]):
         raise ValueError("Invalid Proteus references or numbers")
     changes = {}
+    names = {"TagName", roles[unit.tag]}
 
     def patch(el, attr, old, new):
         if el.get(attr) != old:
@@ -229,8 +235,7 @@ def retag(raw, root, offsets, key, expected, replacement):
     fields = {}
     for el in unit.findall("GenericAttributes/GenericAttribute"):
         name = el.get("Name", "").removesuffix("AssignmentClass")
-        if name in (
-            "TagName",
+        if name in names or name in (
             "TagNamePrefix",
             "TagNameSequenceNumber",
             "TagNameSuffix",
@@ -238,9 +243,9 @@ def retag(raw, root, offsets, key, expected, replacement):
             if name in fields:
                 raise ValueError("Ambiguous tag")
             fields[name] = el
-    if "TagName" in fields:
-        patch(fields["TagName"], "Value", expected, replacement)
-    if fields.keys() - {"TagName"}:
+    for name in fields.keys() & names:
+        patch(fields[name], "Value", expected, replacement)
+    if fields.keys() - names:
         prefix, number, suffix = (
             fields[n].get("Value", "") if n in fields else ""
             for n in ("TagNamePrefix", "TagNameSequenceNumber", "TagNameSuffix")
@@ -253,9 +258,9 @@ def retag(raw, root, offsets, key, expected, replacement):
             if ref.get("ItemID") != key:
                 continue
             name = ref.get("DependantAttribute", "").removesuffix("AssignmentClass")
-            if name not in ("TagName", "TagNameSequenceNumber"):
+            if name not in names and name != "TagNameSequenceNumber":
                 continue
-            if len(refs) != 1 or name != "TagName":
+            if len(refs) != 1 or name not in names:
                 raise ValueError("Compound tag label")
             patch(text, "String", expected, replacement)
     parts = []

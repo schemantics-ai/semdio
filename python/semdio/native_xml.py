@@ -29,7 +29,13 @@ def _parse(raw, offsets=None):
             reject()
         stack.append(parser.CurrentByteIndex)
         element = tree.start(name, attrs)
-        if offsets is not None and name in ("Equipment", "GenericAttribute", "Text"):
+        if offsets is not None and name in (
+            "Equipment",
+            "PipingComponent",
+            "PipingNetworkSystem",
+            "GenericAttribute",
+            "Text",
+        ):
             offsets[element] = parser.CurrentByteIndex
 
     def end(name):
@@ -62,8 +68,8 @@ def _parse(raw, offsets=None):
 def _profile(root):
     if root.tag == "PlantModel":
         info = root.findall("PlantInformation")
-        if len(info) == 1 and info[0].get("SchemaVersion") == "4.1.1":
-            return "Proteus 4.1.1"
+        if len(info) == 1 and info[0].get("SchemaVersion") in ("4.1", "4.1.1"):
+            return "Proteus " + info[0].get("SchemaVersion")
     if root.tag == "Model":
         imports = root.findall("Import")
         names = {i.get("prefix"): i.get("source", "") for i in imports}
@@ -326,7 +332,7 @@ def _sequence(prefix, number, suffix, expected, replacement):
 
 
 def retag_xml(raw, object_id, expected, replacement):
-    """Patch a native equipment tag and its supported bound labels."""
+    """Patch equipment tags, Proteus component names or Proteus line numbers and bound labels."""
     if (
         not isinstance(replacement, str)
         or not replacement.strip()
@@ -338,7 +344,7 @@ def retag_xml(raw, object_id, expected, replacement):
         raise ValueError("Oversized tag")
     offsets = {}
     root, spans = _parse(raw, offsets)
-    if _profile(root) == "Proteus 4.1.1":
+    if _profile(root).startswith("Proteus "):
         from .proteus import retag
 
         return retag(raw, root, offsets, object_id, expected, replacement)

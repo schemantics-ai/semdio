@@ -94,3 +94,69 @@ class CommandLine(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 block_cli(custom, argv=argv)
             self.assertEqual(target.read_bytes(), before)
+
+    def test_explicit_style_and_corruptions(self):
+        d = bleed()
+        d.connect("cmd", "pi", "iso", "ctrl", "Trip", mode="signal")
+        d.plant["lines"]["cmd"]["route"]["style"] = "dashed"
+        style = {"text_width": 1, "signal_dash": [4, 2]}
+        with TemporaryDirectory() as tmp:
+            src = Path(tmp) / "style.json"
+            dst = src.with_suffix(".dxf")
+            src.write_text(json.dumps(d.plant))
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("dxf_export.py")),
+                    str(src),
+                    str(dst),
+                    "--text-width",
+                    "1",
+                    "--signal-dash",
+                    "4",
+                    "2",
+                ]
+            )
+            self.assertEqual(verify(d, dst, **style)["connections"], 2)
+            with self.assertRaisesRegex(ValueError, "pattern mismatch"):
+                verify(d, dst, text_width=1)
+            original = dst.read_bytes()
+            for fault in ("width", "line", "scale", "drawing scale", "gap", "missing"):
+                with self.subTest(fault=fault):
+                    dst.write_bytes(original)
+                    doc = ezdxf.readfile(dst)
+                    text = doc.modelspace().query("TEXT").first
+                    line = doc.modelspace().query('LWPOLYLINE[layer=="SIGNAL"]').first
+                    self.assertEqual(text.dxf.width, 1)
+                    self.assertEqual(line.dxf.linetype, "SIGNAL_DASH")
+                    if fault == "width":
+                        text.dxf.width = 0.9
+                    elif fault == "line":
+                        line.dxf.linetype = "BYLAYER"
+                    elif fault == "scale":
+                        line.dxf.ltscale = 2
+                    elif fault == "drawing scale":
+                        doc.header["$LTSCALE"] = 2
+                    elif fault == "gap":
+                        doc.linetypes.get("SIGNAL_DASH").setup_pattern([7, 4, -3])
+                    else:
+                        doc.linetypes.remove("SIGNAL_DASH")
+                    doc.saveas(dst)
+                    with self.assertRaises(ValueError):
+                        verify(d, dst, **style)
+
+    def test_bad_dash_lengths(self):
+        from semdio_render import export
+
+        for value in (
+            None,
+            [],
+            [1],
+            [1, 0],
+            [-1, 1],
+            [1, True],
+            [1, float("nan")],
+            [1e308, 1e308],
+        ):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "dash"):
+                export(bleed(), {"signalDash": value})

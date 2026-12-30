@@ -18,6 +18,20 @@ an existing path. It prints counts and the IDs that used schematic shapes.
 Add `--require-artwork` to reject these. Keep your JSON for further edits.
 Use Python for separate annotations and custom symbol definitions.
 
+### Match known text and signal styles
+
+Append `--text-width 1 --signal-dash 4 2` to the export command for
+regular-width text and a four-unit stroke followed by a two-unit gap.
+The checked command reopens the file and compares the requested widths,
+signal layer, line type, signed pattern and scales. The Python equivalent is
+`export(plant, {"textWidth": 1, "signalDash": [4, 2]})`. Both lengths
+must be positive. Supply the same options on each export. Sheet JSON
+does not store these global rendering choices. With no options the command
+uses compact text and an eight-unit stroke with a four-unit gap.
+
+See the [independent drawing comparison](../docs/style-visual.md) for
+an example of the effect on text and signal lines.
+
 ## Python API
 
 ```python

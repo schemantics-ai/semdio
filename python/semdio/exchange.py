@@ -541,6 +541,7 @@ def export_drawing(
     *,
     require_reopen=False,
     reject_known_losses=False,
+    proteus_version="4.1.1",
 ):
     """Publish projections and flag fields that need review outside Semdio.
 
@@ -580,9 +581,11 @@ def export_drawing(
         if "proteus" in formats:
             from .proteus import project
 
-            (stage / "drawing.proteus.xml").write_bytes(project(records))
+            (stage / "drawing.proteus.xml").write_bytes(
+                project(records, version=proteus_version)
+            )
             limitations.append(
-                "Proteus 4.1.1 subset: 1 sheet unit = 1 mm, Y up. No symbol artwork, rotation, signals, history or engineering properties."
+                f"Proteus {proteus_version} subset: 1 sheet unit = 1 mm, Y up. No symbol artwork, rotation, signals, history or engineering properties."
             )
         if formats & {"csv", "loops"}:
             _csv(stage, records, loops, formats)

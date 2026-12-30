@@ -122,6 +122,10 @@ def export(plant, extras=None, *, shapes=None, require_artwork=False):
     width = extras.get("textWidth", 1)
     if not _finite(width) or width <= 0:
         raise ValueError("Expected a positive text width factor")
+    if "signalDash" in extras:
+        dash = extras["signalDash"]
+        if not _pair(dash) or min(dash) <= 0 or not _finite(sum(dash)):
+            raise ValueError("Expected positive signal dash and gap lengths")
     for x, y, h, _, angle in extras.get("texts", []):
         if not all(map(_finite, (x, y, h, angle))) or h <= 0:
             raise ValueError("Invalid text placement")
@@ -230,7 +234,8 @@ def _write(source, shapes, extras, require_artwork=False):
         return path([(x + u, y + v) for u, v in points])
 
     if modern:
-        doc.linetypes.add("SIGNAL_DASH", pattern=[size * 1.5, size, -size * 0.5])
+        dash, gap = extras.get("signalDash", (size, size * 0.5))
+        doc.linetypes.add("SIGNAL_DASH", pattern=[dash + gap, dash, -gap])
     for uid, part in drawing.parts.items():
         obj = drawing.plant["objects"][uid]
         kind = obj["kind"]

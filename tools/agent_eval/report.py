@@ -112,7 +112,16 @@ def row(path, rerun, assembly=False):
             from assembly import checker, later, models
             from assembly_check import check as verify_output
 
-            expected_checker = checker()
+            styled = (folder.parent / "styled").exists()
+            expected_checker = checker(styled)
+            if styled:
+                from style import audit
+
+                def verify_output(model, path):
+                    issues = audit(model, path)["issues"]
+                    if issues:
+                        raise ValueError(issues)
+
             inputs = models(pair)
             unseen = later(pair)
         else:

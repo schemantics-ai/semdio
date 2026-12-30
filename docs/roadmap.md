@@ -48,7 +48,9 @@ DXF records after edits. Test labels separately from pixels.
 The [published DEXPI comparison](reference-visual.md) reached 99.9977% full-sheet
 F1 at one pixel and 99.9802% exact foreground F1 on one development sheet.
 The XML renderer preserved the two edited labels without changing other areas.
-Both images use the same font for scoring.
+Both images use the same font for scoring. A separate [DXF style check](style-visual.md)
+compares a complete synthetic model to independently authored geometry.
+It checks the whole sheet, six regions and the changed pixels after edits.
 
 A broader release needs independent reference drawings with dense text,
 leaders, styles and mixed symbol families. Freeze the input before scoring.
@@ -65,8 +67,9 @@ The current external probes cover a synthetic QCAD exchange and selected
 DEXPI and Proteus files. The [independent reader](../tools/check_reader.py)
 checks the piping graph in both standalone XML projections after edits. The [loop probe](loop-exchange.md) also
 checks standalone DEXPI instrument memberships after external edits.
-An independent native edit in a plant design tool
-and strict Proteus schema validation remain open.
+The [Proteus 4.1 probe](proteus-schema.md) checks 144 revisions against
+two strict validators and two readers. Native edits inside a plant design
+tool and strict validation of the 4.1.1 and 4.2 profiles remain open.
 
 ## 5. Developer and agent experience
 
@@ -80,11 +83,12 @@ The [agent experiment](agent-evaluation.md) reports results separately for each 
 Target at least 30% less time and estimated model cost, at most three shell
 commands for the standard path, and equal or better output quality. Use
 matched model settings, report individual runs and include failures.
-Three synthetic assembly pairs met this target with observed cache use
-(56.3% less time, 34.1% lower estimated cost, two commands). With caching
-removed from the estimate, savings fell to 13.1%. Text width and dash
-spacing varied. Recheck on unfamiliar symbols and follow-up edits with
-stricter style checks before generalizing.
+In the [style-controlled follow-up](agent-style.md), three synthetic
+assembly pairs passed in two or three shell commands. Median time fell
+61.4% and estimated cost fell 36.2% with observed caching. The uncached
+estimate fell 33.4% overall but only 10.1% for one pair. Reuse was 7.7%
+slower. Broader checks on unfamiliar drawings and first-time installation
+remain open.
 
 ## Reproduce the loop and annotation checkpoint
 
@@ -103,11 +107,11 @@ python tools/faults.py --models 3334
 
 | Check | Local observation | Scope |
 | --- | --- | --- |
-| Python core | 1,700 of 1,700 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
+| Python core | 1,702 of 1,702 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
 | Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. 2,520 sequences include a drive, loop edits and a route label. |
 | Invalid models | Both engines rejected 126,692 mutations and accepted 3,334 controls | 38 mutation types per control. |
 | Visual agreement | Nine synthetic revisions scored 1.000 outline F1. [Two QCAD revisions](visual-evidence.md) also passed glyph checks. | Four pixels per unit and one pixel of tolerance along each axis. No scan recognition score. |
-| File exchange | [QCAD, DEXPI schema and pyDEXPI checks](interop-preview.md) passed across a transfer example and 96 external XML edits | Proteus schema compilation is unresolved. |
+| File exchange | [QCAD, DEXPI schema and pyDEXPI checks](interop-preview.md) passed across a transfer example and 96 external XML edits | See the separate [Proteus 4.1 results](proteus-schema.md). |
 | Developer workflow | Three commands completed in a fresh virtual environment | Requires an existing checkout, uv and structured input. See [matched agent runs](agent-evaluation.md) for time, cost and quality. |
 
 These measurements are a baseline. Expand the set of reference drawings

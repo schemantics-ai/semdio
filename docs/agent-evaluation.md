@@ -1,5 +1,8 @@
 # Agent rendering experiment
 
+See the [follow-up study](agent-style.md) for exact lettering widths, signal
+patterns, matched pixels and six fresh timed sessions.
+
 ## Dimensioned control assemblies
 
 **The three assembly pairs cleared both targets under the observed cache

@@ -117,11 +117,62 @@ class Interop(unittest.TestCase):
         with self.assertRaises(ValueError):
             retag_xml(raw.replace(b'String="T1"', b'String="T3"'), "t", "T1", "T2")
 
+    def test_proteus_41_profile(self):
+        path = self.folder / "drawing.proteus.xml"
+        with self.assertRaisesRegex(ValueError, "Unsupported Proteus version"):
+            export_drawing(
+                self.drawing, self.folder, formats="proteus", proteus_version="4.2"
+            )
+        self.assertFalse(path.exists())
+        report = export_drawing(
+            self.drawing, self.folder, formats="proteus", proteus_version="4.1"
+        )
+        self.assertTrue(
+            any("Proteus 4.1 subset" in item for item in report["limitations"])
+        )
+        index = inspect_xml(path)
+        self.assertEqual(index["profile"], "Proteus 4.1")
+        self.assertFalse(index["issues"])
+        self.assertEqual(len(index["segments"]), 2)
+        raw = path.read_bytes()
+        valve = next(k for k, row in index["objects"].items() if row["tag"] == "HV-103")
+        edited = retag_xml(raw, valve, "HV-103", "HV-203")
+        self.assertEqual(retag_xml(edited, valve, "HV-203", "HV-103"), raw)
+        self.assertEqual(
+            ET.fromstring(edited).find("PlantInformation").get("SchemaVersion"), "4.1"
+        )
+
+    def test_component_and_line_bindings(self):
+        for role, field in (
+            ("PipingComponent", "PipingComponentName"),
+            ("PipingNetworkSystem", "LineNumber"),
+        ):
+            with self.subTest(role=role):
+                raw = f"""<PlantModel><PlantInformation SchemaVersion="4.1"/>
+                <{role} ID="p" TagName="A10"><GenericAttributes>
+                <GenericAttribute Name="{field}AssignmentClass" Value="A10"/>
+                </GenericAttributes></{role}>
+                <Text String="A10"><TextStringFormatSpecification>
+                <ObjectAttributesReference ItemID="p" DependantAttribute="{field}"/>
+                </TextStringFormatSpecification></Text>
+                <Text String="A10"/></PlantModel>""".encode()
+                edited = retag_xml(raw, "p", "A10", "B&3")
+                self.assertEqual(edited, raw.replace(b"A10", b"B&amp;3", 3))
+                self.assertEqual(retag_xml(edited, "p", "B&3", "A10"), raw)
+                with self.assertRaisesRegex(ValueError, "Conflicting bound field"):
+                    retag_xml(
+                        raw.replace(b'TagName="A10"', b'TagName="A09"'),
+                        "p",
+                        "A10",
+                        "A20",
+                    )
+
     def test_proteus(self):
         report = export_drawing(self.drawing, self.folder, formats="proteus")
         self.assertEqual(report["files"], ["drawing.proteus.xml"])
         p = self.folder / report["files"][0]
         index = inspect_xml(p)
+        self.assertEqual(index["profile"], "Proteus 4.1.1")
         self.assertFalse(index["issues"])
         a, b = sorted(
             index["segments"],
