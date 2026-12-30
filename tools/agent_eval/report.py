@@ -52,7 +52,7 @@ def revision(crest):
     return d.plant
 
 
-def replay(folder, model, verify_output):
+def replay(folder, model, verify_output, command=("./py", "solution.py")):
     times = []
     with TemporaryDirectory(dir=folder) as tmp:
         source = Path(tmp) / "reuse.json"
@@ -61,7 +61,7 @@ def replay(folder, model, verify_output):
             output = Path(tmp) / f"reuse{i}.dxf"
             start = time.monotonic()
             subprocess.run(
-                ["./py", "solution.py", str(source), str(output)],
+                [*command, str(source), str(output)],
                 cwd=folder,
                 check=True,
                 timeout=15,

@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from cold import rubric, sheets
+from cold import options, rubric, sheets
 from report import replay
 
 
@@ -27,7 +27,7 @@ def verify(model, path):
         )
 
 
-def trial(folder, reviewed):
+def trial(folder, reviewed, declarative=False):
     events = [
         json.loads(s) for s in folder.with_suffix(".jsonl").read_text().splitlines()
     ]
@@ -61,7 +61,11 @@ def trial(folder, reviewed):
             assert json.loads((folder / f"{name}.json").read_text()) == model
             verify(model, folder / f"{name}.dxf")
         if reviewed:
-            ms = replay(folder, heldout, verify)
+            ms = (
+                replay(folder, heldout, verify, ("./render",))
+                if declarative
+                else replay(folder, heldout, verify)
+            )
     except (OSError, ValueError, AssertionError, subprocess.SubprocessError) as error:
         status = "failed " + type(error).__name__
     return {
@@ -92,12 +96,15 @@ if __name__ == "__main__":
         action="store_true",
         help="Execute generated code locally after review",
     )
-    parser.add_argument("--quick", action="store_true")
-    args = parser.parse_args()
+    args, pairs = options(parser)
     rows = [
-        trial(args.folder.resolve() / f"{arm}{n}", args.replay_reviewed)
+        trial(
+            args.folder.resolve() / f"{arm}{n}",
+            args.replay_reviewed,
+            args.declarative or args.guide,
+        )
         for arm in "AC"
-        for n in ((7, 8, 9) if args.quick else (4, 5, 6))
+        for n in pairs
     ]
     writer = csv.DictWriter(sys.stdout, fieldnames=rows[0])
     writer.writeheader()

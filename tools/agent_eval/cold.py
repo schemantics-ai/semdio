@@ -55,7 +55,19 @@ def cache(dest):
                 shutil.copytree(base / archive, dest / archive, dirs_exist_ok=True)
 
 
-def prepare(folder, arm, pair, quick=False):
+def options(parser):
+    mode = parser.add_mutually_exclusive_group()
+    for flag in ("quick", "declarative", "guide"):
+        mode.add_argument("--" + flag, action="store_true")
+    args = parser.parse_args()
+    if args.guide:
+        return args, (14, 15, 16)
+    if args.declarative:
+        return args, (11, 12, 13)
+    return args, (7, 8, 9) if args.quick else (4, 5, 6)
+
+
+def prepare(folder, arm, pair, quick=False, declarative=False, guide=False):
     folder.mkdir(parents=True)
     cache(folder / ".cache")
     package = "ezdxf==1.4.5"
@@ -84,6 +96,15 @@ def prepare(folder, arm, pair, quick=False):
         "./py has ezdxf. Aim for <=3 shell calls.",
         "Aim for <=3 shell calls." if quick else "Aim for <=4 shell calls.",
     )
+    if declarative:
+        task = task.replace(
+            "Write a reusable Python renderer solution.py, run ./py solution.py",
+            "Make a reusable executable ./render (shell or Python), run ./render",
+        )
+        if arm == "C":
+            extra = "Use Semdio experiments/dxf_export.py with --symbols (see experiments/QUICKSTART.md)."
+    if guide:
+        extra += "\n" + (ROOT / "experiments/AGENT.md").read_text()
     return (
         task.split("Custom vane")[0]
         + NEW
@@ -97,15 +118,21 @@ def prepare(folder, arm, pair, quick=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--quick", action="store_true")
-    args = parser.parse_args()
+    args, pairs = options(parser)
     root = args.folder.resolve()
     root.mkdir(parents=True)
     sessions = {}
-    for pair in (7, 8, 9) if args.quick else (4, 5, 6):
+    for pair in pairs:
         for arm in "CA" if pair % 2 == 0 else "AC":
             folder = root / f"{arm}{pair}"
-            sessions[folder] = prepare(folder, arm, pair, args.quick)
+            sessions[folder] = prepare(
+                folder,
+                arm,
+                pair,
+                args.quick or args.declarative or args.guide,
+                args.declarative or args.guide,
+                args.guide,
+            )
     with ThreadPoolExecutor(6) as pool:
         jobs = [pool.submit(launch, path, prompt) for path, prompt in sessions.items()]
         for job in jobs:
