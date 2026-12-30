@@ -69,6 +69,8 @@ all endpoint IDs stayed the same. Show the before and after tags.
 
 ## Quick start
 
+These commands install the public alpha. For Python batch edits, file exchange or the offline viewer, see [which build to use](docs/api-status.md).
+
 ```sh
 python -m pip install semdio==0.1.0a1
 ```
@@ -207,11 +209,13 @@ These workflows are local prototypes. The public alpha supports Semdio JSON and 
 </details>
 
 <details>
-<summary>Build the RC.3 candidate from source</summary>
+<summary>Try the development APIs from source</summary>
 
-The registry links above point to the published alpha. Run `python -m pip install "./python[exchange]"` from this checkout to try the candidate. Start with [batch editing and optional Rust acceleration](docs/batch.md), the [pilot protocol](docs/pilot.md) or the [two-sheet example](examples/pilot.py).
+Use a fresh environment and run `python -m pip install "./python[exchange]"` from this checkout. Record your commit with `git rev-parse HEAD` because several revisions share the RC.3 version number. Start with [batch editing and optional Rust acceleration](docs/batch.md), the [pilot protocol](docs/pilot.md) or the [two-sheet example](examples/pilot.py).
 
 Python supports [review and handoff](docs/review.md), [recovery](docs/recovery.md), [adjacency tracing](docs/trace.md) and [drawing exchange](docs/exchange.md). See the limits on [DXF change proposals](docs/cad_review.md) and [XML diagnostics](docs/dexpi_review.md). Rust compares revisions by stable ID.
+
+The [detailed renderer](docs/shared-renderer.md) and [read-only viewer](docs/viewer.md) run from `experiments/` in the checkout.
 
 </details>
 

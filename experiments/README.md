@@ -104,7 +104,31 @@ A missing field, conflicting assignment or different text fails the import.
 Omit `assignments` to infer matches from exact text and proximity. Review
 the result, especially repeated values. Equal distances to different owners
 leave the text unbound. Captions and independent arrows stay on the sheet.
-The older `bind_labels` helper keeps links in memory only.
+### Check standalone tags after an edit
+
+Use `bind_labels` before editing when a sheet has a separate list of text
+annotations. The returned function keeps the association in memory.
+
+```python
+from label_links import bind_labels
+
+update = bind_labels(drawing, extras)
+revision, _ = drawing.edit("rename", "v", "HV-202")
+issues = []
+revised_extras = update(revision, unresolved=issues)
+if issues:
+    raise ValueError(issues)  # review before issuing the revision
+export(revision, revised_extras).saveas("revised.dxf")
+```
+
+For a part without display fields, a single exact standalone tag can follow
+its owner when the owner is unique and the annotation is within 75% of the
+larger symbol dimension. This proximity rule cannot establish engineering
+intent. On rename, inspect the original text indices in `candidates` for
+missing, hidden, distant or ambiguous matches. These rows stay unchanged.
+A tag embedded in a sentence or split over multiple rows requires separate
+review. A hidden DXF TAG attribute alone cannot prove that the visible
+drawing changed. Preserve the source model and its matching annotations.
 
 The output uses unitless sheet coordinates. Call `symbol_sources(drawing)`
 from `semdio_render` to inspect artwork by ID. Pass `require_artwork=True`

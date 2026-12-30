@@ -60,6 +60,24 @@ jobs:
         if: github.event_name != 'pull_request'
         run: PYTHONPATH="python:$RUNNER_TEMP/native" python tools/bench_batch.py --require-native --sizes 1000 --repeat 3
 
+      - name: Exercise offline viewer in Chrome
+        id: viewer
+        if: github.event_name != 'pull_request'
+        env:
+          PYTHONPATH: python:experiments
+        run: |
+          python -m pip install "playwright==1.66.1"
+          python tools/check_viewer.py "$RUNNER_TEMP/viewer" --channel chrome
+
+      - name: Retain synthetic viewer screenshots on failure
+        if: failure() && steps.viewer.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: viewer-screenshots
+          path: ${{ runner.temp }}/viewer/*.png
+          if-no-files-found: ignore
+          retention-days: 7
+
   windows-files:
     if: github.event_name == 'pull_request'
     runs-on: windows-latest

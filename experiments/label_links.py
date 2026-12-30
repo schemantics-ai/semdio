@@ -1,5 +1,6 @@
 """Attach nearby field annotations to stable object IDs before editing."""
 
+from collections import Counter, defaultdict
 from copy import deepcopy
 from math import hypot
 
@@ -15,19 +16,41 @@ def _validated(source):
 def bind_labels(plant, extras):
     """Return a function taking a revision and returning a fresh extras dict.
 
-    Bind only exact displayFields within 3/4 of the larger symbol dimension.
+    Bind exact displayFields within 3/4 of the larger symbol dimension.
     Assign closest candidates first. Equal distances to different owners are
     ambiguous, so leave that text on the sheet. Keep sheet-axis offsets, height
     and angle. Removed fields disappear, new ones use the exporter's defaults.
+    For parts without fields, bind only a unique, nearby, exact standalone
+    tag with one possible owner. Never infer a link for a hidden or temporary
+    tag. Call update(revision, unresolved=issues) with an empty list to collect
+    renamed tags that could not be linked, with original text indices.
     Use the original annotations and model together, before the first edit.
     """
     original = _validated(plant)
     snapshot = deepcopy(extras)
     links = _match(original, snapshot)
 
-    def update(current_plant):
+    pending = _standalone_tags(original, snapshot, links)
+
+    def update(current_plant, *, unresolved=None):
         current = _validated(current_plant)
         result = deepcopy(snapshot)
+        if unresolved is not None:
+            for uid, (before, reason, indices) in pending.items():
+                part = current.parts.get(uid)
+                if not part or part["tag"] == before:
+                    continue
+                if not indices and (part.get("showTag") or part.get("displayFields")):
+                    continue
+                unresolved.append(
+                    {
+                        "id": uid,
+                        "before": before,
+                        "after": part["tag"],
+                        "reason": reason,
+                        "candidates": list(indices),
+                    }
+                )
         if not links:
             return result
         texts = []
@@ -36,14 +59,60 @@ def bind_labels(plant, extras):
                 texts.append(row)
                 continue
             uid, j, dx, dy = links[i]
-            fields = current.parts.get(uid, {}).get("displayFields", [])
-            if j < len(fields) and fields[j]:
+            part = current.parts.get(uid, {})
+            fields = part.get("displayFields", [])
+            value = (
+                part.get("tag")
+                if j is None
+                else (fields[j] if j < len(fields) else None)
+            )
+            if value:
                 x, y = current.position(uid)
-                texts.append([x + dx, y + dy, row[2], fields[j], row[4]])
+                texts.append([x + dx, y + dy, row[2], value, row[4]])
         result["texts"] = texts
         return result
 
     return update
+
+
+def _standalone_tags(original, snapshot, links):
+    """Extend field links with standalone tags, preserving questionable text."""
+    rows = snapshot.get("texts", [])
+    indices = defaultdict(list)
+    for i, row in enumerate(rows):
+        if isinstance(row[3], str):
+            indices[row[3]].append(i)
+    claims = Counter(part["tag"] for part in original.groups.values())
+    for part in original.parts.values():
+        claims.update({part["tag"], *part.get("displayFields", [])})
+
+    pending = {}
+    for uid, part in original.parts.items():
+        if part.get("displayFields"):
+            continue
+        tag = part["tag"]
+        matches = indices.get(tag, [])
+        if (
+            "displayFields" in part
+            or part.get("showTag") is False
+            or tag.startswith(("TMP-", "?"))
+        ):
+            reason = "hidden"
+        elif not matches:
+            reason = "missing"
+        elif len(matches) != 1 or claims[tag] != 1 or matches[0] in links:
+            reason = "ambiguous"
+        else:
+            i = matches[0]
+            x, y = original.position(uid)
+            dx, dy = rows[i][0] - x, rows[i][1] - y
+            radius = 0.75 * max(part.get("width", 16), part.get("height", 16))
+            if hypot(dx, dy) <= radius:
+                links[i] = (uid, None, dx, dy)
+                continue
+            reason = "far"
+        pending[uid] = (tag, reason, matches)
+    return pending
 
 
 def _match(original, snapshot):
