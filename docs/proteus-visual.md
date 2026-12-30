@@ -11,8 +11,8 @@ These are four designs. Two exports of C01 share a design. The three AVV
 images include editor controls, sidebars and a black viewport at undocumented
 zoom levels. The probe renders those XML files but cannot score them as
 full pages. The five HEX images are 6000 × 4237 page rasters. They were
-used for diagnosis and profile selection, so a new set is needed to
-measure generalization.
+used to diagnose errors and select the fallback font. The separate
+component cases below measure performance on new inputs.
 
 ## Measurements
 
@@ -24,22 +24,32 @@ The optional plot setting uses a left baseline, Arial Narrow and 80% of
 the declared height. These are approximations to the observed output.
 The exact source fonts and plotting software are unknown.
 
+Plot text uses 90% horizontal scale for the Intergraph ISO fallback.
+The renderer preserves ordered rows including blank lines. The plot
+profile places the first baseline at the insertion point and spaces the
+rows by 80% of the rendered font size. Without these changes, the C03
+safety valve tag, pressure and diameter appeared as one long line.
+Plot F1 rose from 89.40% to 93.41% for C03 and from 94.51% to 96.36%
+at the five-file median. All five plot scores improved. Default F1
+decreased slightly on both C01 exports (83.98% to 83.96% and 83.95% to
+83.94%) after restoring line breaks.
+
 | Export | Default F1 | Plot F1 | Plot exact F1 | Process F1, default → plot |
 | --- | ---: | ---: | ---: | ---: |
-| C01 HEX EX02 | 83.98% | 94.51% | 75.72% | 80.11% → 91.60% |
-| C01 HEX EX03 | 83.95% | 94.93% | 81.49% | 79.24% → 91.70% |
-| C02 HEX EX02 | 83.81% | 95.13% | 81.76% | 78.02% → 92.20% |
-| C03 HEX EX02 | 73.52% | 89.40% | 69.57% | No separate frame |
-| C04 HEX EX02 | 78.25% | 93.88% | 82.66% | No separate frame |
+| C01V01-HEX.EX02 | 83.96% | 96.10% | 76.84% | 80.06% → 95.41% |
+| C01V01-HEX.EX03 | 83.94% | 96.50% | 82.77% | 79.22% → 94.44% |
+| C02V01-HEX.EX02 | 83.84% | 96.59% | 83.09% | 78.15% → 94.52% |
+| C03V01-HEX.EX02 | 73.88% | 93.41% | 72.17% | 73.88% → 93.41% |
+| C04V01-HEX.EX02 | 78.25% | 96.36% | 84.77% | 77.62% → 96.24% |
 
 The [probe](../tools/check_proteus_visual.py) compares foreground pixels
 using the same threshold and one-pixel neighborhood as the
 [DEXPI 2.0.1 probe](reference-visual.md). It uses the published page width,
-clips the fractional final row, and does no image registration. For framed
-sheets the fixed process crop runs from (400, 400) to (5500, 2760) pixels,
+clips the fractional final row, and does no image registration. On every
+scored file the fixed process crop runs from (400, 400) to (5500, 2760) pixels,
 excluding the outer frame and bottom tables. It also checks that both
-profiles emit the same text inventory. This does not verify that every
-source label was recovered. None of the five pages reaches 99%. The
+profiles emit the XML source inventory including repeated labels and
+line breaks (1,405 labels). This checks content independently of location. None of the five pages reaches 99%. The
 three screenshots remain unscored. These results measure the native XML
 preview and do not quantify Semdio JSON completeness or scan recovery.
 
@@ -48,11 +58,52 @@ preview and do not quantify Semdio JSON completeness or scan recovery.
 For the plot profile, render only the candidate text, then count pixels within
 three pixels of that text in either axis (a 7 × 7 square). Among all missing
 or extra foreground pixels beyond the one-pixel tolerance, the shares in this
-zone were 84.93%, 80.78%, 83.65%, 80.64% and 98.90% in table order.
-This localizes discrepancies without giving any scoring credit. It cannot
-distinguish text errors from nearby lines or detect a missing label as text
-when no candidate glyphs were drawn. C03 still has 1,472 unmatched pixels
-outside the zone. Audit symbol paths alongside fonts and placement.
+zone were 81.64%, 74.78%, 77.18%, 89.47% and 94.04% in table order.
+Proximity does not establish cause. C03 had 492 unmatched pixels outside
+the zone, down from 1,472. The changed layout also changes the zone.
+
+## First use on ten component examples
+
+The [second manifest](../tools/proteus_holdout.json) pins ten HEX export
+pairs from the same public repository. The renderer was frozen at
+`908a9b4` before scoring. A later unit alias fix produced byte-identical
+SVG on these files. These are isolated equipment, instrumentation and
+piping cases from the same exporter family. Several use the same frame.
+They do not represent ten independent industrial plants.
+
+| Export | Default F1 | Plot F1 | Plot exact F1 | Process F1, default → plot |
+| --- | ---: | ---: | ---: | ---: |
+| E01V01-HEX.EX02 | 85.47% | 94.78% | 75.22% | 85.47% → 94.78% |
+| E02V01-HEX.EX02 | 60.58% | 94.79% | 63.89% | 60.58% → 94.79% |
+| I01V02-HEX.EX03 | 89.77% | 99.59% | 83.18% | 89.77% → 99.59% |
+| I02V01-HEX.EX03 | 96.12% | 97.07% | 90.11% | 89.24% → 95.30% |
+| I03V01-HEX.EX03 | 96.10% | 97.06% | 89.85% | 89.17% → 95.19% |
+| I04V01-HEX.EX05 | 95.95% | 97.04% | 89.93% | 82.23% → 93.80% |
+| I09V02-HEX.EX03 | 96.14% | 97.19% | 89.98% | 88.73% → 99.44% |
+| I11V01-HEX.EX03 | 96.25% | 97.16% | 90.09% | 90.11% → 98.99% |
+| I12V01-HEX.EX03 | 96.07% | 97.00% | 89.95% | 80.71% → 89.54% |
+| P01V01-HEX.EX03 | 77.90% | 95.42% | 83.35% | 77.90% → 95.42% |
+
+Median whole-sheet F1 was 97.05% with plot text and 96.01% with default
+text. The same process window used on C01 and C02 was also applied after
+the first whole-page evaluation. On six instrument pages the process
+window contains just 1.4% to 3.1% of the reference ink. Across ten cases
+the process median was 95.25% with plot text and 87.10% with default text.
+Only I01 cleared 99% on both checks. All 301 source labels matched in
+both profiles. Further tuning on these examples requires fresh holdouts.
+
+## Visible edits on a different XML version
+
+The [edit probe](../tools/check_proteus_edits.py) uses the public
+[4.1.1 training files](interop.md#reproduce-the-comparison) and eight pixels per mm.
+In the earlier build, `Units="m"` took the millimetre path and all 94
+strokes in C02 became 80 mm wide. Foreground covered 77.28% of the sheet.
+Changing the column tag altered zero pixels. With metre handling the
+foreground occupies 0.94%. The two C02 label windows now change by 270
+and 293 pixels. C01 changes by 1,104 and 453 pixels. Both edits preserve
+every pixel outside the two windows, change only the expected SVG text
+and reverse to the original XML bytes. C03 is a density check only.
+These are edit consistency checks without independent target images.
 
 ## Reproduce
 
@@ -67,6 +118,16 @@ exiting unsuccessfully when any page is missing a score or below target.
 fonts=/System/Library/Fonts/Supplemental
 PYTHONPATH=python python tools/check_proteus_visual.py out/public-images \
   "$fonts/Arial.ttf" "$fonts/Arial Narrow.ttf" out/plots --require
+```
+
+For the ten equipment, instrumentation and piping cases, supply a folder
+containing the second manifest's files and add `--holdout`. Use a fresh
+output directory. To check the separate 4.1.1 edit fixtures and the
+one-pixel scoring implementation:
+
+```sh
+PYTHONPATH=python python tools/check_proteus_edits.py out/interop "$fonts/Arial.ttf" out/edits
+PYTHONPATH=python:tools python -m unittest tools.test_visual_scoring
 ```
 
 Use the default for files with trustworthy alignment fields. For plots

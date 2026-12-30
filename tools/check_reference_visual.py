@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 import resvg_py
-from PIL import Image, ImageFilter
+from PIL import Image
 from semdio.native_xml import retag_xml
 from semdio.xml_graphics import render_svg
 
@@ -66,12 +66,14 @@ def ink(image, blue=False):
 
 
 def near(mask):
-    return (
-        np.asarray(
-            Image.fromarray(mask.astype(np.uint8)).filter(ImageFilter.MaxFilter(3))
-        )
-        != 0
-    )
+    """One pixel of Chebyshev tolerance, clipped at all four image edges."""
+    rows = mask.copy()
+    rows[1:] |= mask[:-1]
+    rows[:-1] |= mask[1:]
+    result = rows.copy()
+    result[:, 1:] |= rows[:, :-1]
+    result[:, :-1] |= rows[:, 1:]
+    return result
 
 
 def score(ref, test):

@@ -89,7 +89,11 @@ def _render(root, *, proteus_text="declared"):
     legacy = preview or _profile(root).startswith("Proteus")
     if proteus_text != "declared" and (not legacy or proteus_text != "plot"):
         raise ValueError("Expected declared text or a Proteus plot")
-    mm = 0.001 if legacy and info[0].get("Units") == "Metre" else 1
+    mm = (
+        0.001
+        if legacy and info[0].get("Units", "").strip() in ("m", "Metre", "Meter")
+        else 1
+    )
     ids, _ = _index(root, legacy)
     catalog = {
         a.get("ComponentName"): a
@@ -105,8 +109,8 @@ def _render(root, *, proteus_text="declared"):
             pts = [_xy(p) for p in root.iter() if p.tag in ("Coordinate", "Location")]
             if not pts:
                 raise ValueError("No embedded drawing geometry")
-            x0, y0 = (min(v) - 20 for v in zip(*pts))
-            x1, y1 = (max(v) + 20 for v in zip(*pts))
+            x0, y0 = (min(v) - 20 * mm for v in zip(*pts))
+            x1, y1 = (max(v) + 20 * mm for v in zip(*pts))
             warnings.append("No sheet extent. Bounds estimated from positions.")
         else:
             x0, y0 = _xy(lo)
@@ -282,7 +286,7 @@ def _render(root, *, proteus_text="declared"):
             return
         if kind == "Text":
             x, y = _position(el)
-            size = _num(el.get("Height", _value(el, "Size", "3")))
+            size = _num(el.get("Height", _value(el, "Size", str(3 * mm))))
             angle = _num(el.get("TextAngle", _value(el, "Rotation")))
             align = _data(el, "Alignment")
             just = (
@@ -352,14 +356,20 @@ def _render(root, *, proteus_text="declared"):
         ):
             x, y = _position(el)
             ET.SubElement(
-                group, "circle", cx=str(x), cy=str(y), r="2", fill="#34383e", **attrs
+                group,
+                "circle",
+                cx=str(x),
+                cy=str(y),
+                r=str(2 * mm),
+                fill="#34383e",
+                **attrs,
             )
             ET.SubElement(
                 group,
                 "text",
-                transform=f"translate({x} {y + 5}) scale(1 -1)",
+                transform=f"translate({x} {y + 5 * mm}) scale(1 -1)",
                 fill="#34383e",
-                **{"font-size": "5"},
+                **{"font-size": str(5 * mm)},
                 **attrs,
             ).text = el.get("TagName")
         for child in el if legacy else el.findall("Components/Object"):

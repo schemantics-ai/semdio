@@ -79,3 +79,19 @@ class Preview(unittest.TestCase):
                 0
             ],
         )
+
+    def test_metre_alias_and_default_dimensions(self):
+        for schema in (b"4.0.1", b"4.1", b"4.1.1"):
+            raw = SHEET.replace(b"4.0.1", schema).replace(b' Height=".005"', b"")
+            for unit in (b"m", b"Meter"):
+                svg = render_svg(raw.replace(b"Metre", unit))[0]
+                self.assertEqual(svg, render_svg(raw)[0])
+                self.assertEqual(
+                    ET.fromstring(svg).find(".//{*}text").get("font-size"), "0.003"
+                )
+        marker = b"""<PlantModel><PlantInformation Units="m" SchemaVersion="4.1.1"/>
+        <Equipment ID="p" TagName="P1"><Position><Location X=".1" Y=".1"/></Position></Equipment></PlantModel>"""
+        root = ET.fromstring(render_svg(marker)[0])
+        self.assertAlmostEqual(float(root.get("viewBox").split()[2]), 0.04)
+        self.assertEqual(root.find(".//{*}circle").get("r"), "0.002")
+        self.assertEqual(root.find(".//{*}text").get("font-size"), "0.005")

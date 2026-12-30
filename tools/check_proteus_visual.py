@@ -1,16 +1,25 @@
-"""Score complete page rasters from DEXPI's C01-C04 legacy export pairs."""
+"""Score complete page rasters from DEXPI's public legacy export pairs."""
 
 import argparse
 import json
+from collections import Counter
 from io import BytesIO
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 import numpy as np
 import resvg_py
-from check_reference_visual import ink, near, pinned, score, strings
+from check_reference_visual import ink, near, pinned, score
 from PIL import Image
 from semdio.xml_graphics import render_svg
+
+
+def strings(svg):
+    """Count the full ordered row sequence of each label, including blank rows."""
+    return Counter(
+        tuple(span.text or "" for span in text) if len(text) else (text.text or "",)
+        for text in ET.fromstring(svg).iterfind(".//{*}text")
+    )
 
 
 def raster(svg, font):
@@ -50,13 +59,20 @@ def measure(source, folder, fonts):
     stem = source.stem
     xml = source.read_bytes()
     ref = Image.open(source.with_suffix(".png"))
+    source_labels = Counter(
+        tuple(t.get("String", "").replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+        for t in ET.fromstring(xml).iter("Text")
+    )
     result = {"size": ref.size}
     for mode, font in fonts.items():
         svg, warnings = render_svg(xml, proteus_text=mode)
         if warnings != ["Proteus 4.0.1 graphics only"]:
             raise ValueError((stem, warnings))
         (folder / f"{stem}-{mode}.svg").write_text(svg, encoding="utf-8")
-        result[mode] = {"labels": sum(strings(svg).values())}
+        labels = strings(svg)
+        if labels != source_labels:
+            raise ValueError(f"{stem} dropped or altered a label in {mode}")
+        result[mode] = {"labels": labels.total()}
         if "-AVV." in stem:
             if ref.size != (1348, 1050):
                 raise ValueError("Unexpected AVV screenshot")
@@ -69,18 +85,12 @@ def measure(source, folder, fonts):
         im = raster(svg, font)
         im.save(folder / f"{stem}-{mode}.png")
         for region, box in [("sheet", None), ("process", (400, 400, 5500, 2760))]:
-            if region == "process" and not stem.startswith(("C01", "C02")):
-                continue
             a, b = ref.convert("RGB"), im
             if box:
                 a, b = a.crop(box), b.crop(box)
             result[mode][region] = score(ink(a), ink(b))
         if mode == "plot":
             result["errors"] = error_locations(svg, font, ref, im)
-    if strings((folder / f"{stem}-declared.svg").read_text()) != strings(
-        (folder / f"{stem}-plot.svg").read_text()
-    ):
-        raise ValueError("Plot profile changed the text inventory")
     return result
 
 
@@ -89,8 +99,14 @@ def main():
     for arg in ("inputs", "arial", "narrow", "out"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--require", action="store_true")
+    parser.add_argument(
+        "--holdout",
+        action="store_true",
+        help="Use the ten frozen equipment, instrument and pipe cases.",
+    )
     args = parser.parse_args()
-    manifest = json.loads(Path(__file__).with_name("proteus_images.json").read_text())
+    suite = "proteus_holdout.json" if args.holdout else "proteus_images.json"
+    manifest = json.loads(Path(__file__).with_name(suite).read_text())
     for name, _, digest in manifest:
         pinned(args.inputs / name, digest)
     pinned(
@@ -112,7 +128,7 @@ def main():
             results[name] = row
     (args.out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
     if args.require and (
-        len(results) != 8
+        len(results) != (10 if args.holdout else 8)
         or any(
             "unscored" in r
             or any(v["f1"] < 0.99 for k, v in r["plot"].items() if k != "labels")

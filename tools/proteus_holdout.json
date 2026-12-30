@@ -1,0 +1,102 @@
+[
+  [
+    "E01V01-HEX.EX02.xml",
+    "dexpi 1.2/example pids/E01 Tank/E01V01-HEX.EX02.xml",
+    "9e355733bf89769a33602143c48e2ad3d28a465ce4ecb04454521e32c09c91eb"
+  ],
+  [
+    "E01V01-HEX.EX02.png",
+    "dexpi 1.2/example pids/E01 Tank/E01V01-HEX.EX02.png",
+    "b2d125a6261f5f660a4c679dd62e44f0e81f13965b8f07390f5c990013816fc0"
+  ],
+  [
+    "E02V01-HEX.EX02.xml",
+    "dexpi 1.2/example pids/E02 Tank with Nozzles/E02V01-HEX.EX02.xml",
+    "fc461f3d32a47880c63bdc07f3f757a15f04977c39b6fd57fa4953003ef4369c"
+  ],
+  [
+    "E02V01-HEX.EX02.png",
+    "dexpi 1.2/example pids/E02 Tank with Nozzles/E02V01-HEX.EX02.png",
+    "31ed1ba35ad71f36160aa07a00810ee8622c836f3ffdd22cd3e44ff3c23c38bf"
+  ],
+  [
+    "I01V02-HEX.EX03.xml",
+    "dexpi 1.2/example pids/I01 Measurement/I01V02-HEX.EX03.xml",
+    "9e59fde2164445ec116e84b5c298b6b389e4661205f4e7d0b5df2f99faeedeb3"
+  ],
+  [
+    "I01V02-HEX.EX03.png",
+    "dexpi 1.2/example pids/I01 Measurement/I01V02-HEX.EX03.png",
+    "46539c8fa49a021105b54c2ed07f58dcd18d8c4fa4cf323f2b77f11c30dd2749"
+  ],
+  [
+    "I02V01-HEX.EX03.xml",
+    "dexpi 1.2/example pids/I02 Control/I02V01-HEX.EX03.xml",
+    "2d8fd8ac06aa928e62f48085dd3b866fbe9374ce87d781efa6a8a172f2d28509"
+  ],
+  [
+    "I02V01-HEX.EX03.png",
+    "dexpi 1.2/example pids/I02 Control/I02V01-HEX.EX03.png",
+    "db2446f4c9350eeee9455da9f7c4a1911960eaf9dd33d7f3382e8e53c8dbd77e"
+  ],
+  [
+    "I03V01-HEX.EX03.xml",
+    "dexpi 1.2/example pids/I03 Measurement and Control/I03V01-HEX.EX03.xml",
+    "6e06715bdde1913533232739f97c00f8287b7657168f27fe6157e19c052e16fa"
+  ],
+  [
+    "I03V01-HEX.EX03.png",
+    "dexpi 1.2/example pids/I03 Measurement and Control/I03V01-HEX.EX03.png",
+    "442e8625fd6323cdb337d7e1ebd305dc2fda9ef4c9d6de4bf56c04fb4cf27e99"
+  ],
+  [
+    "I04V01-HEX.EX05.xml",
+    "dexpi 1.2/example pids/I04 Measurement and Control/I04V01-HEX.EX05.xml",
+    "4569007fe810c6fa5e10fc69cae8f981d3e5a6e1138ebba27072b7d639ba78e9"
+  ],
+  [
+    "I04V01-HEX.EX05.png",
+    "dexpi 1.2/example pids/I04 Measurement and Control/I04V01-HEX.EX05.png",
+    "0dc223b9e427eff4d17197e50c22d7c7c51abd89e8aa309b5d6ccb02709931db"
+  ],
+  [
+    "I09V02-HEX.EX03.xml",
+    "dexpi 1.2/example pids/I09 Measurement/I09V02-HEX.EX03.xml",
+    "0e0d94ec020b4084751472f0fe1d71c58c860fe19ff33a09844355f24db37c51"
+  ],
+  [
+    "I09V02-HEX.EX03.png",
+    "dexpi 1.2/example pids/I09 Measurement/I09V02-HEX.EX03.png",
+    "d216e2ece4c32aee27ddd6210ddb7df1598dc27d606c5a7310bd5c50cf2ed5b5"
+  ],
+  [
+    "I11V01-HEX.EX03.xml",
+    "dexpi 1.2/example pids/I11 Measurement/I11V01-HEX.EX03.xml",
+    "bca240740fab07e2a11bbc073e4c57cf837f28a6a94c29ea45f09c791b5fe945"
+  ],
+  [
+    "I11V01-HEX.EX03.png",
+    "dexpi 1.2/example pids/I11 Measurement/I11V01-HEX.EX03.png",
+    "ad1b91d8ec8b2ba86f70c1350ad90dafac30b1ab5d79f261aa5fe349c6bcd4ff"
+  ],
+  [
+    "I12V01-HEX.EX03.xml",
+    "dexpi 1.2/example pids/I12 Control/I12V01-HEX.EX03.xml",
+    "426ce8ae0005dfa20a01343886e0888d525491ece573bfb7e10c7cd6cd28ef24"
+  ],
+  [
+    "I12V01-HEX.EX03.png",
+    "dexpi 1.2/example pids/I12 Control/I12V01-HEX.EX03.png",
+    "30df397c7cf27316193c1d4dae06fd0599d3969c8a2be58be6922e6c69bc1648"
+  ],
+  [
+    "P01V01-HEX.EX03.xml",
+    "dexpi 1.2/example pids/P01 Pipe FromTo Nozzles/P01V01-HEX.EX03.xml",
+    "34b734a4b09714d0e2658fe089b5e253c34b9601510f06a00afa43d8e7bab04b"
+  ],
+  [
+    "P01V01-HEX.EX03.png",
+    "dexpi 1.2/example pids/P01 Pipe FromTo Nozzles/P01V01-HEX.EX03.png",
+    "7b104d42a155e1de022ca49d473ff42deb7c5cbf1b30e1db2be91a16f9a6e289"
+  ]
+]
