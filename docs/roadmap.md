@@ -87,6 +87,9 @@ The current external probes cover a synthetic QCAD exchange and selected
 DEXPI and Proteus files. The [independent reader](../tools/check_reader.py)
 checks the piping graph in both standalone XML projections after edits. The [loop probe](loop-exchange.md) also
 checks standalone DEXPI instrument memberships after external edits.
+The [external batch check](interop-preview.md#editing-after-external-conversion)
+covers 16 edits and 25 labels on three files. It records rewritten IDs,
+original reader errors and graphics warnings separately from topology.
 The [Proteus 4.1 probe](proteus-schema.md) checks 144 revisions against
 two strict validators and two readers. The [QCAD move test](external-edit.md)
 recovered a block translation, propagated it to the nozzle and pipe and

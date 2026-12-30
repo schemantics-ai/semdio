@@ -386,8 +386,62 @@ def _sequence(prefix, number, suffix, expected, replacement):
     return changed[1]
 
 
+_PIPING_NAMES = {
+    "Plant/Piping.OperatedValve": "PipingComponentName",
+    "Plant/Piping.PipingNetworkSystem": "LineNumber",
+}
+_LABEL_FIELDS = {
+    "Plant/Diagram.EquipmentTagNameLabel": "TagName",
+    "Plant/Diagram.EquipmentBarLabel": "TagName",
+    "Plant/Diagram.ValveLabel": "PipingComponentName",
+    "Plant/Diagram.PipingNetworkSystemLabel": "LineNumber",
+}
+
+
+def _literal_label(label, expected, replacement):
+    """Only infer a literal from a typed, uniquely owned label with no binding."""
+    texts = label.findall("Components/Object[@type='Core/Diagram.Text']")
+    dedicated = label.get("type") == "Plant/Diagram.EquipmentTagNameLabel"
+    if dedicated and len(texts) != 1:
+        raise ValueError("Ambiguous label owner")
+    matches = []
+    for text in texts:
+        template = text.find("Components[@property='Template']")
+        if (
+            template is not None
+            and template.find(".//Object[@type='Core/Diagram.AttributeRepresentation']")
+            is not None
+        ):
+            continue  # Explicit references take precedence over group ownership.
+        current = _field(text, "Text")
+        value = current.text if current is not None else None
+        if value != expected:
+            if dedicated:
+                raise ValueError("Stale equipment label")
+            if value and (expected in value or replacement in value):
+                raise ValueError("Compound or conflicting label requires review")
+            continue
+        if template is not None:
+            # pyDEXPI can leave one empty placeholder where the binding was.
+            fragment = template.find(
+                "Object[@type='Core/Diagram.TextTemplate']/Components[@property='Fragments']"
+                "/Object[@type='Core/Diagram.TextTemplateFragment']"
+            )
+            if (
+                len(text.findall("Components[@property='Template']")) != 1
+                or fragment is None
+                or len(list(template.iter())) != 4
+                or (fragment.text or "").strip()
+            ):
+                raise ValueError("Unsupported literal label template")
+        matches.append(current)
+    if len(matches) > 1:
+        raise ValueError("Ambiguous literal label")
+    return matches
+
+
 def retag_xml(raw, object_id, expected, replacement):
-    """Patch equipment tags, Proteus component names or Proteus line numbers and bound labels."""
+    """Patch one supported equipment, component or line name and its bound labels."""
     return retag_many_xml(raw, [(object_id, expected, replacement)])
 
 
@@ -423,23 +477,35 @@ def retag_many_xml(raw, edits):
     if errors:
         raise ValueError(f"Invalid XML field: {errors[0]}")
     # Reserve untouched tags first. Swaps do not need a temporary name.
+    fields = {}
+    for key in targets:
+        obj = objects.get(key)
+        kind = obj.get("type", "") if obj is not None else ""
+        if kind.startswith("Plant/ProcessEquipment."):
+            fields[key] = "TagName"
+        elif kind in _PIPING_NAMES:
+            fields[key] = _PIPING_NAMES[kind]
+        else:
+            raise ValueError("Expected a process equipment ID or supported piping ID")
     occupied = {
-        obj.findtext("Data[@property='TagName']/String")
+        (field, obj.findtext(f"Data[@property='{field}']/String"))
+        for field in set(fields.values())
         for key, obj in objects.items()
         if key not in targets
     }
     changes = {}
     for object_id, (expected, replacement) in targets.items():
-        obj = objects.get(object_id)
-        if obj is None or not obj.get("type", "").startswith("Plant/ProcessEquipment."):
-            raise ValueError("Expected a process equipment ID")
-        tag = _field(obj, "TagName")
+        obj = objects[object_id]
+        field = fields[object_id]
+        tag = _field(obj, field)
         if not expected or tag is None or tag.text != expected:
             raise ValueError("Tag conflict")
-        if replacement in occupied:
+        if (field, replacement) in occupied:
             raise ValueError("Duplicate tag")
-        occupied.add(replacement)
+        occupied.add((field, replacement))
         changes[tag] = replacement
+        if field != "TagName":
+            continue
         parts = [
             _field(obj, "TagName" + key)
             for key in ("Prefix", "SequenceNumber", "Suffix")
@@ -468,20 +534,12 @@ def retag_many_xml(raw, edits):
         if object_id is None:
             continue
         expected, replacement = targets[object_id]
-        for label in group.findall(
-            "Components/Object[@type='Plant/Diagram.EquipmentTagNameLabel']"
-        ):
-            texts = label.findall("Components/Object[@type='Core/Diagram.Text']")
-            if (
-                len(refs) != 1
-                or refs[0].get("objects") != "#" + object_id
-                or len(texts) != 1
-            ):
+        for label in group.findall("Components/Object"):
+            if _LABEL_FIELDS.get(label.get("type")) != fields[object_id]:
+                continue
+            if len(refs) != 1 or refs[0].get("objects") != "#" + object_id:
                 raise ValueError("Ambiguous label owner")
-            if texts[0].find("Components[@property='Template']") is None:
-                current = _field(texts[0], "Text")
-                if current is None or current.text != expected:
-                    raise ValueError("Stale equipment label")
+            for current in _literal_label(label, expected, replacement):
                 changes[current] = replacement
     matched = set()
     for text in root.findall(".//Object[@type='Core/Diagram.Text']"):
@@ -497,18 +555,11 @@ def retag_many_xml(raw, edits):
             attribute = _field(fragment, "AttributeName")
             if attribute is None:
                 raise ValueError("Missing label attribute")
-            if attribute.text not in (
-                "TagName",
-                "TagNameSequenceNumber",
-                "TagNamePrefix",
-                "TagNameSuffix",
-            ):
-                continue
-            if attribute.text in ("TagNamePrefix", "TagNameSuffix"):
+            if attribute.text not in (fields[object_id], "TagNameSequenceNumber"):
                 continue
             current = _field(text, "Text")
             if (
-                attribute.text != "TagName"
+                attribute.text != fields[object_id]
                 or len(fragments) != 1
                 or len(refs) != 1
                 or refs[0].get("objects") != "#" + object_id
@@ -522,7 +573,7 @@ def retag_many_xml(raw, edits):
         if (
             ref not in matched
             and ref.findtext("Data[@property='AttributeName']/String")
-            in ("TagName", "TagNameSequenceNumber")
+            in ("TagName", "TagNameSequenceNumber", "PipingComponentName", "LineNumber")
             and target(ref.findall("References[@property='Object']")) is not None
         ):
             raise ValueError("Unsupported label template")

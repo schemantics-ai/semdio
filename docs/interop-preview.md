@@ -109,3 +109,66 @@ warned that its DEXPI 2 reader deprecates that format. The probe prints that
 warning and fails on any other diagnostic. A separate strict schema check
 with xmlschema 4.3.2 rejected the same candidate under both XSD 1.0 and
 1.1 because of overlapping Symbol declarations. No schema was patched.
+
+## Editing after external conversion
+
+The [external batch probe](../tools/check_external_retag.py) starts from
+the same [three pinned public files](agent-batch-tags.md) and 16 edits as
+the batch benchmark. It gives pyDEXPI 2.3.0 the original and changed bytes
+separately. It exports the changed model to DEXPI 2.0.1, reopens it and
+asks Semdio to restore all original tag values in the new document.
+Both the external export and the restored document passed the pinned
+DEXPI schema and reopened in pyDEXPI without diagnostics. Reapplying
+the edits recovered the exact external export bytes.
+
+Before this fix, pyDEXPI conversion from Proteus left empty template
+fragments in equipment labels. Semdio updated seven equipment records
+while leaving 14 labels stale. Semdio now handles a single empty placeholder
+in a typed label under a unique owner. The full old tag must match the
+literal exactly. Explicit attribute references take precedence. Multiple
+matching literals in one label and compound literals containing the old
+tag require review. The C02 revision also exercises one operated valve
+and three line numbers. The three line numbers have no bound text.
+
+| Input | Equipment | Nozzles | Systems | Segments | Inline items | Connections | Changed labels |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| C01 Proteus 4.1.1 | 5 | 19 | 11 | 23 | 21 | 31 | 10 |
+| C02 Proteus 4.1.1 | 2 | 9 | 4 | 9 | 10 | 11 | 5 |
+| DEXPI reference | 5 | 19 | 11 | 23 | 21 | 31 | 10 |
+
+The comparison checks graph records with multiplicity, including nozzle
+ownership, inline node membership, both endpoint items and nodes, and
+connection type within each segment. It checks the XML text list and
+compares the two generated SVG trees after substituting only the expected
+labels under their respective IDs. C01 and the DEXPI reference share a
+design. Counts include both exports.
+
+### What changed or remains unverified
+
+- pyDEXPI rewrote hyphens to underscores for the 37 C01 and 16 C02 equipment,
+  system and inline IDs in the name comparison. The probe checks this
+  substitution for these files only. It rejects collisions in that set.
+  Do not use character substitution to reconcile arbitrary IDs.
+- Connection IDs may be generated. The check uses their endpoints and
+  containing segment. The DEXPI reference has an anonymous node on Nozzle19.
+  It is tracked by owner and position in the node list.
+- Strict pyDEXPI import returned diagnostics even before editing. C01 had
+  nine warnings and 22 informational messages. C02 had 16 errors, ten
+  warnings and five informational messages, including missing originating
+  system metadata, an unsupported hierarchy relationship and incomplete
+  label classes. Counts by severity were unchanged after editing. The
+  verified graph is the graph the reader recovered. Other data may be
+  absent from it.
+- Rendering the converted C01 reported four missing connector endpoints
+  and three unsupported Dot styles. C02 reported one missing connector
+  endpoint and a zero symbol scale. These warnings remained after restoring
+  names. The DEXPI reference produced no rendering warnings. Label checks
+  cannot establish full visual fidelity.
+
+Run with local copies of the public files. Use the original filename
+`reference_pid.xml` in the second directory.
+
+```sh
+PYTHONPATH=python uv run --no-project --python 3.12 --with pydexpi==2.3.0 --with lxml \
+  python tools/check_external_retag.py out/interop out/reference out/DEXPI_XML_Schema.xsd
+```

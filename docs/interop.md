@@ -57,13 +57,13 @@ A stale value, a repeated target ID, a conflicting final name or an
 unsupported binding raises `ValueError` before any output bytes are
 returned. The caller controls file writes. Name checks follow the same
 scope as single edits. Proteus checks the element type, while DEXPI
-checks TagName across indexed objects. Existing unrelated duplicates
+checks each edited field name across indexed objects. Existing unrelated duplicates
 remain untouched. Sequence-only restrictions and unbound label limits
 still apply. See the [batch checks and timings](agent-batch-tags.md).
 
 ## Support boundaries
 
-- **DEXPI 2.0.1** requires Core and Plant imports with the corresponding prefixes and a PlantModel. Edit simple equipment TagName fields with an expected value. Structured numbers can change while preserving separators, prefix and suffix. The editor updates exact single-attribute labels and unambiguous literal equipment labels. Unsupported bindings may reject an edit. Check unbound text and vendor-specific annotations separately. Changes are byte patches to the original XML. Use this workflow on independent documents. A document edit cannot refresh an existing Semdio exchange fingerprint.
+- **DEXPI 2.0.1** requires Core and Plant imports with the corresponding prefixes and a PlantModel. Edit equipment TagName, OperatedValve PipingComponentName or PipingNetworkSystem LineNumber with an expected value. Structured numbers can change while preserving separators, prefix and suffix. The editor updates supported single-attribute labels and exact, unique literals in typed tag, equipment bar, valve and line labels. A single empty template fragment can occur after [external conversion](interop-preview.md#editing-after-external-conversion). For these literals Semdio infers the binding from the enclosing owner and current value. Review the inference before use. Unsupported bindings may reject an edit. Check unbound text and vendor-specific annotations separately. Changes are byte patches to the original XML. Use this workflow on independent documents. A document edit cannot refresh an existing Semdio exchange fingerprint.
 - **Proteus 4.0.1** supports a [graphics-only SVG preview](proteus-visual.md). Inspection, native editing and export for this version are outside the supported scope.
 - **Proteus 4.1 and 4.1.1** support native inspection, offline review and
   `retag_xml` for equipment, inline components and piping systems. Simple
