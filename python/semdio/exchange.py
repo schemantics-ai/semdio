@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
-from . import _piping
+from . import _engineering, _piping
 from ._atomic import publish_set
 from ._integrity import inspect_drawing
 from .editable import Drawing
@@ -243,7 +243,21 @@ def _dexpi(plant, records, token):
 
     def properties(parent, record):
         for name, value in sorted(record.get("properties", {}).items()):
-            if name in _piping.REFERENCES:
+            if isinstance(value, dict):
+                pair = ET.SubElement(
+                    ET.SubElement(parent, "Data", property=name),
+                    "AggregatedDataValue",
+                    type="Core/PhysicalQuantities.PhysicalQuantity",
+                )
+                ET.SubElement(
+                    ET.SubElement(pair, "Data", property="Unit"),
+                    "DataReference",
+                    data=value["unit"],
+                )
+                ET.SubElement(
+                    ET.SubElement(pair, "Data", property="Value"), "Double"
+                ).text = str(value["value"])
+            elif name in _piping.REFERENCES:
                 ET.SubElement(
                     ET.SubElement(parent, "Data", property=name),
                     "DataReference",
@@ -267,6 +281,7 @@ def _dexpi(plant, records, token):
         return "id_" + key.encode().hex()
 
     objects = {}
+    registry = plant.get("engineering", {})
     valves = {
         "gate_valve": "GateValve",
         "ball_valve": "BallValve",
@@ -343,13 +358,15 @@ def _dexpi(plant, records, token):
     for key, p in parts.items():
         d = p["drawing"]
         if d["group"] == "equipment" and p["kind"] in equipment:
+            spec = registry.get("equipment", {}).get(key, {})
             row = obj(
                 model,
                 "TaggedPlantItems",
-                "ProcessEquipment." + equipment[p["kind"]],
+                "ProcessEquipment." + spec.get("type", equipment[p["kind"]]),
                 uid(key),
             )
             data(row, "TagName", d["tag"])
+            properties(row, spec)
             objects[key] = row
         elif d["group"] == "instrument":
             row = obj(
@@ -391,6 +408,23 @@ def _dexpi(plant, records, token):
             )
             data(row, "SubTagName", d["name"])
             objects[key] = row
+    for key, record in sorted(registry.get("internals", {}).items()):
+        cls = record["type"]
+        row = obj(
+            objects[record["owner"]],
+            _engineering.CHILDREN[cls],
+            "ProcessEquipment." + cls,
+            key,
+        )
+        properties(row, record)
+        if "chamber" in record:
+            ET.SubElement(
+                row, "References", property="Chamber", objects="#" + record["chamber"]
+            )
+    for key, chamber in registry.get("nozzles", {}).items():
+        ET.SubElement(
+            objects[key], "References", property="Chamber", objects="#" + chamber
+        )
     systems = {}
     sockets, members = _piping.index(plant)
     pipes = {line["id"]: line for line in records["connections"]}
@@ -406,6 +440,7 @@ def _dexpi(plant, records, token):
         tag = part["drawing"]["tag"]
         if key not in connectors and not tag.startswith("TMP-"):
             data(row, attribute, tag)
+        properties(row, {"properties": registry.get("components", {}).get(key, {})})
         objects[key] = row
 
     generated_nodes = []
@@ -420,6 +455,10 @@ def _dexpi(plant, records, token):
                 "system_" + uid(group),
             )
             data(systems[group], "LineNumber", line["tag"])
+            properties(
+                systems[group],
+                {"properties": registry.get("systems", {}).get(group, {})},
+            )
         lid = line["id"]
         sid = members.get(lid)
         if sid:
@@ -606,7 +645,13 @@ def _standalone(plant, fmt):
             fields[f"/pipingIdentity/segments/{sid}/sourceCount"] = (
                 "incomplete source segment"
             )
-    top.add("pipingIdentity")
+    top.update(("pipingIdentity", "engineering"))
+    if fmt != "dexpi":
+        for table, entries in plant.get("engineering", {}).items():
+            for key in entries:
+                fields[_pointer("/engineering/" + table, key)] = (
+                    "engineering data requires JSON"
+                )
     if fmt == "dexpi":
         for uid, node in plant.get("pipingIdentity", {}).get("nodes", {}).items():
             owner = plant["objects"][node["object"]]["drawing"]

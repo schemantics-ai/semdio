@@ -332,3 +332,72 @@ assert moved.piping_records()[0]["direct"]
   With explicit item lists, an unresolved boundary is a local placeholder.
   The DEXPI writer omits its object, node and endpoint references and reports
   the loss. Keep the JSON to resume reviewing the open end.
+
+## Equipment internals and quantities
+
+A process nozzle belongs to its equipment. Its optional chamber reference
+identifies which part of that equipment it serves. The following synthetic
+fixture edits a limit and moves a tank, then extracts the revised values.
+
+```python
+import json
+from semdio import Drawing
+
+metre = "Core/PhysicalQuantities.LengthUnit.Metre"
+bar = "Core/PhysicalQuantities.PressureGaugeUnit.Bar"
+d = Drawing.create("Storage")
+d.add("tank", "T-1", "tank", 100, 100, "equipment", width=80, height=100)
+d.nozzle("outlet", "tank", "N1", [40, 0])
+d = d.with_engineering(
+    equipment={"tank": {
+        "type": "Tank",
+        "properties": {"CylinderLength": {"value": 4, "unit": metre}},
+    }},
+    internals={"shell": {
+        "type": "Chamber", "owner": "tank",
+        "properties": {
+            "LowerLimitDesignPressure": {"value": -1, "unit": bar},
+            "UpperLimitDesignPressure": {"value": 6, "unit": bar},
+        },
+    }},
+    nozzles={"outlet": "shell"},
+)
+edited = d.transaction([
+    {"op": "move", "id": "tank", "value": [130, 100]},
+    {"op": "update_engineering", "table": "internals", "id": "shell",
+     "value": {"UpperLimitDesignPressure": {"value": 7, "unit": bar}}},
+])
+reopened = Drawing.from_json(json.dumps(edited.plant))
+data = reopened.engineering_records()
+assert reopened.position("outlet") == [170, 100]
+assert data["nozzles"]["outlet"] == "shell"
+assert data["internals"]["shell"]["properties"]["UpperLimitDesignPressure"] == {
+    "value": 7, "unit": bar
+}
+```
+
+`with_engineering` installs a complete registry on a copy. Omitted tables
+start empty. Use `update_engineering` to merge a nonempty property patch
+into an existing record. Read the detached registry with `engineering_records()`.
+Python and Rust reject a command that would invalidate the graph, even if
+a later command in the same transaction could repair it.
+
+| Table | Key and value | Constraints |
+| --- | --- | --- |
+| `equipment` | Drawing ID to type and properties | Tank, centrifugal or reciprocating pump, plate or tubular heat exchanger. Both exchangers share a generic drawing symbol. |
+| `internals` | Internal ID to owner, type and properties | Chambers belong to equipment. A tube bundle needs a chamber on the same tubular exchanger. Impellers belong to centrifugal pumps and displacers to reciprocating pumps. |
+| `nozzles` | Nozzle ID to chamber ID | The nozzle and chamber must have the same owner. Property updates cannot change ownership. |
+| `systems` | Piping stream ID to properties | Fluid, class, DN and insulation. Attachment and signal streams are excluded. |
+| `components` | Inline object ID to properties | Codes and insulation depend on component type. The spring-loaded safety valve profile accepts fluid code and high set pressure. |
+
+A quantity is one pair of numeric value and exact DEXPI unit identifier.
+The [supported fields](../python/semdio/_engineering.py) use the units
+encountered in the [reference drawing](industrial-coverage.md). For example,
+pump pressure head uses metres and gauge pressure uses bar. The API does
+not convert units. This bounded profile accepts finite magnitudes up to
+10¹², allows negative gauge pressures and Celsius temperatures, and rejects
+reversed design limits. These checks cannot establish safe operating limits.
+
+Standalone DEXPI includes the typed records and references. Other projections
+report omitted engineering records by table and ID. Keep the JSON for
+editing. The simplified diagnostic DEXPI subset omits engineering records.

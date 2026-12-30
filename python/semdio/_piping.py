@@ -14,7 +14,7 @@ def _ref(key, mapping, path):
     return key
 
 
-_DN = {
+DIAMETER = {
     "NominalDiameterNumericalValueRepresentation",
     "NominalDiameterRepresentation",
     "NominalDiameterStandard",
@@ -40,7 +40,14 @@ _ISO = _DIN | {
 _DN_ENUM = "Plant/Enumerations.NominalDiameterStandardClassification."
 _ROLE = "PrimarySecondaryPipingNetworkSegment"
 REFERENCES = {"NominalDiameterStandard", _ROLE}
-_SEGMENT = {"FluidCode", "PipingClassCode", "SegmentNumber", "InsulationType", _ROLE}
+_SEGMENT = {
+    "FluidCode",
+    "PipingClassCode",
+    "SegmentNumber",
+    "InsulationType",
+    "InsulationThickness",
+    _ROLE,
+}
 
 
 def _record(record, fields, key, *, segment=False):
@@ -48,17 +55,47 @@ def _record(record, fields, key, *, segment=False):
         return _fields(record, fields, key)
     _fields(record, fields | {"properties"}, key)
     props = record["properties"]
-    allowed = _DN | _SEGMENT if segment else _DN
+    allowed = DIAMETER | _SEGMENT if segment else DIAMETER
     if not isinstance(props, dict) or not props or props.keys() - allowed:
         raise ValueError(f"{key}: invalid piping properties")
     for name, value in props.items():
-        if (
-            not isinstance(value, str)
-            or not re.fullmatch(r"[ -~]{1,128}", value)
-            or value.strip() != value
-        ):
-            raise ValueError(f"{key}: invalid {name}")
-    if props.keys() & _DN:
+        if name == "InsulationThickness":
+            quantity(value, "LengthUnit.Millimetre", key)
+        else:
+            code(value, f"{key}.{name}")
+    diameter(props, key)
+    if _ROLE in props and props[_ROLE] not in {
+        f"Plant/Enumerations.{_ROLE}Classification.{role}PipingNetworkSegment"
+        for role in ("Primary", "Secondary")
+    }:
+        raise ValueError(f"{key}: invalid segment classification")
+
+
+def quantity(pair, unit, key):
+    _fields(pair, {"value", "unit"}, key)
+    number = pair["value"]
+    minimum = (
+        -1e12 if unit.startswith(("PressureGaugeUnit.", "TemperatureUnit.")) else 0
+    )
+    if (
+        pair["unit"] != "Core/PhysicalQuantities." + unit
+        or type(number) not in (float, int)
+        or not minimum <= number <= 1e12
+    ):
+        raise ValueError(f"{key}: invalid quantity or unit")
+
+
+def code(value, key):
+    if (
+        not isinstance(value, str)
+        or not re.fullmatch(r"[ -~]{1,128}", value)
+        or value.strip() != value
+    ):
+        raise ValueError(f"{key}: invalid text")
+
+
+def diameter(props, key):
+    if props.keys() & DIAMETER:
         number = props.get("NominalDiameterNumericalValueRepresentation", "")
         if (
             number not in _ISO
@@ -75,11 +112,6 @@ def _record(record, fields, key, *, segment=False):
             )
         ):
             raise ValueError(f"{key}: inconsistent DN properties")
-    if _ROLE in props and props[_ROLE] not in {
-        f"Plant/Enumerations.{_ROLE}Classification.{role}PipingNetworkSegment"
-        for role in ("Primary", "Secondary")
-    }:
-        raise ValueError(f"{key}: invalid segment classification")
 
 
 def direct_ids(plant):

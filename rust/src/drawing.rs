@@ -1,4 +1,6 @@
 //! Editable single-sheet projection over Semdio JSON. Keep unknown fields intact.
+#[path = "engineering.rs"]
+mod engineering;
 use crate::{fx::FxHashMap, rules::drawing_checks, value::Map, Error, Value};
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, Error>;
@@ -138,6 +140,12 @@ fn loop_id(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
+fn identity_id(uid: &str) -> bool {
+    uid.len() <= 128
+        && loop_id(uid)
+        && (uid.as_bytes()[0].is_ascii_alphabetic() || uid.starts_with('_'))
+}
+
 fn valid_diameter(props: &Map) -> bool {
     let get = |key: &str| props.get(key).and_then(Value::as_str);
     let Some(digits) = get("NominalDiameterNumericalValueRepresentation") else {
@@ -167,6 +175,9 @@ fn check_piping_properties(id: &str, value: &Value, segment: bool) -> Result<()>
     }
     let mut diameter = false;
     for (key, value) in props {
+        if segment && key == "InsulationThickness" && engineering::thickness(value) {
+            continue;
+        }
         let value = value
             .as_str()
             .ok_or_else(|| invalid(id, "Expected piping property text"))?;
@@ -234,11 +245,7 @@ fn check_piping_identity<'a>(
         return Err(invalid("pipingIdentity", "Unexpected identity field"));
     }
     for uid in nodes.keys().chain(segments.keys()) {
-        if uid.len() > 128
-            || !loop_id(uid)
-            || !(uid.as_bytes()[0].is_ascii_alphabetic() || uid.starts_with('_'))
-            || (nodes.contains_key(uid) && segments.contains_key(uid))
-        {
+        if !identity_id(uid) || (nodes.contains_key(uid) && segments.contains_key(uid)) {
             return Err(invalid(uid, "Invalid or repeated piping identity"));
         }
     }
@@ -527,6 +534,9 @@ impl<'a> Graph<'a> {
             return Err(invalid("sheets", "Expected single sheet D01"));
         }
         let sheet = field(sheets, "D01")?;
+        if let Some(registry) = map(p)?.get("engineering") {
+            engineering::validate(p, registry)?;
+        }
         let flanges = match map(p)?.get("pipingIdentity") {
             Some(identity) => check_piping_identity(p, objects, identity)?,
             None => BTreeMap::new(),
@@ -916,6 +926,7 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
     }
     let graph = Graph::read(p)?;
     match text(cmd, "op")? {
+        "update_engineering" => return engineering::update(p, cmd, k),
         "update_piping" => {
             let updates = map(field(cmd, "value")?)?;
             if updates.is_empty() {

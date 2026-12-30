@@ -152,7 +152,7 @@ def _index(root, legacy):
     return by_id, parents
 
 
-def _audit(root, objects, legacy):
+def _audit(root, objects, parents, legacy):
     """Audit every local reference, even outside segment boundary records."""
     errors = []
     loop_members = set()
@@ -195,6 +195,23 @@ def _audit(root, objects, legacy):
                         or target.get("type") != "Plant/Piping.PipingNode"
                     ):
                         error("wrong_node_owner", side=side, target=ref[1:])
+        if not legacy and node.get("type") in (
+            "Plant/ProcessEquipment.ProcessNozzle",
+            "Plant/ProcessEquipment.TubeBundle",
+        ):
+            links = node.findall("References[@property='Chamber']")
+            if links:
+                targets = links[0].get("objects", "").split()
+                if len(links) != 1 or len(targets) != 1:
+                    error("ambiguous_chamber")
+                elif targets[0].startswith("#") and targets[0][1:] in objects:
+                    key = targets[0][1:]
+                    if objects[key].get(
+                        "type"
+                    ) != "Plant/ProcessEquipment.Chamber" or parents[
+                        key
+                    ] != parents.get(owner):
+                        error("wrong_chamber_owner", target=key)
         if not legacy and node.tag == "References":
             for ref in node.get("objects", "").split():
                 if ref.startswith("#") and ref[1:] not in objects:
@@ -331,7 +348,7 @@ def _inspect(root):
                 issues.append({"segment": key, "side": side, "reason": reason})
             ends[side] = target
         segments.append(dict(id=key, **ends))
-    issues.extend(_audit(root, objects, legacy))
+    issues.extend(_audit(root, objects, parents, legacy))
     return {
         "profile": profile,
         "references": references,
@@ -380,8 +397,8 @@ def retag_xml(raw, object_id, expected, replacement):
         from .proteus import retag
 
         return retag(raw, root, offsets, object_id, expected, replacement)
-    objects, _ = _index(root, False)
-    errors = _audit(root, objects, False)
+    objects, parents = _index(root, False)
+    errors = _audit(root, objects, parents, False)
     if errors:
         raise ValueError(f"Invalid XML field: {errors[0]}")
     obj = objects.get(object_id)

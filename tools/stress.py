@@ -193,6 +193,36 @@ def run(proc, number, seed, *, vary_geometry=False):
                     sourceCount=2,
                 )
             expected = deepcopy(identity)
+        engineering = vary_geometry and n % 4 == 3
+        if engineering:
+            pressure = {
+                "unit": "Core/PhysicalQuantities.PressureGaugeUnit.Bar",
+                "value": n + 1,
+            }
+            d = d.with_engineering(
+                equipment={
+                    "tank": {
+                        "type": "Tank",
+                        "properties": {
+                            "CylinderLength": {
+                                "value": 4,
+                                "unit": "Core/PhysicalQuantities.LengthUnit.Metre",
+                            }
+                        },
+                    }
+                },
+                internals={
+                    "C": {
+                        "type": "Chamber",
+                        "owner": "tank",
+                        "properties": {"UpperLimitDesignPressure": pressure},
+                    }
+                },
+                nozzles={"port_tank_N1": "C"},
+                systems={"stream_0": {"FluidCode": "W"}},
+                components={"valve": {"PipingClassCode": "A"}},
+            )
+            expected_engineering = d.engineering_records()
         original = deepcopy(d.plant)
         commands = []
         for i in range(100):
@@ -239,6 +269,17 @@ def run(proc, number, seed, *, vary_geometry=False):
                     "id": "isolation",
                     "value": [rng.randint(750, 850), rng.randint(120, 180)],
                 }
+            if engineering and i in (9, 75):
+                limit = {**pressure, "value": n + i}
+                cmd = {
+                    "op": "update_engineering",
+                    "id": "C",
+                    "table": "internals",
+                    "value": {"UpperLimitDesignPressure": limit},
+                }
+                expected_engineering["internals"]["C"]["properties"][
+                    "UpperLimitDesignPressure"
+                ] = limit
             commands.append(cmd)
             before = deepcopy(d.plant)
             new = execute(d, cmd)
@@ -269,6 +310,8 @@ def run(proc, number, seed, *, vary_geometry=False):
                 )
                 assert d.parts["drive"]["tag"] == f"A-{n}"
                 assert d.parts["drive"]["displayFields"] == ["A", f"-{n}"]
+            if engineering:
+                assert d.plant["engineering"] == expected_engineering
             graph = inspect_drawing(d.plant)
             assert len(graph["lines"]) == 1 + (i >= 60) + identified + terminated
             if identified:

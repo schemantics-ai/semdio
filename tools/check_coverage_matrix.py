@@ -38,8 +38,8 @@ INLINE = {
 PARTIAL = {
     "PlantModel": "Single sheet only",
     "PlantMetaData": "Project name only",
-    "PlateHeatExchanger": "Generic heat exchanger",
-    "TubularHeatExchanger": "Generic heat exchanger",
+    "PlateHeatExchanger": "Exact engineering subtype, generic drawing symbol",
+    "TubularHeatExchanger": "Exact engineering subtype, generic drawing symbol",
     "PipingNode": "No port mapped",
     "PipingNetworkSegment": "No mapped pipe",
     "DirectPipingConnection": "Anonymous joint with a local line ID",
@@ -52,11 +52,8 @@ PARTIAL = {
     "AccessNozzle": "Generic nozzle",
     "InstrumentNozzle": "Generic nozzle",
 }
+INTERNALS = {"Chamber", "TubeBundle", "Impeller", "Displacer"}
 GAPS = {
-    "Chamber",
-    "TubeBundle",
-    "Impeller",
-    "Displacer",
     "ActuatingSystem",
     "OperatedValveReference",
     "ActuatingFunction",
@@ -76,6 +73,7 @@ SEGMENT_FIELDS = DIAMETER | {
     "PipingClassCode",
     "SegmentNumber",
     "InsulationType",
+    "InsulationThickness",
     "PrimarySecondaryPipingNetworkSegment",
 }
 ENUMS = {"NominalDiameterStandard", "PrimarySecondaryPipingNetworkSegment"}
@@ -102,32 +100,167 @@ def properties(obj, allowed):
             continue
         require(name not in result and len(data) == 1, f"Ambiguous property {name}")
         value = data[0]
-        if name in ENUMS:
+        if value.tag == "AggregatedDataValue":
+            require(
+                value.get("type") == "Core/PhysicalQuantities.PhysicalQuantity",
+                "Unsupported quantity",
+            )
+            result[name] = {
+                "value": float(value.findtext("Data[@property='Value']/Double")),
+                "unit": value.find("Data[@property='Unit']/DataReference").attrib[
+                    "data"
+                ],
+            }
+        elif name in ENUMS:
             require(value.tag == "DataReference", f"Expected enum {name}")
             result[name] = value.get("data")
         else:
             require(value.tag == "String", f"Expected string {name}")
             result[name] = value.text
         require(result[name], f"Missing value for {name}")
-    require(DIAMETER <= result.keys(), "Incomplete reference diameter")
+    if allowed in (DIAMETER, SEGMENT_FIELDS):
+        require(DIAMETER <= result.keys(), "Incomplete reference diameter")
     return result
 
 
-def verify_properties(obj, record, row):
-    # Re-read every simple property directly, independently of the projection allowlist.
+def source_values(obj):
+    # Decode directly from XML, independently of the projection's field selection.
     expected = {}
     for data in obj.findall("Data"):
         name = data.attrib["property"]
-        if name == "InsulationThickness":
-            continue
+        require(name not in expected, f"Duplicate source field {name}")
+        quantity = data.find("AggregatedDataValue")
         ref = data.find("DataReference")
-        expected[name] = (
-            ref.attrib["data"] if ref is not None else data.findtext("String")
-        )
+        if quantity is not None:
+            parts = {
+                child.attrib["property"]: child[0] for child in quantity.findall("Data")
+            }
+            require(set(parts) == {"Unit", "Value"}, "Unexpected physical quantity")
+            expected[name] = {
+                "unit": parts["Unit"].attrib["data"],
+                "value": float(parts["Value"].text),
+            }
+        elif ref is not None:
+            expected[name] = ref.attrib["data"]
+        else:
+            expected[name] = data.findtext("String")
+    return expected
+
+
+def verify_properties(obj, record, row):
+    expected = source_values(obj)
     require(
         record.get("properties", {}) == expected, f"Property mismatch on {row['id']}"
     )
     row["checked_fields"] = sorted(expected)
+
+
+def attach_engineering(d, nodes, rows, checked):
+    equipment, internals, nozzles, systems, components = {}, {}, {}, {}, {}
+    for obj in nodes:
+        key = obj.get("id")
+        if not key:
+            continue
+        row = rows[key]
+        cls = row["role"]
+        names = set(row["fields"])
+        chamber = dict(row["references"]).get("Chamber")
+        if cls in EQUIPMENT:
+            equipment[key] = {
+                "type": cls,
+                "properties": properties(
+                    obj, {n for n in names if not n.startswith("TagName")}
+                ),
+            }
+        elif cls in INTERNALS:
+            internals[key] = {
+                "type": cls,
+                "owner": row["parent"],
+                "properties": properties(obj, names),
+            }
+            if chamber:
+                internals[key]["chamber"] = chamber
+            checked[key] = None
+        elif cls == "ProcessNozzle" and chamber:
+            nozzles[key] = chamber
+        elif cls == "PipingNetworkSystem":
+            systems[key] = properties(obj, names - {"LineNumber"})
+        elif cls in INLINE and names:
+            names -= {"PipingComponentName", "PositionNumber"}
+            if cls == "BlindFlange":
+                names.discard("PipingComponentNumber")
+            if names:
+                components[key] = properties(obj, names)
+    return d.with_engineering(
+        equipment=equipment,
+        internals=internals,
+        nozzles=nozzles,
+        systems=systems,
+        components=components,
+    )
+
+
+def verify_engineering(d, original, rows, *, edit=None):
+    registry = d.engineering_records()
+    expected_ids = {
+        k: set() for k in ("equipment", "internals", "systems", "components", "nozzles")
+    }
+    for key, obj in original.items():
+        row = rows[key]
+        cls = kind(obj)
+        if cls in INTERNALS or cls == "ProcessNozzle":
+            chamber = obj.find("References[@property='Chamber']")
+            if chamber is not None:
+                target = chamber.attrib["objects"].removeprefix("#")
+                if cls == "ProcessNozzle":
+                    expected_ids["nozzles"].add(key)
+                    actual = registry["nozzles"].get(key)
+                else:
+                    actual = registry["internals"][key].get("chamber")
+                require(actual == target, f"Wrong chamber on {key}")
+                row["checked_references"] = ["Chamber"]
+        if cls in EQUIPMENT:
+            table = "equipment"
+        elif cls in INTERNALS:
+            table = "internals"
+        elif cls == "PipingNetworkSystem":
+            table = "systems"
+        elif cls in INLINE and obj.find("Data") is not None:
+            table = "components"
+        else:
+            continue
+        expected_ids[table].add(key)
+        record = registry[table][key]
+        expected = source_values(obj)
+        if table in ("equipment", "internals"):
+            require(record["type"] == cls, f"Wrong engineering type on {key}")
+            if table == "internals":
+                require(record["owner"] == row["parent"], f"Wrong owner on {key}")
+            else:
+                for name in (
+                    "TagName",
+                    "TagNamePrefix",
+                    "TagNameSequenceNumber",
+                    "TagNameSuffix",
+                ):
+                    expected.pop(name, None)
+            actual = record["properties"]
+        else:
+            for name in ("LineNumber", "PipingComponentName", "PositionNumber"):
+                expected.pop(name, None)
+            if cls == "BlindFlange":
+                expected.pop("PipingComponentNumber")
+            actual = record
+        if edit and (table, key) == (edit["table"], edit["id"]):
+            expected.update(edit["value"])
+        require(actual == expected, f"Engineering mismatch on {key}")
+        row["engineering_table"] = table
+        row["engineering_fields"] = sorted(expected)
+        row["checked_fields"] = sorted(set(row["checked_fields"]) | expected.keys())
+    require(
+        {k: set(v) for k, v in registry.items()} == expected_ids,
+        "Wrong engineering inventory",
+    )
 
 
 def objects(obj):
@@ -152,11 +285,19 @@ def inventory(raw):
     }
     for i, n in enumerate(nodes):
         cls = kind(n)
-        if cls not in EQUIPMENT.keys() | INLINE.keys() | PARTIAL.keys() | GAPS | {
-            "ProcessNozzle",
-            "Pipe",
-            "PipingNetworkSystem",
-        }:
+        if (
+            cls
+            not in EQUIPMENT.keys()
+            | INLINE.keys()
+            | PARTIAL.keys()
+            | INTERNALS
+            | GAPS
+            | {
+                "ProcessNozzle",
+                "Pipe",
+                "PipingNetworkSystem",
+            }
+        ):
             raise ValueError("Unclassified type " + cls)
         key = n.get("id", f"@{i}")
         refs = [
@@ -379,6 +520,7 @@ def project(nodes, parents, rows):
     base = d
     d = base.with_piping_identity(ports, segments)
     require("pipingIdentity" not in base.plant, "Original drawing was changed")
+    d = attach_engineering(d, nodes, rows, checked)
     d.validate()
     inspect_drawing(d.plant)
     return d, checked
@@ -642,6 +784,76 @@ def verify_projection(d, checked, original, rows, *, edited=False):
                 "Wrong equipment role",
             )
 
+    verify_engineering(d, original, rows)
+
+
+def engineering_edits(d):
+    registry = d.engineering_records()
+    for table, key, name in (
+        ("equipment", "CentrifugalPump1", "DesignPressureHead"),
+        ("internals", "Chamber1", "UpperLimitDesignTemperature"),
+        ("systems", "PipingNetworkSystem7", "InsulationThickness"),
+        ("components", "SpringLoadedGlobeSafetyValve1", "SetPressureHigh"),
+    ):
+        record = registry[table][key]
+        fields = record.get("properties", record)
+        quantity = fields[name]
+        yield {
+            "op": "update_engineering",
+            "table": table,
+            "id": key,
+            "value": {name: {**quantity, "value": quantity["value"] + 1}},
+        }
+
+
+def engineering_controls(d, original, rows):
+    damaged = deepcopy(d.plant)
+    props = damaged["engineering"]["equipment"]["CentrifugalPump1"]["properties"]
+    props["DesignPressureHead"]["unit"] = (
+        "Core/PhysicalQuantities.LengthUnit.Millimetre"
+    )
+    try:
+        Drawing.from_json(json.dumps(damaged))
+    except ValueError as exc:
+        require("DesignPressureHead" in str(exc), "Unexpected unit control failure")
+    else:
+        raise ValueError("Accepted incorrect head unit")
+
+    for key, table, message in (
+        ("Nozzle3", "nozzles", "Wrong chamber on Nozzle3"),
+        ("TubeBundle1", "internals", "Wrong chamber on TubeBundle1"),
+        ("CentrifugalPump1", "equipment", "Engineering mismatch on CentrifugalPump1"),
+        (
+            "PipingNetworkSystem7",
+            "systems",
+            "Engineering mismatch on PipingNetworkSystem7",
+        ),
+        (
+            "SpringLoadedGlobeSafetyValve1",
+            "components",
+            "Engineering mismatch on SpringLoadedGlobeSafetyValve1",
+        ),
+    ):
+        damaged = deepcopy(d.plant)
+        records = damaged["engineering"][table]
+        if key == "Nozzle3":
+            records[key] = "Chamber2"
+        elif key == "TubeBundle1":
+            records[key]["chamber"] = "Chamber4"
+        elif table == "equipment":
+            records[key]["properties"]["DesignPressureHead"]["value"] += 1
+        elif table == "systems":
+            records[key]["InsulationThickness"]["value"] += 1
+        else:
+            records[key]["SetPressureHigh"]["value"] += 1
+        changed = Drawing.from_json(json.dumps(damaged))
+        try:
+            verify_engineering(changed, original, rows)
+        except ValueError as exc:
+            require(str(exc) == message, f"Expected {message}, got {exc}")
+        else:
+            raise ValueError(f"Missed engineering drift on {key}")
+
 
 def exercise(d, checked, nodes, rows):
     reopened = Drawing.from_json(json.dumps(d.plant))
@@ -651,6 +863,7 @@ def exercise(d, checked, nodes, rows):
         row["projected"] = key in checked
     verify_projection(reopened, checked, original, rows)
     piping_controls(reopened, original, rows)
+    engineering_controls(reopened, original, rows)
     renamed = reopened.transaction(
         [{"id": "CentrifugalPump1", "op": "rename", "value": "P-NEW"}]
     )
@@ -673,7 +886,16 @@ def exercise(d, checked, nodes, rows):
         "Changed piping registry",
     )
     inspect_drawing(again.plant, baseline=d.plant)
-    # Change one class at a time, including members of partial projections.
+    for command in engineering_edits(again):
+        expected_plant = deepcopy(again.plant)
+        record = expected_plant["engineering"][command["table"]][command["id"]]
+        record.get("properties", record).update(command["value"])
+        revised = again.transaction([command])
+        saved = Drawing.from_json(json.dumps(revised.plant))
+        require(saved.plant == expected_plant, "Unexpected engineering edit scope")
+        verify_engineering(saved, original, rows, edit=command)
+        verify_engineering(again, original, rows)
+    # Change one class at a time.
     # Every other property and every connection must survive unchanged.
     before = again.piping_records(include_properties=True)
     for sid in again.plant["pipingIdentity"]["segments"]:
@@ -681,6 +903,7 @@ def exercise(d, checked, nodes, rows):
         saved = Drawing.from_json(json.dumps(changed.plant))
         inspect_drawing(saved.plant, baseline=again.plant)
         verify_items(saved, original, rows)
+        verify_engineering(saved, original, rows)
         expected = deepcopy(before)
         touched = 0
         for row in expected:
@@ -738,6 +961,7 @@ def compare_edits(d, executable):
     ]
     segments = d.plant["pipingIdentity"]["segments"]
     cases = [base[:1], base]
+    cases.extend([*base, command] for command in engineering_edits(d))
     cases.extend(
         [
             *base,
@@ -807,7 +1031,16 @@ def check(path, replay_path=None):
     d, checked = project(nodes, parents, rows)
     exercise(d, checked, nodes, rows)
     negative_controls(raw)
-    for key, row in rows.items():
+    for node, row in zip(nodes, rows.values(), strict=True):
+        row["checked_quantities"] = sorted(
+            data.attrib["property"]
+            for data in node.findall("Data")
+            if data.attrib["property"] in row["checked_fields"]
+            and data.find(
+                "AggregatedDataValue[@type='Core/PhysicalQuantities.PhysicalQuantity']"
+            )
+            is not None
+        )
         row["unverified_references"] = [
             (name, target)
             for name, target in row["references"]
@@ -857,7 +1090,14 @@ def check(path, replay_path=None):
             for r in rows.values()
             if r["role"] == "PipingNetworkSegment"
         ),
+        "engineering_fields": sum(
+            len(r.get("engineering_fields", [])) for r in rows.values()
+        ),
+        "checked_quantities": sum(len(r["checked_quantities"]) for r in rows.values()),
         "checked_fields": sum(len(r["checked_fields"]) for r in rows.values()),
+        "chamber_refs": sum(
+            "Chamber" in r.get("checked_references", ()) for r in rows.values()
+        ),
         "segment_refs": sum(
             len(r["checked_references"])
             for r in rows.values()
@@ -875,8 +1115,8 @@ def check(path, replay_path=None):
             204,
             781,
             234,
-            165,
-            20,
+            176,
+            24,
             2,
             29,
             4,
@@ -887,10 +1127,13 @@ def check(path, replay_path=None):
             6,
             0,
             228,
-            187,
-            458,
+            190,
+            198,
+            60,
+            659,
+            9,
             84,
-            200,
+            209,
         ),
         f"Unexpected reference inventory {counts}",
     )

@@ -75,7 +75,24 @@ def _fixed(p):
         }
         for table, entries in p.get("pipingIdentity", {}).items()
     }
-    return parts, edges, notes, "controlLoops" in p, loops, piping
+    registry = p.get("engineering", {})
+    ownership = {
+        table: {
+            key: {k: v for k, v in row.items() if k != "properties"}
+            for key, row in registry.get(table, {}).items()
+        }
+        for table in ("equipment", "internals")
+    }
+    return (
+        parts,
+        edges,
+        notes,
+        "controlLoops" in p,
+        loops,
+        piping,
+        ownership,
+        registry.get("nozzles", {}),
+    )
 
 
 def _signals(d):
@@ -247,6 +264,16 @@ def inspect_drawing(plant, baseline=None):
             _fixed(plant) == _fixed(baseline),
             "Edited immutable identity or connectivity",
         )
+        for table, entries in baseline.get("engineering", {}).items():
+            if table == "nozzles":
+                continue
+            for key, old in entries.items():
+                new = plant.get("engineering", {}).get(table, {}).get(key, {})
+                _require(
+                    old.get("properties", old).keys()
+                    <= new.get("properties", new).keys(),
+                    f"{key}: engineering property removed",
+                )
         for table, entries in baseline.get("pipingIdentity", {}).items():
             for key, old in entries.items():
                 new = plant["pipingIdentity"][table][key]

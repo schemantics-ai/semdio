@@ -204,3 +204,17 @@ fn piping_identity_requires_the_full_validator() {
     assert!(serde_json::from_str::<Plant>(raw).is_ok());
     assert!(serde_json::from_str::<Plant>(&extended).is_err());
 }
+
+#[test]
+fn engineering_data_and_updates_require_the_full_validator() {
+    let raw = r#"{"version":1,"name":"D","objects":{"v":{"tag":"V","kind":"gate_valve","model":"generic","ports":["in","out"],"refs":[],"values":{},"drawing":{"tag":"V","group":"valve"}}},"lines":{},"streams":{},"refs":{},"sheets":{"D01":{"v":[100,100,0]}},"history":[]}"#;
+    let move_valve = r#"[{"op":"move","id":"v","value":[120,100]}]"#;
+    let update =
+        r#"[{"op":"update_engineering","table":"components","id":"v","value":{"FluidCode":"CW"}}]"#;
+    let registry = r#""engineering":{"equipment":{},"internals":{},"nozzles":{},"components":{"v":{"FluidCode":"W"}},"systems":{}}"#;
+    let extended = format!("{},{registry}}}", raw.strip_suffix('}').unwrap());
+    assert!(edit(raw, move_valve).is_some());
+    assert!(edit(&extended, move_valve).is_none());
+    assert!(edit(&extended, update).is_none());
+    assert!(edit(raw, update).is_none());
+}

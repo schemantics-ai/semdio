@@ -5,7 +5,7 @@ import re
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from . import _piping, check
+from . import _engineering, _piping, check
 from ._strict import parse_strict
 from .core import add, connect, load_data, new
 
@@ -348,6 +348,37 @@ class Drawing:
                 rows[-1]["vertices"] = path[:1]
         return deepcopy(rows)
 
+    def with_engineering(
+        self,
+        *,
+        equipment=None,
+        internals=None,
+        nozzles=None,
+        systems=None,
+        components=None,
+    ):
+        """Attach a complete engineering registry to a detached drawing revision."""
+        self.validate()
+        revision = Drawing(deepcopy(self.plant))
+        tables = dict(
+            equipment=equipment,
+            internals=internals,
+            nozzles=nozzles,
+            systems=systems,
+            components=components,
+        )
+        revision.plant["engineering"] = {
+            name: {} if data is None else deepcopy(data)
+            for name, data in tables.items()
+        }
+        revision.validate()
+        return revision
+
+    def engineering_records(self):
+        """Return a detached registry keyed by stable component and internal IDs."""
+        self.validate()
+        return deepcopy(self.plant.get("engineering", {}))
+
     def with_piping_identity(self, nodes, segments):
         """Return a validated revision with an explicit node and segment registry."""
         if "pipingIdentity" in self.plant:
@@ -661,6 +692,7 @@ class Drawing:
                 raise ValueError(f"Invalid route {k}")
 
         _piping.index(self.plant)
+        _engineering.validate(self.plant)
 
     def _link(self, op, key, target, port, side, group, line):
         objects = self.plant["objects"]
@@ -851,7 +883,13 @@ class Drawing:
             raise ValueError("Unexpected command option")
         # The previous command's validated output is the next command's input.
         try:
-            selected = self._apply(op, key, value, **options)
+            if op == "update_engineering":
+                if options.keys() != {"table"}:
+                    raise ValueError("Expected an engineering table")
+                _engineering.update(self.plant, options["table"], key, value)
+                selected = key
+            else:
+                selected = self._apply(op, key, value, **options)
         except (TypeError, KeyError, IndexError) as exc:
             raise ValueError(f"Invalid {op} command for {key}") from exc
         if op in ("rename", "nozzle") and key in self.parts:

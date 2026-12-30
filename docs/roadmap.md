@@ -21,12 +21,13 @@ the model can express separately from how reliably it stores that data.
   unknowns and losses by stable ID before a user relies on a projection.
 
 The [industrial inventory](industrial-coverage.md) counts 214 conceptual
-objects in a public DEXPI drawing. The edit probe exercises 165 of 204
+objects in a public DEXPI drawing. The edit probe exercises 176 of 204
 explicit IDs and two anonymous direct connections. The [topology check](industrial-coverage.md#independent-checks)
 covers 59 nodes, all 23 segments, 29 pipes and 21 inline items. The four
 open ends in the source remain unresolved. Across three standalone XML
-files, including an external save, each check covers 458 of 781 direct
-data values and 200 of 234 local references. The [projection report](exchange.md#preview-before-creating-files)
+files, including an external save, each check covers 659 of 781 direct
+data values and 209 of 234 local references. The [engineering registry](model-coverage.md#equipment-internals-and-quantities)
+preserves 11 internal parts, nine chamber links and 60 quantities with units. The [projection report](exchange.md#preview-before-creating-files)
 lists source paths at risk before writing a file.
 
 The [mounted actuator example](model-coverage.md#mounted-actuator) covers a
@@ -121,8 +122,8 @@ python tools/faults.py --models 3334
 
 | Check | Local observation | Scope |
 | --- | --- | --- |
-| Python core | 1,960 of 1,960 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
-| Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. 2,520 sequences include a drive, loop edits and a route label. Another 2,520 carry node and segment IDs, DN and class data. Of these, 1,280 also move a valve with a blind flange. |
+| Python core | 2,052 of 2,052 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
+| Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. 2,520 sequences include a drive, loop edits and a route label. Another 2,520 carry node and segment IDs, DN and class data. Of these, 1,280 also move a valve with a blind flange. Another 2,480 sequences edit chamber pressures. |
 | Invalid models | Both engines rejected 126,692 mutations and accepted 3,334 controls | 38 mutation types per control. |
 | Visual agreement | Nine synthetic revisions scored 1.000 outline F1. [Two QCAD revisions](visual-evidence.md) also passed glyph checks. | Four pixels per unit and one pixel of tolerance along each axis. No scan recognition score. |
 | File exchange | [QCAD, DEXPI schema and pyDEXPI checks](interop-preview.md) passed across a transfer example and 96 external XML edits | See the separate [Proteus 4.1 results](proteus-schema.md). |
