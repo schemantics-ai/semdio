@@ -116,21 +116,6 @@ def symbol_sources(plant, *, shapes=None):
 def export(plant, extras=None, *, shapes=None, require_artwork=False):
     """Build a dimensioned DXF from validated Semdio JSON or a Drawing."""
     extras = {} if extras is None else extras
-    if not isinstance(extras, dict):
-        raise TypeError("Expected an annotation dictionary")
-    width = extras.get("textWidth", 1)
-    if not _finite(width) or width <= 0:
-        raise ValueError("Expected a positive text width factor")
-    if "signalDash" in extras:
-        dash = extras["signalDash"]
-        if not _pair(dash) or min(dash) <= 0 or not _finite(sum(dash)):
-            raise ValueError("Expected positive signal dash and gap lengths")
-    for x, y, h, _, angle in extras.get("texts", []):
-        if not all(map(_finite, (x, y, h, angle))) or h <= 0:
-            raise ValueError("Invalid text placement")
-    for x, y, angle in extras.get("arrows", []):
-        if not all(map(_finite, (x, y, angle))):
-            raise ValueError("Invalid arrow placement")
     return _write(plant, shapes, extras, require_artwork)
 
 
@@ -224,15 +209,44 @@ def _connections(drawing):
         yield row
 
 
-def scene_geometry(plant, *, shapes=None):
-    """Detached symbol and route geometry only. No labels or sheet annotations."""
-    drawing = Drawing(plant.plant if isinstance(plant, Drawing) else plant)
+def scene_geometry(plant, extras=None, *, shapes=None, require_artwork=False):
+    """Build detached sheet-space geometry. Only local block coordinates use CAD axes."""
+    return _scene(plant, shapes, {} if extras is None else extras, require_artwork)
+
+
+def _scene(source, shapes, extras, require_artwork):
+    modern = extras is not None
+    extras = {} if extras is None else extras
+    if not isinstance(extras, dict):
+        raise TypeError("Expected an annotation dictionary")
+    width = extras.get("textWidth", 1)
+    if not _finite(width) or width <= 0:
+        raise ValueError("Expected a positive text width factor")
+    if "signalDash" in extras:
+        dash = extras["signalDash"]
+        if not _pair(dash) or min(dash) <= 0 or not _finite(sum(dash)):
+            raise ValueError("Expected positive signal dash and gap lengths")
+    for x, y, h, _, angle in extras.get("texts", []):
+        if not all(map(_finite, (x, y, h, angle))) or h <= 0:
+            raise ValueError("Invalid text placement")
+    for x, y, angle in extras.get("arrows", []):
+        if not all(map(_finite, (x, y, angle))):
+            raise ValueError("Invalid arrow placement")
+    # Never dispatch validation to a presentation adapter.
+    drawing = Drawing(source.plant if isinstance(source, Drawing) else source)
     drawing.validate()
-    library = shapes or {}
+    library = {} if modern else defaults()
+    library.update(shapes or {})
     origins = dict(_sources(drawing, library))
+    if require_artwork:
+        missing = [uid for uid, origin in origins.items() if origin == "schematic"]
+        if missing:
+            raise ValueError(
+                "Missing explicit artwork for " + ", ".join(sorted(missing))
+            )
     blocks = {}
     objects = {}
-    for uid, name, x, y, angle, block, symbol in _instances(drawing, library, True):
+    for uid, name, x, y, angle, block, symbol in _instances(drawing, library, modern):
         if block not in blocks:
             blocks[block] = deepcopy(symbol.parts)
         part = drawing.parts[uid]
@@ -247,63 +261,81 @@ def scene_geometry(plant, *, shapes=None):
             "ports": list(obj["ports"]),
             "position": [x, y],
             "angle": angle,
+            "tagPlacement": {
+                "position": [x - 6, y + 15],
+                "height": 3,
+                "visible": not modern or bool(part.get("showTag", False)),
+            },
+            "annotations": [],
         }
-    return {
+    scene = {
         "blocks": blocks,
         "objects": objects,
         "connections": list(_connections(drawing)),
+        "annotations": [],
     }
-
-
-def _write(source, shapes, extras, require_artwork=False):
-    import ezdxf
-    from ezdxf.enums import TextEntityAlignment as Align
-
-    # Never dispatch validation to a presentation adapter.
-    drawing = Drawing(source.plant if isinstance(source, Drawing) else source)
-    drawing.validate()
-    modern = extras is not None
-    library = {} if modern else defaults()
-    library.update(shapes or {})
-    if require_artwork:
-        missing = [
-            uid for uid, origin in _sources(drawing, library) if origin == "schematic"
-        ]
-        if missing:
-            raise ValueError(
-                "Missing explicit artwork for " + ", ".join(sorted(missing))
-            )
-    doc = ezdxf.new("R2013")
-    doc.units = 0  # Sheet coordinates carry no implied physical scale.
-    doc.appids.add("SEMDIO")
     if modern:
-        doc.appids.add(DISPLAY)
-    space = doc.modelspace()
-    blocks = set()
-    labels = (extras or {}).get("texts", [])
+        _contacts(scene, drawing)
+        _layout(scene, drawing, extras)
+    return scene
+
+
+def _contacts(scene, drawing):
+    # Signals may share a port. Preserve every use and distinguish an unknown
+    # position (empty list) from a known vacant socket or an occupied endpoint.
+    for uid, obj in scene["objects"].items():
+        contacts = obj["contacts"] = {key: [] for key in obj["ports"]}
+        x, y = obj["position"]
+        for key, socket in drawing.parts[uid].get("vacantSockets", {}).items():
+            dx, dy = socket["offset"]
+            contacts[key].append(
+                {"position": [x + dx, y + dy], "name": socket["name"], "line": None}
+            )
+    for row in scene["connections"]:
+        for end, label in (("start", "source"), ("end", "target")):
+            obj = scene["objects"][row[end]]
+            x, y = obj["position"]
+            dx, dy = drawing.plant["lines"][row["id"]]["route"][end]
+            obj["contacts"][row[label + "Port"]].append(
+                {
+                    "position": [x + dx, y + dy],
+                    "name": row[label],
+                    "line": row["id"],
+                    "mode": row["mode"],
+                }
+            )
+
+
+def _layout(scene, drawing, extras):
+    labels = extras.get("texts", [])
     size = median([row[2] for row in labels] or [8])
-    width = (extras or {}).get("textWidth", None)
+    width = extras.get("textWidth", None)
     available = {}
     for i, (x, y, h, value, a) in enumerate(labels):
         available.setdefault(str(value), []).append((x, y, i))
 
+    dash = list(extras.get("signalDash", (size, size * 0.5)))
+    scene["signalDash"] = dash
+
     def label(x, y, h, value, a=0):
-        return space.add_text(
-            str(value),
-            height=h,
-            dxfattribs={
-                "width": width
-                if width is not None
-                else (0.83 if len(str(value)) <= 6 else 0.9),
-                "rotation": -a,
-            },
-        ).set_placement((x, -y), align=Align.MIDDLE_CENTER)
+        text = str(value)
+        return {
+            "type": "text",
+            "position": [x, y],
+            "height": h,
+            "text": text,
+            "angle": a,
+            "width": width if width is not None else (0.83 if len(text) <= 6 else 0.9),
+        }
 
     def path(points):
-        return space.add_lwpolyline([(u, -v) for u, v in points])
+        return {"type": "polyline", "points": points}
+
+    def circle(x, y, r):
+        return {"type": "circle", "center": [x, y], "radius": r}
 
     def owned(entity, uid, role, index=0):
-        _metadata(entity, uid, role, str(index), app=DISPLAY)
+        items.append({**entity, "owner": uid, "role": role, "index": index})
 
     def leader(points, x=0, y=0):
         if (
@@ -314,26 +346,12 @@ def _write(source, shapes, extras, require_artwork=False):
             raise ValueError("Expected at least two finite leader vertices")
         return path([(x + u, y + v) for u, v in points])
 
-    if modern:
-        dash, gap = extras.get("signalDash", (size, size * 0.5))
-        doc.linetypes.add("SIGNAL_DASH", pattern=[dash + gap, dash, -gap])
-    for uid, name, x, y, angle, block, symbol in _instances(drawing, library, modern):
-        obj = drawing.plant["objects"][uid]
-        kind = obj["kind"]
+    for uid, obj in scene["objects"].items():
+        x, y = obj["position"]
         part = drawing.parts[uid]
-        if block not in blocks:
-            symbol.draw(doc.blocks.new(block))
-            blocks.add(block)
-        ref = space.add_blockref(block, (x, -y), dxfattribs={"rotation": -angle})
-        attr = ref.add_attrib(
-            "TAG", part["tag"], (x - 6, -y - 15), dxfattribs={"height": 3}
-        )
-        _metadata(ref, uid, kind, name, part.get("owner", ""), *obj["ports"])
-        if not modern:
-            continue
-        attr.is_invisible = not part.get("showTag", False)
+        items = obj["annotations"]
         for l, t, r, b in part.get("underlines", []):
-            path([(l, t), (r, b)])
+            owned(path([(l, t), (r, b)]), uid, "underline", len(items))
         callout = part.get("callout")
         if callout is not None:
             if not (
@@ -344,9 +362,7 @@ def _write(source, shapes, extras, require_artwork=False):
             ):
                 raise ValueError(f"Invalid callout for {uid}")
             u, v = callout["offset"]
-            owned(
-                space.add_circle((x + u, -y - v), callout["width"] / 2), uid, "callout"
-            )
+            owned(circle(x + u, y + v, callout["width"] / 2), uid, "callout")
             if callout.get("leader"):
                 owned(leader(callout["leader"], x, y), uid, "leader")
         fields = part.get("displayFields", [])
@@ -374,8 +390,144 @@ def _write(source, shapes, extras, require_artwork=False):
                     "field",
                     j,
                 )
-    for row in _connections(drawing):
-        edge = drawing.plant["lines"][row["id"]]
+    for row in scene["connections"]:
+        route = drawing.plant["lines"][row["id"]]["route"]
+        points = row["vertices"]
+        items = row["annotations"] = []
+        if len(points) > 1 and route.get("strokeWidth", 0) > 2:
+            row["strokeWidth"] = route["strokeWidth"]
+        if route.get("color") == "red":
+            row["color"] = "red"
+        if row["mode"] == "signal":
+            style = route.get("style")
+            if style in ("dashed", "pneumatic"):
+                row["dash"] = dash.copy()
+            if style == "data":
+                for (x, y), (u, v) in itertools.pairwise(points):
+                    if hypot(u - x, v - y) > size * 2.5:
+                        for f in (0.3, 0.7):
+                            owned(
+                                circle(x + (u - x) * f, y + (v - y) * f, size * 0.28),
+                                row["id"],
+                                "data",
+                                len(items),
+                            )
+
+    items = scene["annotations"]
+    for gid, group in drawing.groups.items():
+        for i, info in enumerate(group.get("labels", [])):
+            if "routeAnchor" in info:
+                from route_labels import placed
+
+                info = placed(drawing, gid, info)
+            if info.get("leader"):
+                owned(leader(info["leader"]), gid, "line-leader", i)
+            if info.get("field") == "tag":
+                h, rotation = info.get("height", size), info.get("angle", 0)
+                if not (
+                    _pair(info.get("position"))
+                    and _finite(h)
+                    and h > 0
+                    and _finite(rotation)
+                ):
+                    raise ValueError(f"Invalid line label for {gid}")
+                owned(
+                    label(*info["position"], h, group["tag"], rotation),
+                    gid,
+                    "line-tag",
+                    i,
+                )
+    levels = {str(v) for p in drawing.parts.values() for v in p.get("levelMarks", [])}
+    for i, args in enumerate(labels):
+        owned(label(*args), None, "note", i)
+        x, y, h, text, angle = args
+        prefix, _, number = str(text).partition(" ")
+        if (
+            not angle
+            and number.strip() in levels
+            and prefix in {"HHLL", "HHL", "HLL", "HL", "NL", "LL", "LLL", "L", "H"}
+        ):
+            owned(
+                path([(x - 2.5 * h, y + 0.7 * h), (x + 2.5 * h, y + 0.7 * h)]),
+                None,
+                "level",
+                i,
+            )
+    for i, (x, y, a) in enumerate(extras.get("arrows", [])):
+        c, s = cos(radians(a)), sin(radians(a))
+        owned(
+            {
+                "type": "solid",
+                "points": [
+                    (x + size * (c * u - s * v), y + size * (s * u + c * v))
+                    for u, v in [(1, 0), (-1, 0.45), (-1, -0.45)]
+                ],
+            },
+            None,
+            "arrow",
+            i,
+        )
+
+
+def _write(source, shapes, extras, require_artwork=False):
+    import ezdxf
+    from ezdxf.enums import TextEntityAlignment as Align
+
+    scene = _scene(source, shapes, extras, require_artwork)
+    doc = ezdxf.new("R2013")
+    doc.units = 0
+    doc.appids.add("SEMDIO")
+    if extras is not None:
+        doc.appids.add(DISPLAY)
+        dash, gap = scene["signalDash"]
+        doc.linetypes.add("SIGNAL_DASH", pattern=[dash + gap, dash, -gap])
+    space = doc.modelspace()
+
+    def draw(items):
+        for item in items:
+            op = item["type"]
+            if op == "text":
+                x, y = item["position"]
+                entity = space.add_text(
+                    item["text"],
+                    height=item["height"],
+                    dxfattribs={"width": item["width"], "rotation": -item["angle"]},
+                ).set_placement((x, -y), align=Align.MIDDLE_CENTER)
+            elif op == "circle":
+                x, y = item["center"]
+                entity = space.add_circle((x, -y), item["radius"])
+            elif op == "polyline":
+                entity = space.add_lwpolyline([(x, -y) for x, y in item["points"]])
+            elif op == "solid":
+                entity = space.add_solid([(x, -y) for x, y in item["points"]])
+            else:
+                raise ValueError(f"Unsupported annotation {op}")
+            if item["role"] == "data":
+                entity.dxf.layer = "SIGNAL"
+            elif item["owner"] is not None and item["role"] != "underline":
+                _metadata(
+                    entity, item["owner"], item["role"], str(item["index"]), app=DISPLAY
+                )
+
+    blocks = set()
+    for uid, obj in scene["objects"].items():
+        block = obj["block"]
+        if block not in blocks:
+            Shape(scene["blocks"][block]).draw(doc.blocks.new(block))
+            blocks.add(block)
+        x, y = obj["position"]
+        ref = space.add_blockref(block, (x, -y), dxfattribs={"rotation": -obj["angle"]})
+        tag = obj["tagPlacement"]
+        tx, ty = tag["position"]
+        attr = ref.add_attrib(
+            "TAG", obj["tag"], (tx, -ty), dxfattribs={"height": tag["height"]}
+        )
+        attr.is_invisible = not tag["visible"]
+        _metadata(
+            ref, uid, obj["kind"], obj["shape"], obj["owner"] or "", *obj["ports"]
+        )
+        draw(obj["annotations"])
+    for row in scene["connections"]:
         points = [(x, -y) for x, y in row["vertices"]]
         line = (
             space.add_point(points[0])
@@ -392,73 +544,18 @@ def _write(source, shapes, extras, require_artwork=False):
             row["targetPort"],
             row["mode"],
         )
-        if modern:
-            route = edge.get("route", {})
-            if len(points) > 1 and route.get("strokeWidth", 0) > 2:
-                line.dxf.const_width = route["strokeWidth"]
-            if route.get("color") == "red":
-                line.dxf.color = 1
-            if row["mode"] == "signal":
-                line.dxf.layer = "SIGNAL"
-                style = route.get("style")
-                if style in ("dashed", "pneumatic"):
-                    line.dxf.linetype = "SIGNAL_DASH"
-                if style == "data":
-                    points = row["vertices"]
-                    for (x, y), (u, v) in itertools.pairwise(points):
-                        if hypot(u - x, v - y) > size * 2.5:
-                            for f in (0.3, 0.7):
-                                space.add_circle(
-                                    (x + (u - x) * f, -y - (v - y) * f),
-                                    size * 0.28,
-                                    dxfattribs={"layer": "SIGNAL"},
-                                )
-    if modern:
+        if "strokeWidth" in row:
+            line.dxf.const_width = row["strokeWidth"]
+        if row.get("color") == "red":
+            line.dxf.color = 1
+        if extras is not None and row["mode"] == "signal":
+            line.dxf.layer = "SIGNAL"
+            if "dash" in row:
+                line.dxf.linetype = "SIGNAL_DASH"
+            draw(row["annotations"])
+    if extras is not None:
         doc.layers.add("SIGNAL")
-        for gid, group in drawing.groups.items():
-            for i, info in enumerate(group.get("labels", [])):
-                if "routeAnchor" in info:
-                    from route_labels import placed
-
-                    info = placed(drawing, gid, info)
-                if info.get("leader"):
-                    owned(leader(info["leader"]), gid, "line-leader", i)
-                if info.get("field") == "tag":
-                    h, rotation = info.get("height", size), info.get("angle", 0)
-                    if not (
-                        _pair(info.get("position"))
-                        and _finite(h)
-                        and h > 0
-                        and _finite(rotation)
-                    ):
-                        raise ValueError(f"Invalid line label for {gid}")
-                    owned(
-                        label(*info["position"], h, group["tag"], rotation),
-                        gid,
-                        "line-tag",
-                        i,
-                    )
-        levels = {
-            str(v) for p in drawing.parts.values() for v in p.get("levelMarks", [])
-        }
-        for args in labels:
-            label(*args)
-            x, y, h, text, angle = args
-            prefix, _, number = str(text).partition(" ")
-            if (
-                not angle
-                and number.strip() in levels
-                and prefix in {"HHLL", "HHL", "HLL", "HL", "NL", "LL", "LLL", "L", "H"}
-            ):
-                path([(x - 2.5 * h, y + 0.7 * h), (x + 2.5 * h, y + 0.7 * h)])
-        for x, y, a in extras.get("arrows", []):
-            c, s = cos(radians(a)), sin(radians(a))
-            space.add_solid(
-                [
-                    (x + size * (c * u - s * v), -y - size * (s * u + c * v))
-                    for u, v in [(1, 0), (-1, 0.45), (-1, -0.45)]
-                ]
-            )
+        draw(scene["annotations"])
     return doc
 
 

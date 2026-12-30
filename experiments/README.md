@@ -3,6 +3,9 @@
 Use the [short example](QUICKSTART.md) to add a custom symbol and keep
 the checked command.
 
+For a detailed SVG from the same layout, see the
+[shared geometry example](../docs/shared-renderer.md#detailed-svg).
+
 ## From a checkout to a checked DXF
 
 With uv and a single-sheet Semdio JSON file, run these commands at the

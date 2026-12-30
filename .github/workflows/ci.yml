@@ -28,7 +28,7 @@ jobs:
           rust=$!
           python -m pip install --target "$RUNNER_TEMP/native" ./fast &
           native=$!
-          python -m pip install "./python[exchange,schema]" "coverage==7.18.1" "pillow>=11"
+          python -m pip install "./python[exchange,schema]" "coverage==7.18.1" "pillow>=11" "resvg-py==0.6.0"
           wait "$rust"
           wait "$native"
           test -x rust/target/release/examples/replay
@@ -50,6 +50,7 @@ jobs:
       - name: Check optional DXF renderer and independent geometry references
         run: |
           export PYTHONPATH=python:experiments
+          python -c "import resvg_py, PIL"
           python -m unittest discover -s experiments &
           renderer=$!
           python -m unittest discover -s tools/agent_eval

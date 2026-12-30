@@ -22,6 +22,7 @@ class SceneGeometry(unittest.TestCase):
             )
         d.connect("line", "n", "a", "group", "Feed", via=[[155, 100]])
         shapes = {"trim": Shape().line((-4, 0), (4, 0))}
+        d.parts["a"]["vacantSockets"] = {"out": {"name": "right", "offset": [6, 0]}}
         first = scene_geometry(d, shapes=shapes)
         moved, _ = d.edit("move", "tank", [110, 120])
         scene = json.loads(
@@ -31,6 +32,12 @@ class SceneGeometry(unittest.TestCase):
         self.assertEqual(first["objects"]["n"]["position"], [118, 100])
         self.assertEqual(obj["n"]["owner"], "tank")
         self.assertEqual(obj["n"]["position"], [128, 120])
+        self.assertEqual(obj["n"]["contacts"]["out"][0]["position"], [128, 120])
+        self.assertEqual(
+            obj["a"]["contacts"]["out"],
+            [{"line": None, "name": "right", "position": [206, 100]}],
+        )
+        self.assertEqual(obj["b"]["contacts"]["out"], [])
         self.assertEqual(obj["a"]["block"], obj["b"]["block"])
         self.assertEqual(obj["a"]["kind"], "gate_valve")
         self.assertEqual(obj["a"]["shape"], "trim")

@@ -6,7 +6,7 @@ the same geometry that produces SVG and DXF. The Draw editor, AI workflows,
 collaboration, project UI and simulation UI stay in the commercial product.
 A viewer consumer should need neither a service account nor an AI call.
 
-## First implementation
+## Shared geometry snapshot
 
 The [experimental writer](../experiments/semdio_render.py) now resolves
 blocks and instances once per export using the same functions as
@@ -25,8 +25,48 @@ snapshot is disposable. Save the original Semdio model for future edits.
   approximation. Curve parsing still needs optional dependencies.
 - Each route carries endpoint IDs, physical port keys, displayed names,
   group, mode and vertices. A mount links a nozzle to its owner and does
-  not create a pipe. Signal mode is available, but the scene does not yet
-  carry line styles, labels, leaders or free annotations.
+  not create a pipe. Each object's `contacts` table lists the sheet position,
+  displayed contact name, mode and line ID per port use. A vacant socket has
+  a null line ID. An empty list means the model supplies no contact location.
+- `tagPlacement` controls the machine tag's visibility. Object annotations
+  contain visible fields, callouts, leaders and underlines. The sheet holds
+  group labels resolved against current route lengths, free notes, level
+  marks and arrows. Annotations carry owner, role and index. Free notes
+  and arrows have no owner. Connections can carry dashes, data markers,
+  red strokes and explicit wide lines under the experimental DXF rules.
+- Pass `require_artwork=True` to refuse all schematic substitutions. The
+  snapshot does not certify that supplied artwork matches a scanned drawing.
+
+## Detailed SVG
+
+The [SVG adapter](../experiments/scene_svg.py) reads the same scene that
+drives the experimental DXF export. Pass the sheet viewport explicitly in
+model coordinates. This example uses the synthetic manifold fixture.
+
+```python
+from pathlib import Path
+from scene_svg import render_scene
+from semdio_render import export, scene_geometry
+from test_dense import panel
+
+drawing = panel()
+scene = scene_geometry(drawing)
+Path("panel.svg").write_text(render_scene(scene, (0, 0, 400, 220)), encoding="utf-8")
+export(drawing).saveas("panel.dxf")
+```
+
+The [manifold check](../experiments/test_scene_svg.py) compares a 1,600 by
+880 pixel resvg raster and the geometry of a reopened DXF with a separately
+drawn reference. Eight valves move and 16 tags change. At one pixel of
+tolerance, SVG outline F1 was 100% before and after the edits and 100% for
+the change mask. Comparing the old SVG with the edited reference gave
+64.25%. Text is excluded from these masks. Each revision checks 24 text
+values and their placement, height and width factor separately. Native
+font metrics and line weights can still differ. An independent bend case
+moves the line label from (63, 21) to (62, 32) in both formats.
+
+The legacy exchange preview remains unchanged. Do not use the detailed
+SVG as a replacement for its exchange metadata.
 
 The [reopen test](../experiments/test_scene.py) moves a tank, checks its
 nozzle and orthogonal route against explicit coordinates, and compares the
@@ -34,19 +74,16 @@ result with a saved DXF read back through ezdxf. It also covers custom block
 reuse and orientation. Run it with the [experiment dependencies](../experiments/README.md).
 
 ```sh
-PYTHONPATH=python:experiments python -m unittest discover -s experiments -p test_scene.py
+python -m pip install "resvg-py==0.6.0" "pillow>=11"
+PYTHONPATH=python:experiments python -m unittest discover -s experiments -p "test_scene*.py"
 ```
 
 ## Remaining work and acceptance
 
-1. **Complete the scene.** Share tag placement, field layouts, callouts,
-   group labels, free text, arrows, signal styles and visibility rules.
-   Include analytic bounds and connected and vacant port positions. Return
-   explicit unknown positions for ports without geometry. Report every
-   approximation or unsupported shape with the object ID and reason. Strict
-   export must fail when required artwork cannot be represented.
-2. **Use the scene in both formats.** Implement a detailed SVG adapter and
-   compare with independently reopened DXF. Test custom outlines, rotations,
+1. **Complete the scene.** Include analytic bounds. Report every unsupported
+   style or shape with its object ID and reason. Check arrow and annotation
+   ownership when an external source contains matching text.
+2. **Expand format coverage.** Test custom outlines, rotations,
    relative dimensions, mounted nozzles, labels and signals before and after
    edits. Keep exchange metadata and old files readable. The current
    [exchange SVG](../python/semdio/exchange.py) still uses rectangles.
@@ -67,5 +104,5 @@ PYTHONPATH=python:experiments python -m unittest discover -s experiments -p test
    synthetic reproductions for CI. Private evaluation sheets stay local,
    including their model data, geometry and screenshots.
 
-The snapshot is an experimental interface. Browser performance and SVG/DXF
-visual equivalence remain unmeasured for it.
+The snapshot is experimental. Browser performance and industrial SVG/DXF
+equivalence remain unmeasured for it.
