@@ -43,6 +43,41 @@ class Parity(unittest.TestCase):
         cls.proc.wait(timeout=10)
         cls.proc.stdout.close()
 
+    def test_primary_element_loop(self):
+        for kind, function, allowed in [
+            ("orifice", "FE", True),
+            ("venturi", "FE", True),
+            ("flange", "FE", False),
+            ("orifice", "FI", False),
+            ("venturi", None, False),
+        ]:
+            with self.subTest(kind=kind, function=function):
+                d = Drawing.create("Feed")
+                d.add(
+                    "fe",
+                    "FE-11",
+                    kind,
+                    100,
+                    100,
+                    "fitting",
+                    **({"function": function} if function else {}),
+                )
+                self.check_commands(
+                    d,
+                    cmd("define_loop", "L", "F-11"),
+                    cmd("set_loops", "fe", ["L"]),
+                    accept=allowed,
+                )
+                if allowed:
+                    self.check_commands(
+                        d,
+                        cmd("define_loop", "L", "F-11"),
+                        cmd("set_loops", "fe", ["L"]),
+                        cmd("rename", "fe", "FE-12"),
+                        cmd("set_loops", "fe", []),
+                        cmd("remove_loop", "L"),
+                    )
+
     def check_commands(self, drawing, *commands, accept=True):
         base = deepcopy(drawing.plant)
         ok, response = replay(self.proc, base, commands)

@@ -4,6 +4,11 @@ A Semdio control loop has a stable ID, an optional tag and a set of members.
 The standalone DEXPI projection preserves instrument membership. Keep the
 Semdio JSON companion when a valve or other equipment belongs to the loop.
 
+Explicit FE orifices and venturis retain their loop IDs in Semdio JSON and
+the object and loop CSV files. The current DEXPI 2.0.1 exporter rejects these
+fittings with `DEXPI_UNSUPPORTED` before writing XML. A companion cannot
+enable an unsupported export.
+
 ## What crosses the boundary
 
 | Semdio | DEXPI XML |

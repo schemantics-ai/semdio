@@ -242,6 +242,27 @@ class Exchange(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "UNSUPPORTED"):
                 export_drawing(self.d, self.out, formats=[fmt])
 
+    def test_primary_element_loop_exchange(self):
+        for kind in ("orifice", "venturi"):
+            with self.subTest(kind=kind):
+                d = Drawing.create("Flow")
+                d.add("primary", "FE-801", kind, 50, 50, "fitting", function="FE")
+                d, _ = d.edit("define_loop", "L", "F-801")
+                d, _ = d.edit("set_loops", "primary", ["L"])
+                path = self.out / kind
+                export_drawing(d, path, formats=["csv", "loops"])
+                with (path / "loops.csv").open() as f:
+                    (row,) = csv.DictReader(f)
+                    self.assertEqual(json.loads(row["members"]), ["primary"])
+                with (path / "objects.csv").open() as f:
+                    (row,) = csv.DictReader(f)
+                    self.assertEqual(json.loads(row["loop_ids"]), ["L"])
+                with self.assertRaisesRegex(
+                    ValueError, "DEXPI_UNSUPPORTED: fitting:" + kind
+                ):
+                    export_drawing(d, path / "xml", formats="dexpi")
+                self.assertFalse((path / "xml" / "drawing.dexpi.xml").exists())
+
     def test_loop_register_and_history(self):
         from semdio import Session
 

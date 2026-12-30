@@ -691,7 +691,11 @@ impl<'a> Graph<'a> {
             if let Some(ids) = map(d)?.get("loopIds") {
                 let loops = ids.as_array().ok_or(Error::Structure)?;
                 let mut seen = BTreeSet::new();
-                if !matches!(group, "instrument" | "control" | "valve" | "actuator")
+                let primary_element = group == "fitting"
+                    && matches!(kind, "venturi" | "orifice")
+                    && map(d)?.get("function").and_then(Value::as_str) == Some("FE");
+                if !(matches!(group, "instrument" | "control" | "valve" | "actuator")
+                    || primary_element)
                     || loops.is_empty()
                 {
                     return Err(invalid(k, "Invalid loop member"));

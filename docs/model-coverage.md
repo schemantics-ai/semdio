@@ -78,6 +78,9 @@ A positioner in the instrument group can name one valve by object ID.
 Several positioners can reference the same valve. Their sheet placements
 are independent. The relationship creates no pipe or signal line.
 An instrument, control, actuator or valve can declare one or more distinct loop IDs.
+An orifice or venturi with drawing group `fitting` and an explicit `function` of
+`FE` may also participate. This retains its physical pipe ports. A printed FE
+tag alone does not grant loop membership. See the [exchange limits](loop-exchange.md).
 IDs are case-sensitive and use ASCII letters, digits, underscores, dots
 and hyphens. Omit `loopIds` if membership is unknown. Membership groups
 records by ID without asserting that the loop is complete or functional.

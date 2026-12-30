@@ -680,7 +680,14 @@ class Drawing:
             if "loopIds" in t:
                 loops = t["loopIds"]
                 if (
-                    t["group"] not in ("instrument", "control", "valve", "actuator")
+                    (
+                        t["group"] not in ("instrument", "control", "valve", "actuator")
+                        and not (
+                            t["group"] == "fitting"
+                            and obj["kind"] in ("venturi", "orifice")
+                            and t.get("function") == "FE"
+                        )
+                    )
                     or not isinstance(loops, list)
                     or not loops
                     or any(
