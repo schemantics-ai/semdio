@@ -179,7 +179,7 @@ def build(data):
             obj.note(**note)
     for index, row in enumerate(_rows(data, "nozzles")):
         where = f"nozzles[{index}]"
-        _keys(row, where, "id owner name", "inlet offset cap tag")
+        _keys(row, where, "id owner name", "inlet offset cap tag port_offset")
         _record(row, where, ids)
         owner = _text(row["owner"], where)
         if owner not in objects:
@@ -195,6 +195,7 @@ def build(data):
             id=row["id"],
             offset=row.get("offset"),
             cap=row.get("cap"),
+            port_offset=row.get("port_offset"),
             tag=row.get("tag"),
             inlet=row.get("inlet", False),
         )

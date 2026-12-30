@@ -55,6 +55,46 @@ def _departure(vertices, start):
     return "bottom" if v > y else "top"
 
 
+def _validate_stem(owner, part, kind):
+    # Core coordinates always locate the process port. Only known convex
+    # profiles support an explicit axial extension from the shell.
+    from semdio.editable import _point
+
+    mount = part["mountOffset"]
+    profile = owner.get("profile")
+    if (
+        not _point(mount)
+        or owner.get("angle")
+        or owner.get("shape")
+        or owner.get("outline")
+        or part.get("angle")
+        or part.get("shape")
+        or part.get("outline")
+        or not (
+            profile in ("circle", "box")
+            or (profile is None and kind in ("pump", "tank", "centrifugal_pump"))
+        )
+    ):
+        raise ValueError("Expected an axial nozzle on a circle or box")
+    box = profile == "box" or (profile is None and kind == "tank")
+    for i, (start, end) in enumerate(zip(mount, part["offset"])):
+        if start == end:
+            continue
+        radius = (
+            owner[("width", "height")[i]] / 2
+            if box
+            else min(owner["width"], owner["height"]) / 2
+        )
+        if (
+            abs(start) == radius
+            and abs(end) > radius
+            and (start > 0) == (end > 0)
+            and mount[1 - i] == part["offset"][1 - i]
+        ):
+            return
+    raise ValueError("Nozzle port must extend outwards from the shell")
+
+
 def check_contacts(drawing):
     """Keep generated nozzles on their owner and tee legs on distinct rays."""
     sockets = set()
@@ -62,6 +102,8 @@ def check_contacts(drawing):
     # Legacy imported mounts can express ownership without flow direction.
     pipe_ends = {}
     for uid, part in drawing.parts.items():
+        if "mountOffset" in part and not part.get("observedContact"):
+            raise ValueError(f"Missing nozzle mount evidence on {uid}")
         if "observedContact" in part and (
             part["observedContact"] is not True
             or part["group"] != "nozzle"
@@ -70,7 +112,14 @@ def check_contacts(drawing):
             raise ValueError(f"Invalid observed nozzle {uid}")
         if part["group"] != "nozzle":
             continue
-        socket = (part["owner"], *part["offset"])
+        if "mountOffset" in part:
+            _validate_stem(
+                drawing.parts[part["owner"]],
+                part,
+                drawing.plant["objects"][part["owner"]]["kind"],
+            )
+        mount = part.get("mountOffset", part["offset"])
+        socket = (part["owner"], *mount)
         if socket in sockets:
             raise ValueError(f"Duplicate nozzle contact {uid}")
         sockets.add(socket)
@@ -79,7 +128,7 @@ def check_contacts(drawing):
 
         owner = drawing.parts[part["owner"]]
         midpoints = _midpoints(owner)
-        x, y = map(abs, part["offset"])
+        x, y = map(abs, mount)
         w, h = owner["width"] / 2, owner["height"] / 2
         if part.get("generated") and midpoints.get(part["name"]) != part["offset"]:
             raise ValueError(f"Detached generated nozzle {uid}")
@@ -117,10 +166,11 @@ def check_contacts(drawing):
             if (
                 owner.get("angle")
                 or owner.get("outline")
-                or not _on_outline([contour], part["offset"])
+                or not _on_outline([contour], mount)
             ):
                 raise ValueError(f"Off-edge observed nozzle {uid}")
         # Same side convention as Drawing.nozzle, including corner ties.
+        x, y = map(abs, part["offset"])
         if part["axis"] != int(x * h >= y * w):
             raise ValueError(f"Invalid nozzle slide axis {uid}")
         bind = drawing.plant["lines"]["bind_" + uid]

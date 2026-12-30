@@ -211,6 +211,7 @@ def _nozzle_binding(d, uid):
         "id": uid,
         "contact": _contact_binding(d, uid),
         "offset": list(part["offset"]),
+        **({"mountOffset": list(part["mountOffset"])} if "mountOffset" in part else {}),
         "mount": [mount[k] for k in ("start", "sourcePort", "end", "targetPort")],
     }
 
@@ -247,6 +248,12 @@ def _check_extensions(d, *, legacy=None):
     unresolved = set()
     for uid, part in d.parts.items():
         _inside(size, d.position(uid), uid)
+        if "mountOffset" in part:
+            _inside(
+                size,
+                [a + b for a, b in zip(d.position(part["owner"]), part["mountOffset"])],
+                uid,
+            )
         _validate_profile(part)
         if "sourceTag" in part and (
             part["group"] != "nozzle"
@@ -439,8 +446,18 @@ class Part:
             raise AttributeError(name)
         return Port(self, name)
 
-    def nozzle(self, name, *, offset=None, cap=None, inlet=False, id=None, tag=None):
-        """Declare an observed nozzle by local offset or (cap side, local x)."""
+    def nozzle(
+        self,
+        name,
+        *,
+        offset=None,
+        cap=None,
+        port_offset=None,
+        inlet=False,
+        id=None,
+        tag=None,
+    ):
+        """Place a shell mount and optional distinct pipe tip relative to the owner."""
         if cap is not None:
             parent = self.sheet.drawing.parts[self.id]
             if (
@@ -458,7 +475,11 @@ class Part:
         draft = Drawing(deepcopy(self.sheet.drawing.plant))
         if draft.parts[self.id].get("pending"):
             raise ValueError("Resolve equipment before attaching nozzles")
-        draft.nozzle(uid, self.id, name, _pair(offset), inlet)
+        mount = _pair(offset)
+        tip = mount if port_offset is None else _pair(port_offset)
+        draft.nozzle(uid, self.id, name, tip, inlet)
+        if tip != mount:
+            draft.parts[uid]["mountOffset"] = mount
         if tag is not None:
             if tag != draft.parts[uid]["tag"]:
                 raise ValueError(

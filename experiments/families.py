@@ -67,6 +67,11 @@ def family(part):
     def diamond():
         return shape.polygon((-x, 0), (0, y), (x, 0), (0, -y))
 
+    if group == "nozzle" and "mountOffset" in part:
+        u, v = part["mountOffset"]
+        a, b = part["offset"]
+        return shape.line((u - a, b - v), origin)
+
     if group == "actuator" and name == "actuator":
         # Transform the valve center into the block's local CAD frame.
         dx, dy = part["offset"]

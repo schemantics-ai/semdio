@@ -45,3 +45,30 @@ Keep model.json alongside sheet.dxf. The CLI reopens the original for edit.dxf. 
 [Trial results and limits](../docs/agent-sheet.md)
 
 [Profiles and connection review](PROFILES.md)
+
+### A nozzle with a projecting stem
+
+Use two offsets when the pipe begins beyond the equipment wall. Both are
+measured from the equipment center, with positive y down. The nozzle owns
+the stem. Its free tip is the connection point and moves with the equipment.
+
+```python
+from semdio_easy import Sheet
+
+sheet = Sheet()
+pump = sheet.pump("P1", at=(100, 100), size=(80, 80), profile="circle")
+outlet = pump.nozzle("N1", offset=(40, 0), port_offset=(55, 0))
+valve = sheet.valve("V1", at=(220, 100))
+sheet.pipe(outlet, valve.left, id="feed")
+pump.move(dx=12)
+assert sheet.drawing.route("feed")[0] == [167, 100]
+```
+
+JSON nozzle rows accept the same optional `port_offset` pair. Omit it for
+a flush connection. Use an unrotated box or circle with a straight outward
+stem perpendicular to the wall. Angled stems and custom outlines with a
+separate tip are unsupported. In the saved model, the standard nozzle offset
+locates the tip. The experimental `mountOffset` field locates the wall.
+Sheet checks the wall and draws the stem in its DXF. Other readers may only
+interpret the tip. A hidden owner-derived tag may change after renaming the
+owner. Use stable IDs to track identity.
