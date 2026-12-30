@@ -32,6 +32,35 @@ assert inspect_xml(target)["segments"] == audit["segments"]
 
 Use the [reference sheet](https://dexpi.org/specification/2.0.1/html/_static/reference_pid.xml) and [official XSD](https://dexpi.org/specification/2.0.1/html/_static/DEXPI_XML_Schema.xsd) for this example. The validator checks the XSD digest before loading it. It requires the optional schema extra. XML input may not declare a DTD.
 
+## Change multiple tags together
+
+Use `retag_many_xml` to make one revision of a supported XML document.
+Each triple contains the stable object ID, its current tag and the new
+tag. All edits refer to the same input. You can swap names without a
+temporary tag. For example, on the public DEXPI reference drawing:
+
+```python
+from pathlib import Path
+from semdio.native_xml import retag_many_xml
+
+raw = Path("reference_pid.xml").read_bytes()
+edits = [
+    ("CentrifugalPump1", "P4711", "P4712"),
+    ("ReciprocatingPump1", "P4712", "P4711"),
+]
+updated = retag_many_xml(raw, edits)
+with Path("pumps-revised.xml").open("xb") as out:
+    out.write(updated)
+```
+
+A stale value, a repeated target ID, a conflicting final name or an
+unsupported binding raises `ValueError` before any output bytes are
+returned. The caller controls file writes. Name checks follow the same
+scope as single edits. Proteus checks the element type, while DEXPI
+checks TagName across indexed objects. Existing unrelated duplicates
+remain untouched. Sequence-only restrictions and unbound label limits
+still apply. See the [batch checks and timings](agent-batch-tags.md).
+
 ## Support boundaries
 
 - **DEXPI 2.0.1** requires Core and Plant imports with the corresponding prefixes and a PlantModel. Edit simple equipment TagName fields with an expected value. Structured numbers can change while preserving separators, prefix and suffix. The editor updates exact single-attribute labels and unambiguous literal equipment labels. Unsupported bindings may reject an edit. Check unbound text and vendor-specific annotations separately. Changes are byte patches to the original XML. Use this workflow on independent documents. A document edit cannot refresh an existing Semdio exchange fingerprint.

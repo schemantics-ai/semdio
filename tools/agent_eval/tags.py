@@ -14,7 +14,12 @@ Shared reference: Python stdlib xml.etree.ElementTree and re available. Semdio A
 """
 
 
-def prepare(folder, src, arm):
+BATCH = """Write reusable def retag(raw: bytes, edits: list[tuple[str,str,str]]) -> bytes for input.xml. Each tuple is (ID, expected tag, replacement). Apply all changes against one snapshot, including separate numeric sequence fields and every bound text label when present. Handle equipment tags, plus valve names and piping system line numbers when requested. Preserve all other bytes including comments and substrings in unrelated fields. Support reversal, reordered changes and length changes. Raise ValueError for missing or repeated IDs and stale tags. No hardcoded IDs, offsets or answers. Leave tag_check.py unread and unchanged.
+Shared reference: Python stdlib xml.etree.ElementTree and re available. Semdio arm only: from semdio.native_xml import retag_many_xml. retag_many_xml(raw, edits) returns bytes, checks IDs and old tags, updates linked labels and sequences and raises ValueError for invalid edits.
+"""
+
+
+def prepare(folder, src, arm, batch=False):
     raw = src.read_bytes()
     name, _, uid, old, new, *_ = fixture(raw)
     folder.mkdir()
@@ -35,6 +40,19 @@ def prepare(folder, src, arm):
     for file, cmd in [("install", install), ("py", 'exec .venv/bin/python "$@"')]:
         (folder / file).write_text("#!/bin/sh\nset -eu\n" + cmd + "\n")
         (folder / file).chmod(0o755)
+    if batch:
+        from batch_check import plan
+
+        (folder / "check.py").rename(folder / "tag_check.py")
+        shutil.copyfile(Path(__file__).with_name("batch_check.py"), folder / "check.py")
+        edits = plan(CASES.index(fixture(raw)), raw)[0]
+        return (
+            TASK.splitlines()[0]
+            + "\n"
+            + BATCH
+            + f"Edits for input.xml: {edits!r}. "
+            + method
+        )
     return TASK + f"File {name}, target {uid}, '{old}' to '{new}'. " + method
 
 
@@ -43,6 +61,7 @@ if __name__ == "__main__":
     for k in ("interop", "reference", "out"):
         parser.add_argument(k, type=Path)
     parser.add_argument("--launch", action="store_true")
+    parser.add_argument("--batch", action="store_true")
     args = parser.parse_args()
     args.out.mkdir(parents=True)
     tasks = {}
@@ -52,7 +71,7 @@ if __name__ == "__main__":
             raise ValueError("Wrong fixture")
         for arm in "AC" if i % 2 else "CA":
             folder = args.out / f"{arm}{i}"
-            tasks[folder] = prepare(folder, src, arm)
+            tasks[folder] = prepare(folder, src, arm, args.batch)
             folder.with_suffix(".prompt").write_text(tasks[folder])
     if args.launch:
         with ThreadPoolExecutor(6) as pool:

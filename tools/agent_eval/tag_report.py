@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from batch_check import plan
 from tag_check import CASES, expected_bytes, fixture
 
 HERE = Path(__file__).resolve().parent
@@ -18,29 +19,34 @@ from pathlib import Path
 sys.path.insert(0,'.')
 if sys.argv[1]:
     sys.path.insert(0,sys.argv[1])
-from tag_check import check,fixture
+from tag_check import CASES,fixture
 from solution import retag
 raw=Path("input.xml").read_bytes()
-_,_,uid,old,new,*_=fixture(raw)
+if sys.argv[2]=="batch":
+    from batch_check import check,plan
+    args=(plan(CASES.index(fixture(raw)),raw)[0],)
+else:
+    from tag_check import check
+    args=fixture(raw)[2:5]
 check(retag,raw)
 check(retag,raw,held=True)
 times=[]
 for _ in range(9):
     start=time.perf_counter()
-    retag(raw,uid,old,new)
+    retag(raw,*args)
     times.append((time.perf_counter()-start)*1000)
 cross="n/a"
 if Path("other.xml").exists():
     try:
         check(retag,Path("other.xml").read_bytes())
         cross="pass"
-    except ValueError:
-        cross="rejected"
+    except ValueError as exc:
+        cross="incorrect_output" if str(exc).startswith("Unexpected tag, sequence") else "rejected"
 print(statistics.median(times),cross)
 """
 
 
-def trial(folder, i, reviewed):
+def trial(folder, i, reviewed, batch=False):
     events = [
         json.loads(line)
         for line in folder.with_suffix(".jsonl").read_text().splitlines()
@@ -75,14 +81,24 @@ def trial(folder, i, reviewed):
             or not any("./install" in e["item"]["command"] for e in calls)
         ):
             raise ValueError("Incomplete trial")
-        if (folder / "check.py").read_bytes() != (HERE / "tag_check.py").read_bytes():
+        checker = "batch_check.py" if batch else "tag_check.py"
+        if (folder / "check.py").read_bytes() != (HERE / checker).read_bytes():
             raise ValueError("Checker changed")
-        if (folder / "result.xml").read_bytes() != expected_bytes(raw, CASES[i][4]):
+        if (
+            batch
+            and (folder / "tag_check.py").read_bytes()
+            != (HERE / "tag_check.py").read_bytes()
+        ):
+            raise ValueError("Fixture logic changed")
+        wanted = plan(i, raw)[1] if batch else expected_bytes(raw, CASES[i][4])
+        if (folder / "result.xml").read_bytes() != wanted:
             raise ValueError("Incorrect result")
         status = "visible"
         if reviewed:
             with TemporaryDirectory() as temp:
                 shutil.copyfile(HERE / "tag_check.py", Path(temp) / "tag_check.py")
+                if batch:
+                    shutil.copyfile(HERE / checker, Path(temp) / checker)
                 shutil.copyfile(folder / "solution.py", Path(temp) / "solution.py")
                 (Path(temp) / "input.xml").write_bytes(raw)
                 package = (
@@ -96,7 +112,15 @@ def trial(folder, i, reviewed):
                         raise ValueError("Wrong transfer input")
                     shutil.copyfile(other, Path(temp) / "other.xml")
                 elapsed, cross = subprocess.check_output(
-                    [sys.executable, "-I", "-S", "-c", REPLAY, package],
+                    [
+                        sys.executable,
+                        "-I",
+                        "-S",
+                        "-c",
+                        REPLAY,
+                        package,
+                        "batch" if batch else "single",
+                    ],
                     cwd=temp,
                     timeout=60,
                     text=True,
@@ -132,9 +156,10 @@ if __name__ == "__main__":
         action="store_true",
         help="Execute all six generated solutions after review",
     )
+    parser.add_argument("--batch", action="store_true")
     args = parser.parse_args()
     rows = [
-        trial(args.folder / f"{arm}{i + 1}", i, args.replay_reviewed)
+        trial(args.folder / f"{arm}{i + 1}", i, args.replay_reviewed, args.batch)
         for i in range(3)
         for arm in "AC"
     ]

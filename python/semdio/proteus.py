@@ -194,36 +194,27 @@ def _attribute_range(raw, start, name):
     raise ValueError("Unsupported tag attribute")
 
 
-def retag(raw, root, offsets, key, expected, replacement):
+def retag(raw, root, offsets, targets):
     from xml.sax.saxutils import escape
 
-    from .native_xml import _index, _sequence, _tag
+    from .native_xml import _index, _sequence
 
     index = _index(root, True)
     objects, _ = index
-    unit = objects.get(key)
     roles = {
         "Equipment": "TagName",
         "PipingComponent": "PipingComponentName",
         "PipingNetworkSystem": "LineNumber",
     }
-    if (
-        unit is None
-        or unit.tag not in roles
-        or not expected
-        or _tag(unit, True) != expected
-    ):
-        raise ValueError("Equipment tag conflict")
-    if any(
-        other is not unit and other.tag == unit.tag and _tag(other, True) == replacement
-        for other in objects.values()
-    ):
-        raise ValueError("Duplicate tag")
     audit = _inspect(root, index=index, collect_references=False)
     if any(i["reason"] != "unresolved" for i in audit["issues"]):
         raise ValueError("Invalid Proteus references or numbers")
+    occupied = {
+        (obj.tag, audit["objects"][key]["tag"])
+        for key, obj in objects.items()
+        if key not in targets
+    }
     changes = {}
-    names = {"TagName", roles[unit.tag]}
 
     def patch(el, attr, old, new):
         if el.get(attr) != old:
@@ -232,33 +223,49 @@ def retag(raw, root, offsets, key, expected, replacement):
             new, {'"': "&quot;", "'": "&apos;"}
         ).encode()
 
-    if unit.get("TagName") is not None:
-        patch(unit, "TagName", expected, replacement)
-    fields = {}
-    for el in unit.findall("GenericAttributes/GenericAttribute"):
-        name = el.get("Name", "").removesuffix("AssignmentClass")
-        if name in names or name in (
-            "TagNamePrefix",
-            "TagNameSequenceNumber",
-            "TagNameSuffix",
+    for key, (expected, replacement) in targets.items():
+        unit = objects.get(key)
+        if (
+            unit is None
+            or unit.tag not in roles
+            or not expected
+            or audit["objects"][key]["tag"] != expected
         ):
-            if name in fields:
-                raise ValueError("Ambiguous tag")
-            fields[name] = el
-    for name in fields.keys() & names:
-        patch(fields[name], "Value", expected, replacement)
-    if fields.keys() - names:
-        prefix, number, suffix = (
-            fields[n].get("Value", "") if n in fields else ""
-            for n in ("TagNamePrefix", "TagNameSequenceNumber", "TagNameSuffix")
-        )
-        seq = _sequence(prefix, number, suffix, expected, replacement)
-        patch(fields["TagNameSequenceNumber"], "Value", number, seq)
+            raise ValueError("Equipment tag conflict")
+        if (unit.tag, replacement) in occupied:
+            raise ValueError("Duplicate tag")
+        occupied.add((unit.tag, replacement))
+        names = {"TagName", roles[unit.tag]}
+        if unit.get("TagName") is not None:
+            patch(unit, "TagName", expected, replacement)
+        fields = {}
+        for el in unit.findall("GenericAttributes/GenericAttribute"):
+            name = el.get("Name", "").removesuffix("AssignmentClass")
+            if name in names or name in (
+                "TagNamePrefix",
+                "TagNameSequenceNumber",
+                "TagNameSuffix",
+            ):
+                if name in fields:
+                    raise ValueError("Ambiguous tag")
+                fields[name] = el
+        for name in fields.keys() & names:
+            patch(fields[name], "Value", expected, replacement)
+        if fields.keys() - names:
+            prefix, number, suffix = (
+                fields[n].get("Value", "") if n in fields else ""
+                for n in ("TagNamePrefix", "TagNameSequenceNumber", "TagNameSuffix")
+            )
+            seq = _sequence(prefix, number, suffix, expected, replacement)
+            patch(fields["TagNameSequenceNumber"], "Value", number, seq)
     for text in root.iter("Text"):
         refs = text.findall("TextStringFormatSpecification/ObjectAttributesReference")
         for ref in refs:
-            if ref.get("ItemID") != key:
+            key = ref.get("ItemID")
+            if key not in targets:
                 continue
+            expected, replacement = targets[key]
+            names = {"TagName", roles[objects[key].tag]}
             name = ref.get("DependantAttribute", "").removesuffix("AssignmentClass")
             if name not in names and name != "TagNameSequenceNumber":
                 continue
@@ -272,6 +279,6 @@ def retag(raw, root, offsets, key, expected, replacement):
         cursor = b
     result = b"".join(parts + [raw[cursor:]])
     verified = _inspect(_parse(result)[0], collect_references=False)
-    if verified["objects"][key]["tag"] != replacement:
+    if any(verified["objects"][key]["tag"] != new for key, (_, new) in targets.items()):
         raise ValueError("Tag verification failed")
     return result

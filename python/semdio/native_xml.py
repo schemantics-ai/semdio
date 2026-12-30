@@ -388,52 +388,86 @@ def _sequence(prefix, number, suffix, expected, replacement):
 
 def retag_xml(raw, object_id, expected, replacement):
     """Patch equipment tags, Proteus component names or Proteus line numbers and bound labels."""
-    if (
-        not isinstance(replacement, str)
-        or not replacement.strip()
-        or replacement != replacement.strip()
-        or not replacement.isprintable()
-    ):
-        raise ValueError("Invalid tag")
-    if len(replacement.encode()) > 1024:
-        raise ValueError("Oversized tag")
+    return retag_many_xml(raw, [(object_id, expected, replacement)])
+
+
+def retag_many_xml(raw, edits):
+    """Apply (ID, expected tag, new tag) triples simultaneously to one XML snapshot."""
+    targets = {}
+    for edit in edits:
+        if not isinstance(edit, (list, tuple)) or len(edit) != 3:
+            raise ValueError("Expected an ID, old tag and new tag")
+        key, expected, replacement = edit
+        if not isinstance(key, str) or not key or key in targets:
+            raise ValueError("Missing or repeated target ID")
+        if (
+            not isinstance(replacement, str)
+            or not replacement.strip()
+            or replacement != replacement.strip()
+            or not replacement.isprintable()
+        ):
+            raise ValueError("Invalid tag")
+        if len(replacement.encode()) > 1024:
+            raise ValueError("Oversized tag")
+        targets[key] = (expected, replacement)
+    if not targets:
+        raise ValueError("Empty retag batch")
     offsets = {}
     root, spans = _parse(raw, offsets)
     if _profile(root).startswith("Proteus "):
         from .proteus import retag
 
-        return retag(raw, root, offsets, object_id, expected, replacement)
+        return retag(raw, root, offsets, targets)
     objects, parents = _index(root, False)
     errors = _audit(root, objects, parents, False)
     if errors:
         raise ValueError(f"Invalid XML field: {errors[0]}")
-    obj = objects.get(object_id)
-    if obj is None or not obj.get("type", "").startswith("Plant/ProcessEquipment."):
-        raise ValueError("Expected a process equipment ID")
-    tag = _field(obj, "TagName")
-    if not expected or tag is None or tag.text != expected:
-        raise ValueError("Tag conflict")
-    if any(
-        other is not obj
-        and other.findtext("Data[@property='TagName']/String") == replacement
-        for other in objects.values()
-    ):
-        raise ValueError("Duplicate tag")
-    changes = {tag: replacement}
-    parts = [
-        _field(obj, "TagName" + key) for key in ("Prefix", "SequenceNumber", "Suffix")
-    ]
-    if any(part is not None for part in parts):
-        prefix, number, suffix = (
-            part.text or "" if part is not None else "" for part in parts
+    # Reserve untouched tags first. Swaps do not need a temporary name.
+    occupied = {
+        obj.findtext("Data[@property='TagName']/String")
+        for key, obj in objects.items()
+        if key not in targets
+    }
+    changes = {}
+    for object_id, (expected, replacement) in targets.items():
+        obj = objects.get(object_id)
+        if obj is None or not obj.get("type", "").startswith("Plant/ProcessEquipment."):
+            raise ValueError("Expected a process equipment ID")
+        tag = _field(obj, "TagName")
+        if not expected or tag is None or tag.text != expected:
+            raise ValueError("Tag conflict")
+        if replacement in occupied:
+            raise ValueError("Duplicate tag")
+        occupied.add(replacement)
+        changes[tag] = replacement
+        parts = [
+            _field(obj, "TagName" + key)
+            for key in ("Prefix", "SequenceNumber", "Suffix")
+        ]
+        if any(part is not None for part in parts):
+            prefix, number, suffix = (
+                part.text or "" if part is not None else "" for part in parts
+            )
+            changes[parts[1]] = _sequence(prefix, number, suffix, expected, replacement)
+
+    def target(refs):
+        return next(
+            (
+                token[1:]
+                for ref in refs
+                for token in ref.get("objects", "").split()
+                if token.startswith("#") and token[1:] in targets
+            ),
+            None,
         )
-        changes[parts[1]] = _sequence(prefix, number, suffix, expected, replacement)
 
     # Some writers bind literal equipment labels through the enclosing group.
     for group in root.findall(".//Object[@type='Core/Diagram.RepresentationGroup']"):
         refs = group.findall("References[@property='Represents']")
-        if not any("#" + object_id in ref.get("objects", "").split() for ref in refs):
+        object_id = target(refs)
+        if object_id is None:
             continue
+        expected, replacement = targets[object_id]
         for label in group.findall(
             "Components/Object[@type='Plant/Diagram.EquipmentTagNameLabel']"
         ):
@@ -456,10 +490,10 @@ def retag_xml(raw, object_id, expected, replacement):
         )
         for fragment in fragments:
             refs = fragment.findall("References[@property='Object']")
-            if not any(
-                "#" + object_id in ref.get("objects", "").split() for ref in refs
-            ):
+            object_id = target(refs)
+            if object_id is None:
                 continue
+            expected, replacement = targets[object_id]
             attribute = _field(fragment, "AttributeName")
             if attribute is None:
                 raise ValueError("Missing label attribute")
@@ -489,10 +523,7 @@ def retag_xml(raw, object_id, expected, replacement):
             ref not in matched
             and ref.findtext("Data[@property='AttributeName']/String")
             in ("TagName", "TagNameSequenceNumber")
-            and any(
-                "#" + object_id in x.get("objects", "").split()
-                for x in ref.findall("References[@property='Object']")
-            )
+            and target(ref.findall("References[@property='Object']")) is not None
         ):
             raise ValueError("Unsupported label template")
     if any(node not in spans for node in changes):
