@@ -104,6 +104,8 @@ A [compound line check](proteus-pairs.md#compound-line-labels) verifies
 and an external graph reader. The [return check](proteus-pairs.md#review-a-returned-line-register)
 detected 17 missing texts and 15 stale line labels. Replaying the 15
 number edits against the retained originals preserved all 320 texts.
+The review rejected all 64 swapped system mappings and 69 missing node
+references tested on those three files.
 The [Proteus 4.1 probe](proteus-schema.md) checks 144 revisions against
 two strict validators and two readers. The [QCAD move test](external-edit.md)
 recovered a block translation, propagated it to the nozzle and pipe and

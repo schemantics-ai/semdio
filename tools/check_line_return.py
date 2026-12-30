@@ -3,6 +3,7 @@
 import argparse
 import json
 from collections import Counter
+from itertools import combinations
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -39,12 +40,55 @@ def reader_labels(model):
     return labels
 
 
+def check_mutations(raw, converted, mapping, aliases):
+    def reject(doc, proposed, reason):
+        try:
+            review_line_numbers(raw, doc, id_map=proposed, boundary_ids=aliases)
+        except ValueError as exc:
+            if reason not in str(exc):
+                raise
+        else:
+            raise ValueError(f"Missed {reason} mutation")
+
+    swaps = 0
+    for a, b in combinations(sorted(mapping), 2):
+        reject(
+            converted, {**mapping, a: mapping[b], b: mapping[a]}, "Segment membership"
+        )
+        swaps += 1
+    root = ET.fromstring(converted)
+    segments = root.findall(".//Object[@type='Plant/Piping.PipingNetworkSegment']")
+    contacts = 0
+    for segment in segments:
+        for side in ("Source", "Target"):
+            pin = segment.find(f"References[@property='{side}Node']")
+            if pin is None:
+                continue
+            # Removing only a node leaves a valid item reference. A check
+            # limited to owner IDs would silently approve this change.
+            pos = list(segment).index(pin)
+            segment.remove(pin)
+            reject(ET.tostring(root, encoding="utf-8"), mapping, "Segment contact")
+            segment.insert(pos, pin)
+            contacts += 1
+    return {
+        "swaps_rejected": swaps,
+        "segments": len(segments),
+        "dropped_nodes_rejected": contacts,
+    }
+
+
 def verify(folder, schema, i):
     name, digest, *_ = CASES[i]
     raw = pinned(folder / name, digest)
     ids = {s.get("ID") for s in ET.fromstring(raw).iter("PipingNetworkSystem")}
     # Only these pinned fixtures have this reviewed mapping.
     mapping = {key: key.replace("-", "_") for key in ids}
+    aliases = {
+        obj.get("ID"): obj.get("ID").replace("-", "_")
+        for obj in ET.fromstring(raw).iter()
+        if obj.get("ID")
+    }
     edits = [
         (
             f"PipingNetworkSystem-{j}",
@@ -63,7 +107,7 @@ def verify(folder, schema, i):
     # rename cannot explain missing references in the first conversion.
     control = DexpiXmlSerializer().export_to_bytes(reader.model)
     validate_dexpi_schema(control, schema)
-    initial = review_line_numbers(raw, control, id_map=mapping)
+    initial = review_line_numbers(raw, control, id_map=mapping, boundary_ids=aliases)
     if (
         initial["edits"]
         or initial["extra_text"]
@@ -96,8 +140,8 @@ def verify(folder, schema, i):
     compare(normalized, external_graph)
     if any(external_names[mapping[k]] != new for k, _, new in edits):
         raise ValueError("Incorrect external line number on reopen")
-    report = review_line_numbers(raw, converted, id_map=mapping)
-    if sorted(report["edits"]) != sorted(edits):
+    report = review_line_numbers(raw, converted, id_map=mapping, boundary_ids=aliases)
+    if report["unchecked_systems"] or sorted(report["edits"]) != sorted(edits):
         raise ValueError("Line proposals differ")
     recovered = retag_many_xml(raw, report["edits"])
     if recovered != expected:
@@ -115,6 +159,7 @@ def verify(folder, schema, i):
         raise ValueError("Missing loss or recovered number")
     return {
         "file": name,
+        **check_mutations(raw, converted, mapping, aliases),
         "control_missing_bindings": len(initial["missing_line_bindings"]),
         "source": source_labels.total(),
         "imported": labels.total(),

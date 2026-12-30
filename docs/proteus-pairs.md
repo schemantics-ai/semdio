@@ -176,11 +176,20 @@ mapping = {
     "PipingNetworkSystem-2": "PipingNetworkSystem_2",
     "PipingNetworkSystem-3": "PipingNetworkSystem_3",
 }
-report = review_line_numbers(original, returned, id_map=mapping)
+# Reviewed aliases for this pinned C03 conversion only.
+contacts = {
+    "PipeFitting-1": [1], "Flange-2": [2], "OperatedValve-1": [2],
+    "BallValve-1": [2], "PipeReducer-1": [1, 2],
+    "FlowOutPipeOffPageConnector-1": [1],
+}
+keys = [f"PipingNetworkSegment-{i}" for i in range(1, 6)] + list(contacts)
+keys += [f"{obj}-Node-{n}" for obj, slots in contacts.items() for n in slots]
+aliases = {k: k.replace("-", "_") for k in keys}
+report = review_line_numbers(original, returned, id_map=mapping, boundary_ids=aliases)
 print(report)
 # Example approval for one specific change. Leave all other updates pending.
 approved = [("PipingNetworkSystem-1", "13L37014A", "93L37014A")]
-if all(edit in report["edits"] for edit in approved):
+if not report["unchecked_systems"] and all(edit in report["edits"] for edit in approved):
     revision = retag_many_xml(original, approved)
 ```
 
@@ -190,8 +199,21 @@ string and an extra old string. Identical strings can mask each other.
 The separate binding check counts expected pairs of owner and label with
 an explicit LineNumber attribute reference. It cannot certify the entire
 template, coordinates or topology. Invalid or incomplete ID maps and
-unsupported source edits raise an error. A complete but incorrect ID map
-can still propose an incorrect edit.
+unsupported source edits raise an error. The review checks segment membership and both directed endpoint item
+and process node IDs. The origin at Proteus node index zero is never a
+process contact. An open end must remain open. IDs must match exactly
+unless a reviewed alias is supplied in `boundary_ids`. Older callers
+with rewritten segment or contact IDs must now provide those aliases.
+
+Systems with no segments in either document appear in `unchecked_systems`.
+Review these identities separately before approving any proposed edits.
+This check cannot validate a consistently wrong set of aliases, interior
+pipe routing, changed properties or the correctness of the original design.
+
+At `e2c1dd5`, swapping any two system IDs on the same sheet produced
+incorrect proposals in all 64 trials. The updated probe rejected all
+64 swaps and each of 69 independent node-reference deletions across
+37 segments. The five open ends remained open. No valid proposal was lost.
 
 The probe independently checked 289 graph records after ID remapping and
 again after replay on the source. Applying all 15 proposals to the original

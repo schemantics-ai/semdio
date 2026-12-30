@@ -38,6 +38,7 @@ class LineReview(unittest.TestCase):
             review,
             {
                 "edits": [("a", "PB", "33")],
+                "unchecked_systems": ["a", "b"],
                 "missing_text": {"D-33-PB000": 1, "D-PB-PB000": 1},
                 "extra_text": {"P10": 1},
                 "missing_line_bindings": [{"system": "a", "label": "D-33-PB000"}],
@@ -85,3 +86,85 @@ class LineReview(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 review_line_numbers(example(), bad, id_map=IDS)
+
+
+def networks():
+    source = (
+        example()
+        .replace(
+            b"</PipingNetworkSystem>",
+            b"""<PipingNetworkSegment ID="run">
+        <Connection FromID="valve" FromNode="1"/>
+        </PipingNetworkSegment></PipingNetworkSystem>""",
+            1,
+        )
+        .replace(
+            b"</PlantModel>",
+            b"""<PipingComponent ID="valve"><ConnectionPoints>
+    <Node/><Node ID="in" Type="process"/><Node ID="out" Type="process"/>
+    </ConnectionPoints></PipingComponent></PlantModel>""",
+        )
+    )
+    converted = returned().replace(
+        b'<Object id="v" type="Plant/Piping.PipingNetworkSystem">',
+        b"""<Object id="v" type="Plant/Piping.PipingNetworkSystem">
+        <Components property="Segments"><Object id="run" type="Plant/Piping.PipingNetworkSegment">
+        <References property="SourceItem" objects="#valve"/>
+        <References property="SourceNode" objects="#in"/>
+        <Components property="Items"><Object id="valve" type="Plant/Piping.OperatedValve">
+        <Components property="Nodes"><Object type="Plant/Piping.PipingNode" id="in"/>
+        <Object type="Plant/Piping.PipingNode" id="out"/></Components></Object></Components>
+        </Object></Components>""",
+    )
+    return source, converted
+
+
+class BoundaryCheck(unittest.TestCase):
+    def test_open_run_and_reviewed_aliases(self):
+        raw, doc = networks()
+        expected = review_line_numbers(raw, doc, id_map=IDS)
+        self.assertEqual(expected["unchecked_systems"], ["b"])
+        self.assertEqual(expected["edits"], [("a", "PB", "33")])
+        aliases = {"run": "R", "valve": "V", "in": "N"}
+        for key, new in aliases.items():
+            for prefix in ('id="', 'objects="#'):
+                doc = doc.replace(
+                    (prefix + key + '"').encode(), (prefix + new + '"').encode()
+                )
+        self.assertEqual(
+            review_line_numbers(raw, doc, id_map=IDS, boundary_ids=aliases), expected
+        )
+
+    def test_reject_misassigned_return(self):
+        raw, doc = networks()
+        for old, new in [
+            (b'#in"', b'#out"'),
+            (b'#in"', b'#absent"'),
+            (b"SourceItem", b"TargetItem"),
+            (b'property="SourceNode"', b'property="Unused"'),
+            (b'id="run"', b'id="another"'),
+            (b'property="Segments"', b'property="Other"'),
+            (b"Plant/Piping.PipingNetworkSegment", b"Plant/Piping.Pipe"),
+        ]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                review_line_numbers(raw, doc.replace(old, new), id_map=IDS)
+        with self.assertRaisesRegex(ValueError, "membership"):
+            review_line_numbers(raw, doc, id_map={"a": "w", "b": "v"})
+        for aliases in ({"run": "v"}, {"in": "valve"}, {"in": 1}, ["in"]):
+            with self.assertRaises(ValueError):
+                review_line_numbers(raw, doc, id_map=IDS, boundary_ids=aliases)
+
+    def test_reject_invalid_source_even_on_noop(self):
+        raw, doc = networks()
+        doc = doc.replace(b">33<", b">PB<")
+        for old, new in [
+            (b'FromNode="1"', b""),
+            (b'FromNode="1"', b'FromNode="0"'),
+            (b'FromNode="1"', b'FromNode="3"'),
+            (b'FromID="valve"', b'FromID="missing"'),
+            (b'ID="in"', b""),
+            (b'Type="process"', b'Type="signal"'),
+            (b"<Connection ", b"<Connection/><Connection "),
+        ]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                review_line_numbers(raw.replace(old, new), doc, id_map=IDS)
