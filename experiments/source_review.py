@@ -193,7 +193,7 @@ def _match(sheet, link, ink, rules, rows):
         return side(-1), side(1)
 
     # Require a single continuous source column. Never interpolate gaps.
-    last = round(length)
+    last = abs(floor(end) - floor(start))
     cols = [
         c
         for c in range(floor(u) - 1, floor(u) + 2)
@@ -325,10 +325,7 @@ def _match(sheet, link, ink, rules, rows):
     return rule, "consistent"
 
 
-def screen_signals(sheet, image, *, rules):
-    """Check a caller-selected drawing convention against a registered PIL image."""
-    if not isinstance(rules, (set, frozenset)) or not rules or not rules <= RULES:
-        raise ValueError("Select explicit supported signal conventions")
+def _source(sheet, image):
     if sheet.size is None or tuple(sheet.size) != image.size:
         raise ValueError("Expected a registered image matching the sheet dimensions")
     pixels = image.convert("RGBA")
@@ -348,6 +345,15 @@ def screen_signals(sheet, image, *, rules):
             sheet.drawing.plant, sort_keys=True, allow_nan=False, separators=(",", ":")
         ).encode()
     ).hexdigest()
+    return ink, digest, snapshot, rows
+
+
+def screen_signals(sheet, image, *, rules):
+    """Check a caller-selected drawing convention against a registered PIL image."""
+    if not isinstance(rules, (set, frozenset)) or not rules or not rules <= RULES:
+        raise ValueError("Select explicit supported signal conventions")
+    ink, digest, snapshot, rows = _source(sheet, image)
+    width, height = image.size
     findings = []
     for row in rows:
         if not row["review"]:

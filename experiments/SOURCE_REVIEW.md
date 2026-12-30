@@ -37,3 +37,5 @@ These are local conventions, not universal symbol definitions. The check uses th
 Use the exact sheet crop, at one pixel per drawing unit with a top-left origin. Dimensions must match. The caller must establish registration and source identity. A matching size alone cannot do this. The detector expects opaque dark strokes, straight runs, clear whitespace and a scale similar to the small test fixtures. Noise, shading, rotations, dashed strokes, partial symbols and custom artwork can prevent a match.
 
 Each finding records the endpoints, enabled rules, screening version, dimensions, a hash of decoded RGBA pixels and a hash of the serialized in-memory model. These identify the inputs used for the snapshot. They do not authenticate the drawing. Discard the view after editing or changing the image and repeat the check.
+
+For a missing inline component, see [Reviewing an omitted flange](INLINE_REVIEW.md).
