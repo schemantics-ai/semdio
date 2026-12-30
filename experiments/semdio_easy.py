@@ -658,6 +658,7 @@ class Sheet:
         label=None,
         shape=None,
         profile=None,
+        mount_contour=None,
         head=None,
     ):
         if type(pending) is not bool:
@@ -703,6 +704,14 @@ class Sheet:
         uid, fields = self._appearance(id, tag, h, label, shape)
         if profile is not None:
             fields["profile"] = profile
+        if mount_contour is not None:
+            from easy_contacts import validate_mount_contour
+
+            fields["mountContour"] = mount_contour
+            validate_mount_contour(
+                dict(fields, width=w, height=h, group=group),
+                self.drawing.plant.get("symbols", {}).get(fields.get("shape")),
+            )
         if head is not None:
             fields["head"] = head
         if function is not None:
@@ -741,6 +750,7 @@ class Sheet:
         id=None,
         group=None,
         tag=None,
+        label=None,
         via=(),
         pending=False,
         observed=None,
@@ -778,13 +788,21 @@ class Sheet:
         if key in plant["lines"] or any(r.get("line") == key for r in self.pending):
             raise ValueError("Duplicate line ID")
         group = group if group is not None else "group_" + key
-        if tag is None:
+        explicit_tag = tag is not None
+        if not explicit_tag:
             tag = self.drawing.groups.get(group, {}).get("tag", group)
+        placement = None
+        if label is not None and label is not False:
+            if not explicit_tag:
+                raise ValueError("A line label requires an explicit tag")
+            placement = _placement(label)
         if observed is not None and not pending:
             raise ValueError("Use pending=True for an observed fragment")
         if crossbar is not None:
             _crossbar(mode, crossbar)
         if pending or any(self.drawing.parts[k].get("pending") for k, _ in ports):
+            if placement is not None:
+                raise ValueError("A pending link has no route for a label")
             if crossbar is not None:
                 raise ValueError("A pending signal cannot carry a crossbar")
             if not _identifier(group) or not _loop_tag(tag):
@@ -817,6 +835,10 @@ class Sheet:
             plant, **{k: plant[k].copy() for k in ("objects", "lines", "streams")}
         )
         staged["sheets"] = dict(plant["sheets"], D01=plant["sheets"]["D01"].copy())
+        # Drawing.connect reuses the existing group. Isolate its labels so
+        # rejecting a new route cannot alter a previously valid sheet.
+        if group in staged["streams"]:
+            staged["streams"][group] = deepcopy(staged["streams"][group])
         draft = Drawing(staged)
         ends = []
         for i, (uid, side) in enumerate(ports):
@@ -851,6 +873,27 @@ class Sheet:
             ends.append((uid, port, offset))
         (u, p, off), (v, q, last) = ends
         draft.connect(key, u, v, group, tag, via, mode, p, q, off, last)
+        stream = draft.groups[group]
+        if (
+            explicit_tag
+            and label is not False
+            and (
+                placement is not None
+                or not any(
+                    item.get("field") == "tag" for item in stream.get("labels", [])
+                )
+            )
+        ):
+            dx, dy, height, angle = placement or (0, -8, 4, 0)
+            stream.setdefault("labels", []).append(
+                {
+                    "field": "tag",
+                    "position": [dx, dy],
+                    "height": height,
+                    "angle": angle,
+                    "routeAnchor": {"line": key, "fraction": 0.5},
+                }
+            )
         if mode == "signal":
             route = staged["lines"][key]["route"]
             if crossbar is None:

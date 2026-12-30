@@ -187,6 +187,14 @@ def _instances(drawing, library, modern):
                 uid in mounted,
                 tuple(part["offset"]) if part["group"] == "actuator" else None,
                 angle if part["group"] == "actuator" else None,
+                # A nozzle block is inserted at the pipe tip, so only stems
+                # with the same vector back to the shell may share artwork.
+                tuple(
+                    m - t
+                    for m, t in zip(part["mountOffset"], part["offset"], strict=True)
+                )
+                if part["group"] == "nozzle" and "mountOffset" in part
+                else None,
                 part.get("width"),
                 part.get("height"),
                 part.get("wallThickness"),

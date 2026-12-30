@@ -91,7 +91,9 @@ def _endpoint(ref, objects, junctions, *, signal):
 
 
 def _link(row, where, ids, objects, junctions, connect, signal):
-    _keys(row, where, "id from to", "via group tag pending observed crossbar solid")
+    _keys(
+        row, where, "id from to", "via group tag label pending observed crossbar solid"
+    )
     _record(row, where, ids)
     if "observed" in row:
         _rows(row, "observed")
@@ -153,7 +155,7 @@ def build(data):
             row,
             where,
             "id kind at",
-            "tag size function pending label shape profile head notes",
+            "tag size function pending label shape profile mount_contour head notes",
         )
         if row["kind"] in ("tee", "boundary", "pipe_tee", "pipe_boundary"):
             junctions.add(_text(row["id"], where))

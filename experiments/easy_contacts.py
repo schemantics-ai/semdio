@@ -55,21 +55,70 @@ def _departure(vertices, start):
     return "bottom" if v > y else "top"
 
 
-def _validate_stem(owner, part, kind):
+def validate_mount_contour(part, primitives):
+    """Return the verified convex shell; decorations cannot become contacts."""
+    from symbol_json import parse_shapes
+
+    if (
+        type(part.get("mountContour")) is not int
+        or part["mountContour"] != 0
+        or part["group"] != "equipment"
+        or not isinstance(part.get("shape"), str)
+        or part.get("angle")
+        or any(k in part for k in ("profile", "outline", "head"))
+    ):
+        raise ValueError("Expected mountContour 0 on unrotated custom equipment")
+    parse_shapes({part["shape"]: primitives})
+    if not part.get("width") or not part.get("height"):
+        raise ValueError("Missing mount contour dimensions")
+    w, h = part["width"] / 2, part["height"] / 2
+    op, *points = primitives[0]
+    if op == "circle" and points == [[0, 0], w] and w == h:
+        profile = "circle"
+    else:
+        if points[0] == points[-1]:
+            points.pop()
+        elif op == "polyline":
+            raise ValueError("Open mount contour")
+        # Check corner order as well as the vertex set to exclude bow ties.
+        if (
+            op not in ("polygon", "polyline")
+            or len(points) != 4
+            or {(x, y) for x, y in points} != {(x, y) for x in (-w, w) for y in (-h, h)}
+            or any(a != c and b != d for (a, b), (c, d) in pairwise(points))
+        ):
+            raise ValueError(
+                "Mount contour must match the centered circle or rectangle"
+            )
+        profile = "box"
+    for op, *points in primitives[1:]:
+        if op == "text":
+            continue
+        if op not in ("line", "polyline") or points[0] == points[-1]:
+            raise ValueError("Expected open decorative strokes after mount contour")
+        # Convexity guarantees the entire stroke is inside if its vertices are.
+        for x, y in points:
+            if abs(x) > w or abs(y) > h or (profile == "circle" and hypot(x, y) > w):
+                raise ValueError("Decorative stroke outside mount contour")
+    return profile
+
+
+def _validate_stem(owner, part, kind, contour):
     # Core coordinates always locate the process port. Only known convex
     # profiles support an explicit axial extension from the shell.
     from semdio.editable import _point
 
     mount = part["mountOffset"]
-    profile = owner.get("profile")
+    profile = contour or owner.get("profile")
     if (
         not _point(mount)
         or owner.get("angle")
-        or owner.get("shape")
+        or ("shape" in owner and not contour)
         or owner.get("outline")
         or part.get("angle")
         or part.get("shape")
         or part.get("outline")
+        or "profile" in part
         or not (
             profile in ("circle", "box")
             or (profile is None and kind in ("pump", "tank", "centrifugal_pump"))
@@ -90,6 +139,11 @@ def _validate_stem(owner, part, kind):
             and abs(end) > radius
             and (start > 0) == (end > 0)
             and mount[1 - i] == part["offset"][1 - i]
+            and (
+                abs(mount[1 - i]) < owner[("height", "width")[i]] / 2
+                if box
+                else mount[1 - i] == 0
+            )
         ):
             return
     raise ValueError("Nozzle port must extend outwards from the shell")
@@ -97,6 +151,15 @@ def _validate_stem(owner, part, kind):
 
 def check_contacts(drawing):
     """Keep generated nozzles on their owner and tee legs on distinct rays."""
+    symbols = drawing.plant.get("symbols", {})
+    contours = {
+        uid: validate_mount_contour(
+            part,
+            symbols.get(part["shape"]) if isinstance(part.get("shape"), str) else None,
+        )
+        for uid, part in drawing.parts.items()
+        if "mountContour" in part
+    }
     sockets = set()
     # Only facade-declared contacts encode inlet direction in their mount.
     # Legacy imported mounts can express ownership without flow direction.
@@ -117,13 +180,18 @@ def check_contacts(drawing):
                 drawing.parts[part["owner"]],
                 part,
                 drawing.plant["objects"][part["owner"]]["kind"],
+                contours.get(part["owner"]),
             )
         mount = part.get("mountOffset", part["offset"])
         socket = (part["owner"], *mount)
         if socket in sockets:
             raise ValueError(f"Duplicate nozzle contact {uid}")
         sockets.add(socket)
-        if not (part.get("observedContact") or part.get("generated")):
+        if not (
+            part.get("observedContact")
+            or part.get("generated")
+            or part["owner"] in contours
+        ):
             continue
 
         owner = drawing.parts[part["owner"]]
@@ -138,7 +206,9 @@ def check_contacts(drawing):
             name = owner["shape"]
             primitives = drawing.plant.get("symbols", {}).get(name)
             parse_shapes({name: primitives})
-            if owner.get("angle") or not _on_outline(primitives, part["offset"]):
+            if part["owner"] in contours:
+                primitives = primitives[:1]
+            if owner.get("angle") or not _on_outline(primitives, mount):
                 raise ValueError(f"Off-outline observed nozzle {uid}")
         elif owner.get("profile") == "capsule":
             if abs(hypot(max(0, x - (w - h)), y) - h) > 1e-9:

@@ -66,9 +66,42 @@ assert sheet.drawing.route("feed")[0] == [167, 100]
 
 JSON nozzle rows accept the same optional `port_offset` pair. Omit it for
 a flush connection. Use an unrotated box or circle with a straight outward
-stem perpendicular to the wall. Angled stems and custom outlines with a
-separate tip are unsupported. In the saved model, the standard nozzle offset
+stem perpendicular to the wall. Angled stems are unsupported. A custom shell requires the explicit
+contour declaration below. In the saved model, the standard nozzle offset
 locates the tip. The experimental `mountOffset` field locates the wall.
 Sheet checks the wall and draws the stem in its DXF. Other readers may only
 interpret the tip. A hidden owner-derived tag may change after renaming the
 owner. Use stable IDs to track identity.
+
+### Custom equipment with internal strokes
+
+Declare the first primitive as the shell using `mount_contour=0`. Its center
+and dimensions must match the equipment. Use a circle or an axis-aligned
+rectangular polygon, followed by open lines or polylines inside the shell.
+Text is allowed. Omit nozzle stems from the artwork. A nozzle owns its stem
+and the renderer draws it once. JSON uses the same field on the object.
+
+```python
+from semdio_easy import Sheet
+
+sheet = Sheet()
+sheet.symbol("unit", [
+    ["circle", [0, 0], 20],
+    ["polyline", [-12, -16], [20, 0], [-12, 16]],
+])
+pump = sheet.pump("P1", at=(50, 80), size=(40, 40), shape="unit", mount_contour=0)
+tip = pump.nozzle("N1", offset=(20, 0), port_offset=(30, 0))
+end = sheet.add("boundary", at=(200, 80))
+sheet.pipe(tip, end, tag="Supply", label=(0, -10, 5, 0))
+```
+
+### Line labels
+
+A confirmed pipe or signal with an explicit tag displays it once per group.
+The default position is eight units above the midpoint along the first
+explicitly tagged route. Use `label=(dx, dy, height, angle)` on any tagged
+segment for a specific placement, or `label=False` to skip adding a label.
+The offset follows the current route with positive y down. JSON accepts an
+array or `false`. The text follows the group's current tag after a rename.
+Auto-generated group IDs and pending links do not produce labels. Check
+crowded drawings for overlaps. Older models keep their saved placements.
