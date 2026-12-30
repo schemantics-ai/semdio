@@ -63,6 +63,32 @@ def _style(el, mm):
     return color, str(size if style is None and size > 0 else max(0.08 * mm, size))
 
 
+# Approximate legacy ISO advances in twentieths of the declared height.
+# Absolute SVG positions keep each row searchable as a single text node.
+_ISO_ADVANCE = {
+    ".": 2,
+    **dict.fromkeys("Iil", 3),
+    "/": 4,
+    **dict.fromkeys(" 1", 5),
+    **dict.fromkeys("-cehnorstuvx", 6),
+    **dict.fromkeys("MWm", 9),
+}
+
+
+def _iso_positions(node, step):
+    row = node.text or ""
+    # Leave complex scripts, combining marks and long notes to the font shaper.
+    if not (1 < len(row) <= 256 and row.isascii() and row.isprintable()):
+        return
+    positions = []
+    cursor = 0
+    for char in row:
+        positions.append(f"{cursor * step:.10g}")
+        cursor += _ISO_ADVANCE.get(char, 7)
+    node.set("x", " ".join(positions))
+    node.set("xml:space", "preserve")
+
+
 def _arc(x, y, a, b, start, end):
     def point(angle):
         rad = math.radians(angle)
@@ -356,6 +382,7 @@ def _render(root, *, proteus_text="declared"):
                 font = "Arial"
             width_factor = 1
             baseline = ""
+            iso_step = None
             if proteus_text == "plot":
                 # Older plotted sheets use the insertion point as a left baseline.
                 just = "LeftBottom"
@@ -369,10 +396,9 @@ def _render(root, *, proteus_text="declared"):
                     font = "Arial Narrow"
                 # The fallback face has wider advances than the legacy ISO face.
                 if el.get("Font") == "Intergraph ISO":
-                    width_factor = 0.9
-                    # Raise the fallback baseline by 1/20 em in the label's
-                    # local frame so the adjustment follows rotated notes.
-                    baseline = f" translate(0 {size / 20})"
+                    width_factor = 0.85
+                    iso_step = size / (0.8 * 20 * width_factor)
+                    baseline = f" translate(0 {size / 40})"
             centered = just.endswith("Center")
             if centered and not legacy:
                 # Center the em box in the label's local frame, before rotation.
@@ -409,6 +435,9 @@ def _render(root, *, proteus_text="declared"):
                     ET.SubElement(
                         text, "tspan", x="0", y=str((top + i) * pitch)
                     ).text = row
+            if iso_step is not None:
+                for node in list(text) or [text]:
+                    _iso_positions(node, iso_step)
             return
         if (
             legacy

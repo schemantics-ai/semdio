@@ -175,6 +175,60 @@ plotted symbols differ. We retain them in the preview and the score.
 Run `PYTHONPATH=python python tools/check_actuator_ink.py out/components`
 with the second manifest's inputs. The diagnostic uses no fonts.
 
+## ISO label spacing in the process window
+
+The plot profile now positions printable ASCII characters in Intergraph ISO
+labels using approximate advances measured in twentieths of the XML
+height. A narrow digit such as 1 advances five units, a typical digit
+seven. Arial Narrow at 80% height and 85% width supplies the glyphs.
+The baseline rises by 1/40 of the rendered size. The SVG keeps one
+searchable string per row with local x coordinates, including rotated
+labels. Unicode and rows longer than 256 characters use the font's spacing.
+These metrics approximate the published plots, with no claim of exact
+font reproduction. Re-render after changing a tag to refresh its positions.
+
+These are development replays of the same files. We compared several
+widths, baseline shifts and spacing tables. The initial table reduced
+whole-sheet F1 for C01 EX03 and C02 by 0.22 and 0.33 percentage points.
+Inspecting the long descriptions in C01 revealed excess spacing in
+lowercase words. The final table includes separate lowercase advances.
+The comparison below uses the same one-pixel tolerance and fixed process
+window before and after, starting at commit `d1e1e32`.
+
+| Export | Sheet before | Sheet after | Process before | Process after |
+| --- | ---: | ---: | ---: | ---: |
+| C01V01-HEX.EX02 | 96.707% | 97.697% | 95.446% | 96.949% |
+| C01V01-HEX.EX03 | 97.522% | 98.516% | 94.559% | 95.822% |
+| C02V01-HEX.EX02 | 97.643% | 98.573% | 94.669% | 95.768% |
+| C03V01-HEX.EX02 | 93.526% | 95.814% | 93.526% | 95.814% |
+| C04V01-HEX.EX02 | 96.503% | 97.175% | 96.392% | 97.085% |
+| E01V01-HEX.EX02 | 94.821% | 100.000% | 94.821% | 100.000% |
+| E02V01-HEX.EX02 | 95.926% | 97.587% | 95.926% | 97.587% |
+| I01V02-HEX.EX03 | 99.963% | 99.724% | 99.963% | 99.724% |
+| I02V01-HEX.EX03 | 99.850% | 99.860% | 95.327% | 95.660% |
+| I03V01-HEX.EX03 | 99.832% | 99.831% | 95.160% | 95.137% |
+| I04V01-HEX.EX05 | 99.827% | 99.836% | 93.760% | 94.033% |
+| I09V02-HEX.EX03 | 99.989% | 99.984% | 99.765% | 99.538% |
+| I11V01-HEX.EX03 | 99.983% | 99.989% | 99.193% | 99.575% |
+| I12V01-HEX.EX03 | 99.821% | 99.839% | 89.693% | 90.742% |
+| P01V01-HEX.EX03 | 95.644% | 98.333% | 95.644% | 98.333% |
+
+Process median rose from 94.669% to 95.822% on five full pages and from
+95.486% to 97.960% on ten component cases. The C03 safety valve note
+alone rose from 59.841% to 86.186% in the diagnostic crop
+(3538, 1095, 3700, 1180). We selected this crop after inspecting errors.
+It does not replace either gate. I01, I03 and I09 lost up to 0.239
+percentage points in the process window. No case dropped below a gate
+it previously passed. E01 joined I01, I09 and I11 above both thresholds.
+E01's exact foreground F1 is only 82.24% despite its perfect one-pixel
+score. Both suites still fail `--require`.
+
+The default rendering scores, geometry counts and per-label source text
+inventories were unchanged. The [regression tests](../tests/test_proteus_preview.py)
+also retag a synthetic Proteus 4.1.1 label from P1 to M101, reopen the
+revision, check that only its string and glyph positions changed and
+reverse the edit to the original bytes. The 4.0.1 samples remain read-only.
+
 ## Visible edits on a different XML version
 
 The [edit probe](../tools/check_proteus_edits.py) uses the public
