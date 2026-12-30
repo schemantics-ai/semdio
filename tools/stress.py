@@ -96,10 +96,38 @@ def run(proc, number, seed, *, vary_geometry=False):
                 displayFields=["V-", str(n)],
                 fieldLayout=[None, [0, 5, 3, 90]],
             )
+        if vary_geometry and n % 4 == 0:
+            d.actuator(
+                "drive", "valve", f"A-{n}", [0, -30], displayFields=["A", f"-{n}"]
+            )
+            d.add(
+                "pos",
+                f"FY-{n}",
+                "positioner",
+                220,
+                60,
+                "instrument",
+                positionsValve="valve",
+            )
+            d.connect("control", "pos", "drive", "signal", "Command", mode="signal")
         original = deepcopy(d.plant)
         commands = []
         for i in range(100):
             cmd = command(d, rng, i, vary_geometry=vary_geometry)
+            if "drive" in d.parts and i in (5, 35, 65, 85):
+                cmd = {
+                    "op": "move",
+                    "id": "valve",
+                    "value": [rng.randint(520, 650), rng.randint(110, 250)],
+                }
+            if "drive" in d.parts and i == 40:
+                cmd = {"op": "rename", "id": "valve", "value": f"FV-{n}"}
+            if "drive" in d.parts and i in (10, 70):
+                cmd = {
+                    "op": "mount_offset",
+                    "id": "drive",
+                    "value": [0, -rng.randint(25, 60)],
+                }
             commands.append(cmd)
             before = deepcopy(d.plant)
             new = execute(d, cmd)
@@ -114,6 +142,12 @@ def run(proc, number, seed, *, vary_geometry=False):
             if vary_geometry and n % 2 == 0:
                 assert d.parts["valve"]["fieldLayout"] == [None, [0, 5, 3, 90]]
                 assert d.parts["valve"]["loopIds"] == [f"F-{n}"]
+            if "drive" in d.parts:
+                x, y = d.position("valve")
+                dy = d.parts["drive"]["offset"][1]
+                assert d.position("drive") == d.route("control")[-1] == [x, y + dy]
+                assert d.parts["drive"]["tag"] == f"A-{n}"
+                assert d.parts["drive"]["displayFields"] == ["A", f"-{n}"]
             graph = inspect_drawing(d.plant)
             assert len(graph["lines"]) == 1 + (i >= 60)
             assert len(graph["components"]) == 1
@@ -132,6 +166,8 @@ def run(proc, number, seed, *, vary_geometry=False):
             key, op, value = cmd["id"], cmd["op"], cmd["value"]
             if op == "move":
                 assert d.position(key) == value
+            elif op == "mount_offset":
+                assert d.parts[key]["offset"] == value
             elif op == "rename":
                 assert (d.groups if key in d.groups else d.parts)[key]["tag"] == value
             elif op == "slide":

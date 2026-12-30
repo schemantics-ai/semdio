@@ -57,6 +57,55 @@ def f1(predicted, target):
 
 
 def cases():
+    # A panel of 12 independent control assemblies, before and after moving
+    # every valve. The expected geometry is drawn in pixels without model reads.
+    d = Drawing.create("Control panel")
+    for n in range(12):
+        x, y = 65 + n % 4 * 92, 52 + n // 4 * 67
+        d.add(f"v{n}", f"FV-{n}", "control_valve", x, y, "valve", width=24, height=14)
+        d.actuator(f"a{n}", f"v{n}", f"AY-{n}", [0, -30], width=24, height=12)
+        d.add(
+            f"p{n}",
+            f"FY-{n}",
+            "positioner",
+            x - 44,
+            y - 30,
+            "instrument",
+            positionsValve=f"v{n}",
+            shape="circle",
+        )
+        d.connect(
+            f"s{n}",
+            f"p{n}",
+            f"a{n}",
+            f"g{n}",
+            f"Command-{n}",
+            mode="signal",
+            start_offset=[8, 0],
+            end_offset=[-12, 0],
+        )
+    for delta in (0, 10):
+        expected = page()
+        b = ImageDraw.Draw(expected)
+        for n in range(12):
+            x, y = 260 + 368 * (n % 4), 208 + 268 * (n // 4)
+            if delta:
+                d, _ = d.edit("move", f"v{n}", [x // 4 + delta, y // 4])
+            u = x + 4 * delta
+            b.polygon(
+                [
+                    (u - 48, y + 28),
+                    (u - 48, y - 28),
+                    (u + 48, y + 28),
+                    (u + 48, y - 28),
+                ],
+                outline=255,
+            )
+            b.rectangle((u - 48, y - 144, u + 48, y - 96), outline=255)
+            b.line((u, y - 96, u, y), fill=255)
+            b.ellipse((x - 208, y - 152, x - 144, y - 88), outline=255)
+            b.line((x - 144, y - 120, u - 48, y - 120), fill=255)
+        yield f"controls-{delta}", export(d), expected
     d = Drawing.create("Transfer")
     d.add("vessel", "T-01", "tank", 90, 100, "equipment", width=60, height=100)
     d.nozzle("n", "vessel", "N1", [30, 0])

@@ -133,6 +133,14 @@ class Interop(unittest.TestCase):
             index["objects"][index["objects"][a["start"]]["parent"]]["tag"], "T-101"
         )
         root = ET.parse(p)
+        info = root.find("PlantInformation")
+        self.assertEqual(info.get("Application"), "Dexpi")
+        self.assertTrue(info.get("OriginatingSystemVendor"))
+        self.assertTrue(info.get("OriginatingSystemVersion"))
+        for points in root.findall(".//ConnectionPoints"):
+            nodes = points.findall("Node")
+            self.assertIsNone(nodes[0].get("Type"))
+            self.assertTrue(all(n.get("Type") == "process" for n in nodes[1:]))
         for edge in root.findall(".//PipingNetworkSegment"):
             con = edge.find("Connection")
             for key, i in [("From", 0), ("To", -1)]:

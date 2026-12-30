@@ -24,14 +24,22 @@ def verify(drawing, path):
         row = tuple(t.value for t in entity.get_xdata("SEMDIO"))
         if entity.dxftype() == "INSERT":
             point = entity.dxf.insert
-            blocks[row[0], entity.get_attrib_text("TAG"), (point.x, -point.y)] += 1
+            blocks[row, entity.get_attrib_text("TAG"), (point.x, -point.y)] += 1
         elif entity.dxftype() == "LWPOLYLINE":
             points = tuple((x, -y) for x, y in entity.get_points("xy"))
             lines[(*row, points)] += 1
-    if blocks != Counter(
-        (k, part["tag"], tuple(drawing.position(k)))
-        for k, part in drawing.parts.items()
-    ):
+    objects = Counter()
+    for uid, part in drawing.parts.items():
+        obj = drawing.plant["objects"][uid]
+        key = (
+            uid,
+            obj["kind"],
+            part.get("shape", obj["kind"]),
+            part.get("owner", ""),
+            *obj["ports"],
+        )
+        objects[key, part["tag"], tuple(drawing.position(uid))] += 1
+    if blocks != objects:
         raise ValueError("Object or tag mismatch")
     expected = Counter()
     for edge in drawing.connections():

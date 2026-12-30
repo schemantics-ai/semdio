@@ -33,7 +33,7 @@ def candidate_labels(drawing, labels):
         ):
             raise ValueError("Expected a unique label ID")
         ids.add(key)
-        if group not in ("equipment", "valve", "instrument"):
+        if group not in ("equipment", "valve", "instrument", "actuator"):
             raise ValueError("Unsupported label category")
         if (
             not isinstance(tag, str)

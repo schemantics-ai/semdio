@@ -156,7 +156,8 @@ class Project:
         _require(isinstance(members, (tuple, list)) and members, "Missing members")
         groups = {self._part(ref)["group"] for ref in members}
         _require(
-            len(groups) == 1 and groups <= {"equipment", "valve", "instrument"},
+            len(groups) == 1
+            and groups <= {"equipment", "valve", "instrument", "actuator"},
             "Incompatible asset roles",
         )
         refs = [tuple(r) for r in members]
@@ -192,7 +193,8 @@ class Project:
                     original = self._part((name, key))
                     current = changed.parts.get(key)
                     _require(
-                        current and current["group"] == original["group"]
+                        current
+                        and current["group"] == original["group"]
                         and current["tag"] == original["tag"],
                         "Keep identified occurrences and use Project.rename for tags",
                     )

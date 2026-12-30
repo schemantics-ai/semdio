@@ -20,9 +20,9 @@ the model can express separately from how reliably it stores that data.
 - For a supported profile, account for every required element. Report
   unknowns and losses by stable ID before a user relies on a projection.
 
-**Next decision.** Define ownership and cardinality for actuator assemblies,
-loop definitions and callout leaders. Do not count a descriptive string or
-a symbol resembling an actuator as a verified actuator relationship.
+The [mounted actuator example](model-coverage.md#mounted-actuator) covers a
+valve, its drive and a signal from a positioner. Next, define loop records
+and ownership of callout leaders. Keep inferred associations reviewable.
 
 ## 2. Model integrity
 
@@ -55,7 +55,8 @@ For each supported edit, require all declared relationships to survive.
 Always report any fields that need the original source.
 
 The current external probes cover a synthetic QCAD exchange and selected
-DEXPI and Proteus files. An independent native edit in a plant design tool
+DEXPI and Proteus files. The [independent reader](../tools/check_reader.py)
+checks the piping graph in both standalone XML projections after edits. An independent native edit in a plant design tool
 and strict Proteus schema validation remain open.
 
 ## 5. Developer and agent experience
@@ -71,7 +72,7 @@ commands for the standard path, and equal or better output quality. Use
 matched model settings, report individual runs and include failures.
 Recheck on unfamiliar symbols and follow-up edits before generalizing.
 
-## Reproduce the first development checkpoint
+## Reproduce the actuator checkpoint
 
 Use Python 3.12 with the exchange and schema extras, coverage and Pillow.
 Run from the repository root. The [CI workflow](../.github/workflows/ci.yml)
@@ -82,17 +83,17 @@ export PYTHONPATH=python:experiments
 cargo test --release --locked --manifest-path rust/Cargo.toml
 python -m unittest discover -s tests
 python -m unittest discover -s experiments
-python tools/nightly.py --seed 20270101
+python tools/nightly.py --seed 20270141
 python tools/faults.py --models 3334
 ```
 
 | Check | Local observation | Scope |
 | --- | --- | --- |
-| Python core | 1,538 of 1,538 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
-| Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. |
-| Invalid models | Both engines rejected 100,020 mutations and accepted 3,334 controls | 30 mutation types per control. |
-| Visual agreement | All five outline fixtures scored 1.000 F1. All five displaced controls fell below 0.99. | Four pixels per unit and one pixel of tolerance along each axis. No text or scan recognition score. |
-| File exchange | [QCAD and DEXPI checks](interop-preview.md) passed on a synthetic transfer | Proteus schema compilation is unresolved. |
+| Python core | 1,556 of 1,556 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
+| Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. 2,520 sequences include an actuator. |
+| Invalid models | Both engines rejected 126,692 mutations and accepted 3,334 controls | 38 mutation types per control. |
+| Visual agreement | All seven outline fixtures scored 1.000 F1. All seven displaced controls fell below 0.99. | Four pixels per unit and one pixel of tolerance along each axis. No text or scan recognition score. |
+| File exchange | [QCAD, DEXPI schema and pyDEXPI checks](interop-preview.md) passed on a synthetic transfer | Proteus schema compilation is unresolved. |
 | Developer workflow | Three commands completed in a fresh virtual environment | Requires an existing checkout, uv and structured input. A fresh timed agent comparison remains open. |
 
 These measurements are a baseline. Expand the set of reference drawings

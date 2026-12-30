@@ -162,6 +162,7 @@ def _write(source, shapes, extras, require_artwork=False):
     doc.appids.add("SEMDIO")
     space = doc.modelspace()
     blocks = {}
+    mounted = {p["owner"] for p in drawing.parts.values() if p["group"] == "actuator"}
     labels = (extras or {}).get("texts", [])
     size = median([row[2] for row in labels] or [8])
     width = (extras or {}).get("textWidth", None)
@@ -200,6 +201,9 @@ def _write(source, shapes, extras, require_artwork=False):
                 name,
                 kind,
                 part["group"],
+                uid in mounted,
+                tuple(part["offset"]) if part["group"] == "actuator" else None,
+                angle if part["group"] == "actuator" else None,
                 part.get("width"),
                 part.get("height"),
                 part.get("wallThickness"),
@@ -211,7 +215,9 @@ def _write(source, shapes, extras, require_artwork=False):
         if key not in blocks:
             symbol = library.get(name)
             if modern and symbol is None:
-                symbol = _symbol(dict(part, kind=kind), x, y, angle)
+                symbol = _symbol(
+                    dict(part, kind=kind, mounted=uid in mounted), x, y, angle
+                )
             if not symbol or not symbol.parts:
                 raise ValueError(f"Define a nonempty shape for {name!r} ({uid})")
             block = doc.blocks.new(f"SYM_{len(blocks)}")

@@ -21,6 +21,14 @@ DELETE = object()
 
 # Each case changes exactly one value relative to its own intact control.
 FAULTS = {
+    "actuator_owner_missing": ("objects.drive.drawing.owner", "absent"),
+    "actuator_owner_equipment": ("objects.drive.drawing.owner", "tank"),
+    "actuator_offset_missing": ("objects.drive.drawing.offset", DELETE),
+    "actuator_detached": ("objects.drive.drawing.offset", [0, -19]),
+    "actuator_role": ("objects.drive.drawing.group", "instrument"),
+    "actuator_loop_duplicate": ("objects.drive.drawing.loopIds", ["A", "A"]),
+    "positioner_target": ("objects.pos.drawing.positionsValve", "drive"),
+    "field_height": (VALVE + ".fieldLayout", [[0, 0, 0, 0]]),
     "alias_mismatch": ("objects.valve.tag", "stale"),
     "display_mismatch": (VALVE + ".displayFields", ["Wrong"]),
     "wrong_valve_role": (VALVE + ".group", "equipment"),
@@ -65,7 +73,12 @@ FAULTS = {
 
 def control(index):
     drawing = fixture(index)
+    drawing.actuator("drive", "valve", f"AY-{index}", [0, -20], loopIds=["A"])
+    drawing.add(
+        "pos", f"FY-{index}", "positioner", 50, 70, "instrument", positionsValve="valve"
+    )
     drawing.parts["valve"].update(
+        fieldLayout=[[0, -4, 2, 0], None],
         sourceHandle="A1",
         displayFields=["V-", str(index)],
         vacantSockets={"out": {"name": "right", "offset": [25, 0]}},

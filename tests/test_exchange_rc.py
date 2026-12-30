@@ -224,3 +224,17 @@ class Exchange(unittest.TestCase):
         for name in ("drawing.dexpi.xml", "drawing.dxf"):
             self.assertIn(name + ".json", result["companion"].values())
             self.assertEqual(open_drawing(self.out / name).plant, self.d.plant)
+
+    @unittest.skipIf(ezdxf is None, "Install the exchange extra")
+    def test_actuator_register_and_projection_limits(self):
+        self.d.actuator("a", "valve", "AY-5", [0, -25])
+        self.d, _ = self.d.edit("move", "valve", [410, 120])
+        export_drawing(self.d, self.out, formats=["dxf", "csv"])
+        with (self.out / "objects.csv").open(encoding="utf-8") as f:
+            rows = {row["id"]: row for row in csv.DictReader(f)}
+        self.assertEqual(rows["a"]["owner"], "valve")
+        self.assertEqual(rows["a"]["tag"], "AY-5")
+        self.assertEqual(open_drawing(self.out / "drawing.dxf").plant, self.d.plant)
+        for fmt in ("dexpi", "proteus"):
+            with self.assertRaisesRegex(ValueError, "UNSUPPORTED"):
+                export_drawing(self.d, self.out, formats=[fmt])

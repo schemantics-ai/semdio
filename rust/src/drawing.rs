@@ -90,6 +90,7 @@ struct Graph<'a> {
     sheet: &'a Value,
     large_offsets: BTreeMap<&'a str, Vec<Point>>,
     segments: BTreeMap<&'a str, Segment<'a>>,
+    actuators: BTreeMap<&'a str, (&'a str, Point)>,
     nozzles: BTreeMap<ObjectId<'a>, Nozzle<'a>>,
 }
 fn alias(s: &str, id: &str) -> String {
@@ -191,6 +192,7 @@ impl<'a> Graph<'a> {
             valid_tag(field(field(stream, "drawing")?, "tag")?)?;
         }
         let mut segments = BTreeMap::new();
+        let mut actuators = BTreeMap::new();
         let mut nozzles = BTreeMap::new();
         let mut names = BTreeSet::new();
         let mut sockets = BTreeSet::new();
@@ -227,6 +229,19 @@ impl<'a> Graph<'a> {
             if let Some(fields) = map(d)?.get("displayFields") {
                 check_display(k, tag, fields)?;
             }
+            if (group == "actuator") != (kind == "actuator") {
+                return Err(invalid(k, "Invalid actuator role"));
+            }
+            if group == "actuator" {
+                let owner = text(d, "owner")?;
+                let offset = Point::pair(field(d, "offset")?)?;
+                if text(part(objects, owner)?, "group")? != "valve"
+                    || Point::read(field(sheet, owner)?)?.plus(offset) != pos
+                {
+                    return Err(invalid(k, "Invalid actuator mount"));
+                }
+                actuators.insert(k.as_str(), (owner, offset));
+            }
             if let Some(target) = map(d)?.get("positionsValve") {
                 let valve = field(objects, target.as_str().ok_or(Error::Structure)?)?;
                 if kind != "positioner"
@@ -239,7 +254,9 @@ impl<'a> Graph<'a> {
             if let Some(ids) = map(d)?.get("loopIds") {
                 let loops = ids.as_array().ok_or(Error::Structure)?;
                 let mut seen = BTreeSet::new();
-                if !matches!(group, "instrument" | "control" | "valve") || loops.is_empty() {
+                if !matches!(group, "instrument" | "control" | "valve" | "actuator")
+                    || loops.is_empty()
+                {
                     return Err(invalid(k, "Invalid loop member"));
                 }
                 for value in loops {
@@ -436,6 +453,9 @@ impl<'a> Graph<'a> {
                 {
                     return Err(invalid(k, "Occupied socket marked vacant"));
                 }
+                if group == "actuator" && text(line, "mode")? != "signal" {
+                    return Err(invalid(k, "Actuators require signal lines"));
+                }
                 if group == "equipment" {
                     return Err(invalid(k, "Connect equipment through a nozzle"));
                 }
@@ -456,6 +476,7 @@ impl<'a> Graph<'a> {
         Ok(Self {
             sheet,
             large_offsets,
+            actuators,
             nozzles,
             segments,
         })
@@ -544,6 +565,12 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
         return Err(invalid(k, "Select an editable object or stream"));
     }
     match op {
+        "mount_offset" => {
+            let &(owner, _) = graph.actuators.get(k).ok_or(Error::Structure)?;
+            let pos = Point::read(field(graph.sheet, owner)?)?.plus(Point::pair(value)?);
+            *at(p, &["objects", k, "drawing", "offset"])? = value.clone();
+            place(p, k, pos)?;
+        }
         "state" | "replace"
             if !stream && text(part(field(p, "objects")?, k)?, "group")? == "valve" =>
         {
@@ -628,6 +655,9 @@ fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
     for (id, n) in &graph.nozzles {
         owned.entry(n.owner).or_default().push((id.0, n.offset));
     }
+    for (&id, &(owner, offset)) in &graph.actuators {
+        owned.entry(ObjectId(owner)).or_default().push((id, offset));
+    }
     let mut updates = BTreeMap::new();
     let mut sockets = BTreeSet::new();
     for cmd in commands {
@@ -635,6 +665,7 @@ fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
         let id = ObjectId(k);
         if !map(graph.sheet)?.contains_key(k)
             || graph.nozzles.contains_key(&id)
+            || graph.actuators.contains_key(k)
             || streams.contains_key(k)
             || k == "mount"
         {
@@ -654,7 +685,14 @@ fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
                 let point = pos.plus(offset);
                 check_position(child, point)?;
                 // Rounding at large coordinates can collapse distinct offsets.
-                if !sockets.insert((point.0.to_bits(), point.1.to_bits())) {
+                if let Some(offsets) = graph.large_offsets.get(child) {
+                    for &offset in offsets {
+                        point.check_endpoint(child, offset)?;
+                    }
+                }
+                if !graph.actuators.contains_key(child)
+                    && !sockets.insert((point.0.to_bits(), point.1.to_bits()))
+                {
                     return Err(invalid(child, "Invalid nozzle owner, name or position"));
                 }
                 updates.insert(child.to_owned(), point);

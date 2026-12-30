@@ -235,3 +235,48 @@ class Parity(unittest.TestCase):
                 self.check_commands(
                     invalid, cmd("rename", "valve", "V-77"), accept=False
                 )
+
+    def test_mounted_control_assembly(self):
+        d = Drawing.create("Controls")
+        d.add("v", "FV-1", "control_valve", 200, 160, "valve")
+        with self.assertRaises(ValueError):
+            d.actuator("a", "missing", "AY-1", [0, -45])
+        d.actuator(
+            "a", "v", "AY-1", [0, -45], loopIds=["F-1"], displayFields=["A", "Y-1"]
+        )
+        d.add("p", "FY-1", "positioner", 75, 115, "instrument", positionsValve="v")
+        d.connect("s", "p", "a", "sig", "Control", mode="signal")
+        result = self.check_commands(
+            d,
+            cmd("rename", "v", "FV-21"),
+            cmd("move", "v", [300, 140]),
+            cmd("move", "v", [350, 160]),
+            cmd("replace", "v", "ball_valve"),
+            cmd("mount_offset", "a", [5, -40]),
+            cmd("move", "v", [280, 180]),
+        )
+        self.assertEqual(result.position("a"), [285, 140])
+        self.assertEqual(result.parts["a"]["tag"], "AY-1")
+        self.assertEqual(result.parts["a"]["displayFields"], ["A", "Y-1"])
+        self.assertEqual(result.route("s")[-1], [285, 140])
+        report = inspect_drawing(result.plant)
+        self.assertEqual(report["lines"], [])
+        self.assertIn("asset_a", [row["id"] for row in report["assets"]])
+        for op in (
+            cmd("move", "a", [300, 20]),
+            cmd("nozzle", "a", "N2"),
+            cmd("mount_offset", "a", [1]),
+            cmd("mount_offset", "v", [1, 2]),
+            cmd("move", "v", [15, 10]),
+        ):
+            self.check_commands(d, op, accept=False)
+        for field, bad in (
+            ("owner", "p"),
+            ("offset", [1, -45]),
+            ("group", "instrument"),
+        ):
+            invalid = Drawing(deepcopy(d.plant))
+            invalid.parts["a"][field] = bad
+            self.check_commands(invalid, cmd("rename", "v", "V-2"), accept=False)
+        d.connect("bad", "v", "a", "feed", "Feed")
+        self.check_commands(d, cmd("rename", "v", "V-2"), accept=False)

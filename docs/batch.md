@@ -109,11 +109,14 @@ matrix on Python 3.12 and 3.13, the examples, fixed stress seeds and the
 [Nightly edit parity](../.github/workflows/nightly.yml) runs on the default
 branch at 17:37 UTC (02:37 KST the following day). It uses the workflow run
 ID as the first of 40 consecutive seeds. Each seed generates 250 sequences
-of 100 commands on the synthetic feed network. Every step compares the two
+of 100 commands on the synthetic feed network. In 63 of the 250 sequences
+per seed, a positioner sends a signal to a mounted actuator. Four valve moves,
+one valve rename and two mount edits per assembly exercise the signal endpoint
+and the independently tagged drive. Every step compares the two
 implementations and reopens the model to check geometry and topology. Each
 sequence also checks a batch replay in both languages. The million counts
 commands, including repeated assignments. Batch replays and the separate
-100,020 damaged inputs do not contribute to that count.
+126,692 damaged inputs do not contribute to that count.
 
 Use the first seed from the run log for a manual dispatch or local run.
 To reproduce one failing worker, use its individual seed with stress.py.

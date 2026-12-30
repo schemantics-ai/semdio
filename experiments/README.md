@@ -12,7 +12,7 @@ uv pip install --python .venv/bin/python "./python[exchange]"
 ```
 
 The command renders to a temporary file on the destination filesystem,
-reads it back and compares object IDs, tags, positions, route vertices, ports,
+reads it back and compares object IDs, kinds, shapes, owners, tags, positions, route vertices, ports,
 modes and groups before publishing with a hard link. It refuses to overwrite
 an existing path. It prints counts and the IDs that used schematic shapes.
 Add `--require-artwork` to reject these. Keep your JSON for further edits.

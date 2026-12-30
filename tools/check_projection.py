@@ -44,8 +44,6 @@ def check_proteus(directory, schema):
 
 
 def example_dxf(directory):
-    from semdio_render import export
-
     d = transfer()
     d.add(
         "i",
@@ -61,8 +59,13 @@ def example_dxf(directory):
         fieldLayout=[[0, -7, 7, 0], [0, 7, 7, 0]],
     )
     d, _ = d.edit("rename", "i", "PT442")
+    d.actuator("a", "v", "AY-42", [0, -34])
+    d.connect("wire", "i", "a", "sig", "Command", mode="signal")
+    d, _ = d.edit("mount_offset", "a", [0, -60])
     source = directory / "external.dxf"
-    export(d).saveas(source)
+    from dxf_export import publish
+
+    publish(d, source)
     return source
 
 
@@ -88,8 +91,7 @@ def dxf_records(path):
     return sorted(rows)
 
 
-def roundtrip_qcad(directory, converter):
-    source = example_dxf(directory)
+def roundtrip_qcad(directory, converter, source):
     target = directory / "returned.dxf"
     subprocess.run(
         [str(converter), "-roundtrip", "-o", str(target), str(source)],
@@ -101,8 +103,7 @@ def roundtrip_qcad(directory, converter):
     print("QCAD DXF round trip passed")
 
 
-def check_qcad(directory, converter):
-    source = example_dxf(directory)
+def check_qcad(directory, converter, source):
     target = directory / "external.svg"
     subprocess.run(
         [str(converter), "-a", "-color-correction", "-o", str(target), str(source)],
@@ -140,9 +141,11 @@ if __name__ == "__main__":
     with TemporaryDirectory() as folder:
         if args.dexpi:
             check_xsd(Path(folder), args.dexpi)
+        if args.dwg2svg or args.dwg2dwg:
+            source = example_dxf(Path(folder))
         if args.dwg2svg:
-            check_qcad(Path(folder), args.dwg2svg)
+            check_qcad(Path(folder), args.dwg2svg, source)
         if args.dwg2dwg:
-            roundtrip_qcad(Path(folder), args.dwg2dwg)
+            roundtrip_qcad(Path(folder), args.dwg2dwg, source)
         if args.proteus:
             check_proteus(Path(folder), args.proteus)

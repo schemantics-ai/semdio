@@ -59,9 +59,12 @@ def project(records):
         "PlantInformation",
         SchemaVersion="4.1.1",
         OriginatingSystem="Semdio",
-        Application="Semdio",
+        OriginatingSystemVendor="Schemantics",
+        OriginatingSystemVersion="1",
+        Application="Dexpi",
+        ApplicationVersion="1.3",
         Date=now.date().isoformat(),
-        Time=now.strftime("%H:%M:%SZ"),
+        Time=now.strftime("%H:%M:%S"),
         Is3D="no",
         Units="mm",
         Discipline="PID",
@@ -161,8 +164,10 @@ def project(records):
                 "Node",
                 ID=_uid("port", key) + "_" + str(i),
                 Name=name,
-                Type="process",
             )
+            # The first node locates the owner. Only subsequent nodes are ports.
+            if i:
+                node.set("Type", "process")
             _position(node, point)
     raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     audit = _inspect(_parse(raw)[0])

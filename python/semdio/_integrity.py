@@ -100,7 +100,7 @@ def _assets(d, signals):
     parts = {
         k: t
         for k, t in d.parts.items()
-        if t["group"] in ("equipment", "instrument", "valve")
+        if t["group"] in ("equipment", "instrument", "valve", "actuator")
     }
     freq = Counter(t["tag"] for t in parts.values())
     pairs = []

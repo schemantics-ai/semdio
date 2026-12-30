@@ -26,5 +26,9 @@ jobs:
       - run: cargo build --release --locked --manifest-path rust/Cargo.toml --example replay
       - name: Verify 1,000,000 edits and batch replays
         run: python tools/nightly.py --seed "$FIRST_SEED"
-      - name: Reject 100,020 damaged models
+      - name: Reject 126,692 damaged models
         run: python tools/faults.py --models 3334
+      - name: Check standalone XML with an independent reader
+        run: |
+          python -m pip install "pydexpi==2.3.0"
+          python tools/check_reader.py

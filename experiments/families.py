@@ -1,6 +1,6 @@
 """Dimensioned schematic fallbacks. Geometry only, in local CAD coordinates."""
 
-from math import cos, isfinite, pi, sin
+from math import cos, isfinite, pi, radians, sin
 
 
 def _half(value):
@@ -47,6 +47,7 @@ def family(part):
     name = (part.get("shape") or part.get("kind") or group).lower().replace("-", "_")
     width, height = {
         "equipment": (36, 36),
+        "actuator": (24, 12),
         "valve": (16, 10),
         "instrument": (16, 16),
         "boundary": (16, 8),
@@ -65,6 +66,17 @@ def family(part):
 
     def diamond():
         return shape.polygon((-x, 0), (0, y), (x, 0), (0, -y))
+
+    if group == "actuator" and name == "actuator":
+        # Transform the valve center into the block's local CAD frame.
+        dx, dy = part["offset"]
+        angle = radians(part.get("angle", 0))
+        u = -dx * cos(angle) - dy * sin(angle)
+        v = -dx * sin(angle) + dy * cos(angle)
+        scale = max(abs(u) / x, abs(v) / y)
+        if scale > 1:
+            shape.line((u / scale, v / scale), (u, v))
+        return box()
 
     if name in ("open_sump", "sump"):
         return _sump(shape, x, y, 2 * _half(part.get("wallThickness", r / 8)))
@@ -188,7 +200,9 @@ def family(part):
         shape.polygon((-x, -y), (-x, y), (x, -y), (x, y))
         if "ball" in name or "globe" in name:
             shape.circle(origin, r * 0.7)
-        if any(word in name for word in ("control", "actuat", "pneumatic")):
+        if not part.get("mounted") and any(
+            word in name for word in ("control", "actuat", "pneumatic")
+        ):
             a = min(x * 0.6, y)
             shape.line(origin, (0, y)).line((-a, y), (a, y)).arc((0, y), a, 0, 180)
         return shape

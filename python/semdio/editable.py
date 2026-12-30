@@ -153,6 +153,23 @@ class Drawing:
         obj["tag"] = self._safe_tag(self.parts[key]["tag"], key)
         self._tags.add(obj["tag"])
 
+    def actuator(self, key: str, owner: str, tag: str, offset: list, **meta):
+        """Mount a separately tagged actuator on a valve in sheet coordinates."""
+        if self.parts.get(owner, {}).get("group") != "valve" or not _point(offset):
+            raise ValueError("Expected valve and actuator offset")
+        x, y = self.position(owner)
+        self.add(
+            key,
+            tag,
+            "actuator",
+            x + offset[0],
+            y + offset[1],
+            "actuator",
+            owner=owner,
+            offset=list(offset),
+            **meta,
+        )
+
     def nozzle(
         self, key: str, owner: str, name: str, offset: list, inlet: bool = False
     ):
@@ -336,6 +353,18 @@ class Drawing:
                     )
                 ):
                     raise ValueError(f"{k}.displayFields disagree with tag")
+            if (obj["kind"] == "actuator") != (t["group"] == "actuator"):
+                raise ValueError(f"{k}.group conflicts with actuator role")
+            if t["group"] == "actuator":
+                owner = t.get("owner")
+                if (
+                    not isinstance(owner, str)
+                    or self.parts.get(owner, {}).get("group") != "valve"
+                    or not _point(t.get("offset"))
+                    or self.position(k)
+                    != [a + b for a, b in zip(self.position(owner), t["offset"])]
+                ):
+                    raise ValueError(f"{k}.invalid actuator mount")
             if "positionsValve" in t:
                 target = t["positionsValve"]
                 if (
@@ -348,7 +377,7 @@ class Drawing:
             if "loopIds" in t:
                 loops = t["loopIds"]
                 if (
-                    t["group"] not in ("instrument", "control", "valve")
+                    t["group"] not in ("instrument", "control", "valve", "actuator")
                     or not isinstance(loops, list)
                     or not loops
                     or any(
@@ -480,6 +509,8 @@ class Drawing:
                 if (e[side], port) in parked:
                     raise ValueError("Occupied socket marked vacant")
                 _check_contact(part, route[side])
+                if part["group"] == "actuator" and e["mode"] != "signal":
+                    raise ValueError("Actuators require signal lines")
                 if part["group"] == "equipment":
                     raise ValueError(f"{k}.{side} requires a nozzle")
                 if part["group"] == "nozzle" and (
@@ -680,7 +711,7 @@ class Drawing:
         if op in ("rename", "nozzle") and key in self.parts:
             self._sync_tag(key)
             for k, t in self.parts.items():
-                if t.get("owner") == key:
+                if t["group"] == "nozzle" and t.get("owner") == key:
                     self._sync_tag(k)
         self.validate()
         return selected
@@ -719,7 +750,9 @@ class Drawing:
                 raise ValueError("Duplicate tag")
         if op == "move":
             x, y = value
-            if self.parts[key]["group"] == "nozzle" or not all(map(_finite, [x, y])):
+            if self.parts[key]["group"] in ("nozzle", "actuator") or not all(
+                map(_finite, [x, y])
+            ):
                 raise ValueError("Invalid move")
             loc[key][:2] = [x, y]
             for uid, t in self.parts.items():
@@ -748,10 +781,18 @@ class Drawing:
                     raise ValueError("Use nozzle name")
                 self.parts[key]["tag"] = value
                 for t in self.parts.values():
-                    if t.get("owner") == key:
+                    if t["group"] == "nozzle" and t.get("owner") == key:
                         t["tag"] = value + "-" + t["name"]
+        elif op == "mount_offset":
+            t = self.parts[key]
+            if t["group"] != "actuator" or not _point(value):
+                raise ValueError("Expected actuator and offset")
+            t["offset"] = list(value)
+            loc[key][:2] = [a + b for a, b in zip(self.position(t["owner"]), value)]
         elif op == "nozzle":
             t = self.parts[key]
+            if t["group"] != "nozzle":
+                raise ValueError("Expected nozzle")
             t["tag"] = self.parts[t["owner"]]["tag"] + "-" + value
             t["name"] = value
             for edge in self.plant["lines"].values():
@@ -762,7 +803,7 @@ class Drawing:
                         edge["route"]["targetName"] = value
         elif op == "slide":
             t = self.parts[key]
-            if not _finite(value) or abs(value) > t["limit"]:
+            if t["group"] != "nozzle" or not _finite(value) or abs(value) > t["limit"]:
                 raise ValueError("Outside equipment")
             axis = t["axis"]
             t["offset"][axis] = value
@@ -899,7 +940,7 @@ def reconcile_tags(plant, original):
         drawing.parts[k]["tag"] = tag
         _sync_display(drawing.parts[k])
     for k, t in drawing.parts.items():
-        if t.get("owner") in changed:
+        if t["group"] == "nozzle" and t.get("owner") in changed:
             t["tag"] = drawing.parts[t["owner"]]["tag"] + "-" + t["name"]
             drawing._sync_tag(k)
     drawing.validate()

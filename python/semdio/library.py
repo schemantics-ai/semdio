@@ -170,4 +170,11 @@ SYMBOLS["pipe_boundary"] = {
     "source": "Schemantics original · pipe excerpt limit",
     "ports": {"in": [-24, 0], "out": [24, 0]},
 }
+SYMBOLS["actuator"] = {
+    "family": "instrument",
+    "code": "ACT",
+    "path": "M-12 -6H12V6H-12Z",
+    "source": "Semdio original · valve actuator",
+    "ports": {"in": [0, 0], "out": [0, 0]},
+}
 PACKAGES = {f + "-module": names.split()[:3] for f, names in FAMILIES.items()}

@@ -53,3 +53,20 @@ class CommandLine(unittest.TestCase):
             doc.saveas(dst)
             with self.assertRaisesRegex(ValueError, "Connection mismatch"):
                 verify(d, dst)
+
+    def test_wrong_owner_with_unchanged_geometry(self):
+        d = bleed()
+        d.actuator("a", "iso", "AY-1", [0, -36])
+        with TemporaryDirectory() as tmp:
+            dst = Path(tmp) / "assembly.dxf"
+            publish(d, dst)
+            doc = ezdxf.readfile(dst)
+            for entity in doc.modelspace().query("INSERT"):
+                tags = list(entity.get_xdata("SEMDIO"))
+                if tags[0].value == "a":
+                    self.assertEqual(tags[3].value, "iso")
+                    tags[3] = (1000, "drum")
+                    entity.set_xdata("SEMDIO", tags)
+            doc.saveas(dst)
+            with self.assertRaisesRegex(ValueError, "tag mismatch"):
+                verify(d, dst)

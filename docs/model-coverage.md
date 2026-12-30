@@ -24,6 +24,7 @@ Verificator example targets DEXPI 1.3. It provides no evidence of 2.0.1 support.
 | Equipment and nozzles | Move an owner, slide a nozzle and reject conflicts | Attachment is distinct from a pipe | [Validation](../tests/test_validation_editable.py) |
 | Ports and pipe segments | Reconnect, split, branch and regroup by stable ID | A crossing alone creates no junction | [Edit parity](../tests/test_parity.py) |
 | Pipe and signal paths | Trace physical adjacency separately | No flow calculation or valve-state simulation | [Tracing](../tests/test_trace.py) |
+| Mounted valve actuators | Edit a mount, move the valve and retain the actuator tag, owner and signal endpoint | Sheet offsets only. No mechanical simulation. | [Assembly parity](../tests/test_parity.py) and [DXF](../experiments/test_cli.py) |
 | Positioners and loops | Retain the valve reference on rename and reject invalid targets and duplicate memberships | No mechanical constraints or control logic | [Control relationships](../tests/test_parity.py) |
 | Instrument fields | Bind field placement to an object and preserve it through a rename | Optional positions indexed by field order | [Python and Rust](../tests/test_parity.py) |
 | Equipment across sheets | Link occurrences and confirm off-page references | Python project API | [Project](../tests/test_project.py) |
@@ -37,8 +38,9 @@ Verificator example targets DEXPI 1.3. It provides no evidence of 2.0.1 support.
 
 ## Gaps to keep visible
 
-- A valve can carry a state and a symbol. The shared model lacks a tested,
-  independently editable actuator assembly and its mechanical relationships.
+- A mounted actuator has a valve owner. Its operating principle, fail action,
+  travel limits and mechanical feasibility still require engineering review.
+  Both XML writers reject the actuator when they cannot represent it.
 - An instrument tag and a signal edge do not establish loop membership or
   control logic. Avoid deriving those relationships from text alone.
 - A project link carries evidence. It does not imply that two off-page
@@ -68,12 +70,39 @@ assert changed.connections() == []
 A positioner in the instrument group can name one valve by object ID.
 Several positioners can reference the same valve. Their sheet placements
 are independent. The relationship creates no pipe or signal line.
-An instrument, control or valve can declare one or more distinct loop IDs.
+An instrument, control, actuator or valve can declare one or more distinct loop IDs.
 IDs are case-sensitive and use ASCII letters, digits, underscores, dots
 and hyphens. Omit `loopIds` if membership is unknown. Membership groups
 records by ID without asserting that the loop is complete or functional.
 Neither relationship requires a tag naming convention. Keep the JSON
 when exchanging these records with other tools.
+
+### Mounted actuator
+
+Continue the example above with a distinct, tagged drive and a signal.
+
+```python
+changed.actuator("a", "v", "AY-1", [0, -30], loopIds=["F-1"])
+changed.connect("wire", "p", "a", "sig", "Command", mode="signal")
+moved, _ = changed.edit("move", "v", [260, 140])
+assert moved.position("a") == moved.route("wire")[-1] == [260, 110]
+adjusted, _ = moved.edit("mount_offset", "a", [0, -40])
+assert adjusted.route("wire")[-1] == [260, 100]
+assert adjusted.parts["a"]["tag"] == "AY-1"
+```
+
+Each actuator has one valve owner. A valve may have several drives. The
+offset is measured in sheet axes. Moving the owner translates all drives.
+Use `mount_offset` to change one drive's attachment. A direct drive move
+fails. Valve rename and replacement preserve the drive's ID and tag.
+Only signal lines may terminate at an actuator. Mechanical ownership
+does not add a line, and a positioner reference does not imply a signal.
+
+CSV includes the owner. The experimental DXF writer stores it with the
+block reference and checks it on readback through the CLI. The fallback
+symbol draws a stem to the valve. Custom artwork supplies its own stem.
+Keep the original JSON to reconstruct the full assembly. Standalone DEXPI
+and Proteus exports reject this assembly in the current exchange profile.
 
 ## Field placement contract
 
