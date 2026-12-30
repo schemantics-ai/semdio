@@ -57,7 +57,10 @@ def _style(el, mm):
     color = "#" + "".join(
         f"{max(0, min(255, round(_num(c) * factor))):02x}" for c in rgb
     )
-    return color, str(max(0.08 * mm, _num(width)))
+    size = _num(width)
+    # DEXPI coordinates can be in metres. A positive explicit width is
+    # already in the sheet's units and must not inherit the Proteus floor.
+    return color, str(size if style is None and size > 0 else max(0.08 * mm, size))
 
 
 def _arc(x, y, a, b, start, end):
@@ -138,6 +141,19 @@ def _render(root, *, proteus_text="declared"):
     )
     canvas = ET.SubElement(svg, "g", transform=f"scale(1 {direction})")
     count = 0
+
+    def stroke_style(el, attrs):
+        color, width = _style(el, mm)
+        # Some converted XML exports assign every stroke a full unit even
+        # on sheets smaller than one unit. Preserve the input for review.
+        short_side = min(x1 - x0, y1 - y0)
+        if not legacy and float(width) >= short_side:
+            warning = "Oversized stroke, using preview width"
+            if warning not in warnings:
+                warnings.append(warning)
+            attrs["data-original-width"] = width
+            width = str(short_side / 1000)
+        return color, width
 
     def visit(el, group, owner="", symbol=False, stretch=(1, 1)):
         nonlocal count
@@ -222,7 +238,7 @@ def _render(root, *, proteus_text="declared"):
             )
             return
         if kind in ("PolyLine", "CenterLine", "ConnectorLine", "Line"):
-            color, width = _style(el, mm)
+            color, width = stroke_style(el, attrs)
             if legacy:
                 pts = [_xy(a) for a in el.findall("Coordinate")]
             else:
@@ -237,8 +253,17 @@ def _render(root, *, proteus_text="declared"):
                     a, b = (ids.get(_ref(el, n)) for n in ("Source", "Target"))
                     if a is None or b is None:
                         warnings.append("Missing connector endpoint")
-                        return
-                    pts = [_position(a), *pts, _position(b)]
+                        attrs["data-open"] = " ".join(
+                            side
+                            for side, pin in (("source", a), ("target", b))
+                            if pin is None
+                        )
+                    # A missing reference leaves a partial graphic, never a
+                    # reason to infer a process connection or snap to a symbol.
+                    if a is not None:
+                        pts.insert(0, _position(a))
+                    if b is not None:
+                        pts.append(_position(b))
             dash = _data(_data(el, "Stroke"), "DashStyle")
             if dash is not None:
                 pattern = dash.get("data", "").split(".")[-1]
@@ -250,6 +275,9 @@ def _render(root, *, proteus_text="declared"):
                             "stroke-dashoffset": str(float(width) / 2),
                         }
                     )
+                elif pattern == "Dot":
+                    attrs["stroke-linecap"] = "round"
+                    attrs["stroke-dasharray"] = f"0 {3 * float(width):g}"
                 elif pattern != "Solid":
                     warnings.append("Unsupported dash style " + pattern)
             if len(pts) > 1:
@@ -280,7 +308,7 @@ def _render(root, *, proteus_text="declared"):
                 )
             x, y = x * stretch[0], y * stretch[1]
             a, b = a * stretch[0], b * stretch[1]
-            color, width = _style(curve, mm)
+            color, width = stroke_style(curve, attrs)
             fill = _data(curve, "FillStyle")
             if legacy and curve.get("Filled", "None") not in ("None", "Solid"):
                 warnings.append(f"Unsupported curve fill on {owner}")

@@ -159,16 +159,25 @@ design. Counts include both exports.
   label classes. Counts by severity were unchanged after editing. The
   verified graph is the graph the reader recovered. Other data may be
   absent from it.
-- Rendering the converted C01 reported four missing connector endpoints
-  and three unsupported Dot styles. C02 reported one missing connector
-  endpoint and a zero symbol scale. These warnings remained after restoring
-  names. The DEXPI reference produced no rendering warnings. Label checks
-  cannot establish full visual fidelity.
+- Four C01 pipes and one C02 pipe have an open end in the source.
+  The preview used to omit them. The probe now matches the open side and
+  every plotted vertex against the source centerlines. SVG marks the open
+  side with `data-open` and still warns. No connection is inferred.
+  C01's three Dot signals use round dots with approximate spacing.
+- Converted C02 has stroke widths of 1 on a sheet measuring 0.42 × 0.297.
+  For widths at least as large as the shorter sheet side, the DEXPI
+  preview warns, stores `data-original-width` and draws at one thousandth
+  of that side. The XML stays unchanged. This affected 73 elements.
+  At 8 pixels/mm the ink fraction fell from 100% to 0.412%. This checks
+  visibility only. Original stroke weights remain unknown and the zero
+  scale on PipeTee-1 remains unresolved. The DEXPI reference had no warnings.
 
 Run with local copies of the public files. Use the original filename
 `reference_pid.xml` in the second directory.
 
 ```sh
 PYTHONPATH=python uv run --no-project --python 3.12 --with pydexpi==2.3.0 --with lxml \
-  python tools/check_external_retag.py out/interop out/reference out/DEXPI_XML_Schema.xsd
+  --with resvg-py==0.6.0 --with Pillow --with numpy \
+  python tools/check_external_retag.py out/interop out/reference out/DEXPI_XML_Schema.xsd \
+  --font /path/to/Arial.ttf
 ```

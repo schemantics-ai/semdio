@@ -60,7 +60,74 @@ def compare(expected, actual):
         )
 
 
-def verify(i, raw, schema):
+def check_graphics(i, raw, svg, font):
+    """Check open line vertices against the input, before external conversion."""
+    source = ET.fromstring(raw)
+    expected = Counter()
+    for segment in source.iter("PipingNetworkSegment"):
+        for edge in segment.findall("Connection"):
+            lines = segment.findall(".//CenterLine")
+            for name, side, index in [("FromID", "source", 0), ("ToID", "target", -1)]:
+                if edge.get(name):
+                    continue
+                height = float(source.find("Drawing/Extent/Max").get("Y"))
+                points = tuple(
+                    (round(float(p.get("X")), 9), round(height - float(p.get("Y")), 9))
+                    for p in lines[index].findall("Coordinate")
+                )
+                expected[side, points] += 1
+    actual = Counter()
+    for line in svg.iterfind(".//{*}polyline[@data-open]"):
+        pts = tuple(
+            tuple(round(float(n), 9) for n in pair.split(","))
+            for pair in line.get("points").split()
+        )
+        actual[line.get("data-open"), pts] += 1
+    compare(expected, actual)
+    if actual.total() != [4, 1, 0][i]:
+        raise ValueError("Unexpected open edge inventory")
+    dots = [
+        el
+        for el in svg.iterfind(".//{*}polyline")
+        if el.get("stroke-dasharray", "").startswith("0 ")
+    ]
+    if len(dots) != [3, 0, 0][i] or any(
+        e.get("stroke-linecap") != "round" for e in dots
+    ):
+        raise ValueError("Unexpected dotted signals")
+    fallback = len(svg.findall(".//*[@data-original-width]"))
+    report = {
+        "open_routes": actual.total(),
+        "dotted": len(dots),
+        "fallback_widths": fallback,
+    }
+    if font is not None:
+        from copy import deepcopy
+
+        from check_proteus_edits import ink, raster
+
+        def pixels(root):
+            return ink(raster(deepcopy(root), 8000 if i == 1 else 8, font))
+
+        fraction = float(pixels(svg).mean())
+        if not 0 < fraction < 0.2:
+            raise ValueError("Blank or obscured converted drawing")
+        report["ink"] = fraction
+        if dots:
+            layer = ET.Element(svg.tag, viewBox=svg.get("viewBox"), fill="none")
+            layer.extend(deepcopy(dots))
+            count = int(pixels(layer).sum())
+            for line in layer:
+                del line.attrib["stroke-dasharray"]
+            solid = int(pixels(layer).sum())
+            if not 0 < count < solid:
+                raise ValueError("Dot raster lost its ink or gaps")
+            report["dot_pixels"] = count
+            report["solid_control"] = solid
+    return report
+
+
+def verify(i, raw, schema, font=None):
     if fixture(raw) != CASES[i]:
         raise ValueError("Unexpected fixture")
     edits, wanted, _ = plan(i, raw)
@@ -150,6 +217,7 @@ def verify(i, raw, schema):
     ):
         raise ValueError("SVG changed beyond the expected labels")
     return {
+        "graphics": check_graphics(i, raw, ET.fromstring(original_svg), font),
         "svg_warnings": dict(Counter(warnings)),
         "file": CASES[i][0],
         "diagnostics": diagnostics,
@@ -164,7 +232,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("interop", "reference", "schema"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument(
+        "--font", type=Path, help="Also rasterize using the supplied Arial.ttf"
+    )
     args = parser.parse_args()
     for i, case in enumerate(CASES):
         path = (args.reference if i == 2 else args.interop) / case[0]
-        print(json.dumps(verify(i, path.read_bytes(), args.schema)), flush=True)
+        print(
+            json.dumps(verify(i, path.read_bytes(), args.schema, args.font)), flush=True
+        )
