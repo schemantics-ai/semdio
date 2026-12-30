@@ -43,6 +43,27 @@ class Parity(unittest.TestCase):
         cls.proc.wait(timeout=10)
         cls.proc.stdout.close()
 
+    def test_projecting_nozzle_and_first_owner_tag(self):
+        d = Drawing.create("Stems")
+        d.add(
+            "t", "t", "tank", 100, 100, "equipment", width=60, height=60, untagged=True
+        )
+        d.nozzle("n", "t", "W", [-45, 0])
+        d.parts["n"]["mountOffset"] = [-30, 0]
+        d.nozzle("other", "t", "E", [-30, 10])
+        self.check_commands(
+            d,
+            cmd("rename", "t", "T-10"),
+            cmd("slide", "n", -12),
+            cmd("move", "t", [107, 95]),
+        )
+        for value in (10, 30, -30):
+            self.check_commands(d, cmd("slide", "n", value), accept=False)
+        d.parts["t"].update(shape="shell", mountContour=0)
+        d.plant["symbols"] = {"shell": [["circle", [0, 0], 30]]}
+        self.check_commands(d, cmd("slide", "n", 1), accept=False)
+        self.check_commands(d, cmd("move", "t", [120, 90]))
+
     def test_primary_element_loop(self):
         for kind, function, allowed in [
             ("orifice", "FE", True),

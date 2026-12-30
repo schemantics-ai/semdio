@@ -515,6 +515,85 @@ fn check_display(id: &str, tag: &str, fields: &Value) -> Result<()> {
     Ok(())
 }
 
+// A stem's process port is outside the shell. Only the explicit mounting
+// contour describes the wall; detailed artwork validation belongs to Sheet.
+fn check_stem(plant: &Value, id: &str, nozzle: &Value, tip: Point, mount: Point) -> Result<()> {
+    let equipment = field(field(plant, "objects")?, text(nozzle, "owner")?)?;
+    let owner = field(equipment, "drawing")?;
+    let parent = map(owner)?;
+    let tip_fields = map(nozzle)?;
+    if parent.contains_key("outline")
+        || (parent.contains_key("profile") && parent.contains_key("shape"))
+        || ["profile", "shape", "outline"]
+            .iter()
+            .any(|key| tip_fields.contains_key(*key))
+    {
+        return Err(invalid(id, "Ambiguous nozzle stem artwork"));
+    }
+    for item in [nozzle, owner] {
+        if map(item)?
+            .get("angle")
+            .map(number)
+            .transpose()?
+            .unwrap_or(0.)
+            != 0.
+        {
+            return Err(invalid(id, "Rotated nozzle stem"));
+        }
+    }
+    let w = number(field(owner, "width")?)? / 2.;
+    let h = number(field(owner, "height")?)? / 2.;
+    let circle = if let Some(profile) = parent.get("profile") {
+        match profile.as_str() {
+            Some("circle") => true,
+            Some("box") => false,
+            _ => return Err(invalid(id, "Invalid nozzle stem profile")),
+        }
+    } else if let Some(shape) = parent.get("shape") {
+        if !matches!(field(owner, "mountContour")?, Value::Int(0)) {
+            return Err(invalid(id, "Expected mount contour zero"));
+        }
+        let primitives = field(
+            field(plant, "symbols")?,
+            shape.as_str().ok_or(Error::Structure)?,
+        )?;
+        match primitives
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(Value::as_array)
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+        {
+            Some("circle") => true,
+            Some("polygon" | "polyline") => false,
+            _ => return Err(invalid(id, "Unsupported mount contour")),
+        }
+    } else {
+        match text(equipment, "kind")? {
+            "tank" => false,
+            "pump" | "centrifugal_pump" => true,
+            _ => return Err(invalid(id, "Unknown nozzle stem profile")),
+        }
+    };
+    let (along, wall, slide, port, half, cross) = match field(nozzle, "axis")? {
+        Value::Int(0) => (mount.0, mount.1, tip.0, tip.1, h, w),
+        Value::Int(1) => (mount.1, mount.0, tip.1, tip.0, w, h),
+        _ => return Err(Error::Structure),
+    };
+    let radius = if circle { half.min(cross) } else { half };
+    if radius <= 0.
+        || along != slide
+        || along.abs() >= cross
+        || (circle && along != 0.)
+        || wall.abs() != radius
+        || port.abs() <= radius
+        || wall.signum() != port.signum()
+    {
+        return Err(invalid(id, "Expected an outward axial nozzle stem"));
+    }
+    Ok(())
+}
+
 fn check_reach(id: &str, offset: Point, reach: f64) -> Result<()> {
     if offset != Point(0., 0.) && offset.0.hypot(offset.1) > reach {
         return Err(invalid(id, "Detached valve contact"));
@@ -615,6 +694,7 @@ impl<'a> Graph<'a> {
         let mut actuators = BTreeMap::new();
         let mut nozzles = BTreeMap::new();
         let mut names = BTreeSet::new();
+        let mut wall_contacts = BTreeSet::new();
         let mut sockets = BTreeSet::new();
         let mut mounts = BTreeMap::new();
         let mut incident: FxHashMap<&str, Vec<Span>> = FxHashMap::default();
@@ -793,10 +873,18 @@ impl<'a> Graph<'a> {
                 if slide.abs() > number(field(d, "limit")?)? {
                     return Err(invalid(k, "Invalid nozzle slide limit"));
                 }
+                let mount = if let Some(value) = map(d)?.get("mountOffset") {
+                    let mount = Point::pair(value)?;
+                    check_stem(p, k, d, offset, mount)?;
+                    mount
+                } else {
+                    offset
+                };
                 let bits = |x: f64| if x == 0.0 { 0 } else { x.to_bits() };
                 if text(parent, "group")? != "equipment"
                     || name.trim().is_empty()
                     || !names.insert((owner, name))
+                    || !wall_contacts.insert((owner, bits(mount.0), bits(mount.1)))
                     || !sockets.insert((owner, bits(pos.0), bits(pos.1)))
                     || tag != format!("{}-{name}", text(parent, "tag")?)
                     || Point::read(field(sheet, owner.0)?)?.plus(offset) != pos
@@ -964,7 +1052,25 @@ fn set_tag(p: &mut Value, id: &str, tag: &str) -> Result<()> {
     *at(p, &["objects", id, "tag"])? = Value::Str(alias(tag, id));
     let drawing = mutable(p, &["objects", id, "drawing"])?;
     drawing.insert("tag".into(), Value::str(tag));
-    if let Some(Value::Array(fields)) = drawing.get_mut("displayFields") {
+    if matches!(drawing.get("untagged"), Some(Value::Bool(true)))
+        && drawing.get("group").and_then(Value::as_str) != Some("nozzle")
+    {
+        let height = number(drawing.get("height").ok_or(Error::Structure)?)?;
+        if height <= 0. {
+            return Err(invalid(id, "Invalid label height"));
+        }
+        drawing.remove("untagged");
+        drawing.insert("displayFields".into(), Value::Array(vec![Value::str(tag)]));
+        drawing.insert(
+            "fieldLayout".into(),
+            Value::Array(vec![Value::Array(vec![
+                Value::Int(0),
+                Value::Float(height / 2. + 8.),
+                Value::Int(4),
+                Value::Int(0),
+            ])]),
+        );
+    } else if let Some(Value::Array(fields)) = drawing.get_mut("displayFields") {
         let split = tag
             .find(|c: char| c.is_ascii_digit())
             .filter(|&i| i > 0 && fields.len() == 2);
@@ -1088,12 +1194,21 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
                 if v.abs() > number(field(d, "limit")?)? {
                     return Err(invalid(k, "Outside equipment"));
                 }
-                let offset = match field(d, "axis")? {
-                    Value::Int(0) => Point(v, n.offset.1),
-                    Value::Int(1) => Point(n.offset.0, v),
-                    _ => return Err(Error::Structure),
+                let axis = field(d, "axis")?;
+                let slide = |point: Point| match axis {
+                    Value::Int(0) => Ok(Point(v, point.1)),
+                    Value::Int(1) => Ok(Point(point.0, v)),
+                    _ => Err(Error::Structure),
                 };
+                let offset = slide(n.offset)?;
+                let mount = map(d)?
+                    .get("mountOffset")
+                    .map(|m| slide(Point::pair(m)?))
+                    .transpose()?;
                 let pos = Point::read(field(graph.sheet, n.owner.0)?)?.plus(offset);
+                if let Some(wall) = mount {
+                    *at(p, &["objects", k, "drawing", "mountOffset"])? = wall.value();
+                }
                 *at(p, &["objects", k, "drawing", "offset"])? = offset.value();
                 place(p, k, pos)?;
             }

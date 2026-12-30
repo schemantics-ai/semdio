@@ -10,6 +10,21 @@ def temporary(tag):
     return _tag_key(tag).startswith(("TMP", "?"))
 
 
+def source_flags(meta):
+    """Preserve outstanding source checks independently of contact evidence."""
+    return [
+        key
+        for key in ("review", "sourceObservation", "recoveryEvidence")
+        if meta.get(key)
+    ]
+
+
+def placeholder(meta):
+    return temporary(meta["tag"]) or (
+        meta["group"] == "nozzle" and temporary(meta["name"])
+    )
+
+
 def _duplicates(entries):
     ids = defaultdict(set)
     for key, identity in entries:
@@ -58,7 +73,10 @@ def registers(sheet):
             "unresolved",
         ):
             reasons_by_id[key].append("CHECK_RESOLUTION")
-        if tag and temporary(tag):
+        if flags := source_flags(meta):
+            reasons_by_id[key].append("SOURCE_REVIEW")
+            row["sourceReview"] = {name: deepcopy(meta[name]) for name in flags}
+        if tag and placeholder(meta):
             reasons_by_id[key].append("TEMPORARY_TAG")
         if group == "nozzle" and meta.get("sourceTag") != tag:
             row["derivedTag"] = tag

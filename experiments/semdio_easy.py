@@ -15,7 +15,8 @@ from semdio.editable import VALVES, _loop_tag, _ordered, _point
 from semdio.library import SYMBOLS
 from semdio.rules import _identifier
 from semdio_render import export, scene_geometry
-from sheet_registers import temporary
+from sheet_registers import placeholder as placeholder_tag
+from sheet_registers import source_flags, temporary
 from symbol_json import parse_shapes
 
 _ALIASES = {
@@ -181,16 +182,17 @@ def _contact_binding(d, key):
     ]
 
 
-def _socket(d, uid, offset, side):
+def _socket(d, uid, offset, side, legacy):
     part = d.parts[uid]
     if part["group"] == "junction":
         return uid, side
     if part["group"] == "nozzle":
-        return part["owner"], tuple(part["offset"])
+        mount = part["offset"] if legacy else part.get("mountOffset", part["offset"])
+        return part["owner"], tuple(mount)
     return uid, tuple(offset)
 
 
-def _pending_sockets(d):
+def _pending_sockets(d, legacy):
     sockets = {}
     for record in d.plant.get("pending", []):
         if record.get("mode") != "pipe":
@@ -200,7 +202,9 @@ def _pending_sockets(d):
             part = d.parts[uid]
             x, y = _SIDES[side]
             offset = (x * part.get("width", 0) / 2, y * part.get("height", 0) / 2)
-            sockets.setdefault(_socket(d, uid, offset, side), set()).add(record["line"])
+            sockets.setdefault(_socket(d, uid, offset, side, legacy), set()).add(
+                record["line"]
+            )
     return sockets
 
 
@@ -525,12 +529,6 @@ class Part:
 
     def rename(self, tag):
         revision = self.sheet.drawing.edit("rename", self.id, tag)[0]
-        part = revision.parts[self.id]
-        if part.pop("untagged", False):
-            part.update(
-                displayFields=[tag], fieldLayout=[[0, part["height"] / 2 + 8, 4, 0]]
-            )
-            revision.validate()
         _check_extensions(revision)
         self.sheet.drawing = revision
         return self
@@ -933,14 +931,16 @@ class Sheet:
         version = plant.pop("connectionReviewVersion", None)
         if version is not None and (
             type(version) is not int
-            or version not in (1, 2, 3)
+            or version not in (1, 2, 3, 4)
             or "connectionReview" not in plant
         ):
             raise ValueError("Invalid connectionReviewVersion")
         if "connectionReview" in plant:
             # Always derive flags from the graph. Legacy files recorded fewer checks.
             saved = plant.pop("connectionReview")
-            current = sheet._connection_issues(legacy_tags=version in (1, 2))
+            current = sheet._connection_issues(
+                legacy_tags=version in (1, 2), legacy_sources=version != 4
+            )
             if version == 1:
                 current = [r for r in current if r["code"] != "INFERRED_ENDPOINT"]
             older = [
@@ -992,7 +992,7 @@ class Sheet:
         model_data = dict(self.drawing.plant)
         if review := self._connection_issues():
             model_data["connectionReview"] = review
-            model_data["connectionReviewVersion"] = 3
+            model_data["connectionReviewVersion"] = 4
         Path(model).write_text(
             json.dumps(model_data, allow_nan=False), encoding="utf-8"
         )
@@ -1086,9 +1086,9 @@ class Sheet:
         _check_extensions(self.drawing)
         return self._connection_issues()
 
-    def _connection_issues(self, *, legacy_tags=False):
+    def _connection_issues(self, *, legacy_tags=False, legacy_sources=False):
         issues = []
-        sockets = {} if legacy_tags else _pending_sockets(self.drawing)
+        sockets = {} if legacy_tags else _pending_sockets(self.drawing, legacy_sources)
         for link in self.drawing.connections():
             roles = {self.drawing.parts[link[k]]["group"] for k in ("start", "end")}
             edge = self.drawing.plant["lines"][link["id"]]
@@ -1097,7 +1097,11 @@ class Sheet:
                 for end, name in (("start", "sourceName"), ("end", "targetName")):
                     route = edge["route"]
                     socket = _socket(
-                        self.drawing, link[end], route[end], route.get(name)
+                        self.drawing,
+                        link[end],
+                        route[end],
+                        route.get(name),
+                        legacy_sources,
                     )
                     conflicts.update(sockets.get(socket, ()))
                 if conflicts:
@@ -1127,11 +1131,22 @@ class Sheet:
                     if key is None:
                         continue
                     meta = self.drawing.parts[key]
+                    if not legacy_sources and (flags := source_flags(meta)):
+                        issues.append(
+                            {
+                                "code": "SOURCE_REVIEW",
+                                "line": link["id"],
+                                "object": key,
+                                "fields": flags,
+                            }
+                        )
                     tag = meta["tag"]
                     placeholder = (
                         tag.strip().upper().startswith("TMP")
                         if legacy_tags
                         else temporary(tag)
+                        if legacy_sources
+                        else placeholder_tag(meta)
                     )
                     if meta.get("resolution") == "unresolved" or placeholder:
                         issues.append(

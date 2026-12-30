@@ -65,6 +65,67 @@ def _point(value):
     return isinstance(value, list) and len(value) == 2 and all(map(_finite, value))
 
 
+def _check_stem(plant, parent, nozzle):
+    """A projecting nozzle slides along a wall, never through its owner."""
+    mount = nozzle["mountOffset"]
+    axis = nozzle["axis"]
+    normal = 1 - axis
+    tip = nozzle["offset"]
+    size = [parent.get("width"), parent.get("height")]
+    if (
+        not _point(mount)
+        or not all(_finite(x) and x > 0 for x in size)
+        or parent.get("angle")
+        or nozzle.get("angle")
+        or "outline" in parent
+        or any(key in nozzle for key in ("profile", "shape", "outline"))
+        or ("profile" in parent and "shape" in parent)
+    ):
+        raise ValueError("Invalid nozzle stem geometry")
+    profile = parent.get("profile")
+    if "shape" in parent:
+        symbols = plant.get("symbols")
+        name = parent["shape"]
+        contour = parent.get("mountContour")
+        if not (
+            isinstance(symbols, dict)
+            and isinstance(name, str)
+            and type(contour) is int
+            and contour == 0
+        ):
+            raise ValueError("Missing nozzle mount contour")
+        # Sheet validates the actual artwork. The editor needs only the
+        # declared wall type to enforce motion constraints.
+        match symbols.get(name):
+            case [["circle", *_], *_]:
+                profile = "circle"
+            case [["polygon" | "polyline", *_], *_]:
+                profile = "box"
+            case _:
+                raise ValueError("Unsupported nozzle mount contour")
+    elif "profile" not in parent:
+        kind = plant["objects"][nozzle["owner"]]["kind"]
+        profile = {"tank": "box", "pump": "circle", "centrifugal_pump": "circle"}.get(
+            kind
+        )
+    if profile == "box":
+        radius = size[normal] / 2
+        on_wall = abs(mount[axis]) < size[axis] / 2
+    elif profile == "circle":
+        radius = min(size) / 2
+        on_wall = mount[axis] == 0
+    else:
+        raise ValueError("Unsupported nozzle stem profile")
+    if not (
+        on_wall
+        and tip[axis] == mount[axis]
+        and abs(mount[normal]) == radius
+        and abs(tip[normal]) > radius
+        and (mount[normal] > 0) == (tip[normal] > 0)
+    ):
+        raise ValueError("Nozzle port must extend outwards from the shell")
+
+
 def _leader(row):
     if "leader" in row:
         path = row["leader"]
@@ -752,6 +813,7 @@ class Drawing:
         }:
             raise ValueError("Unexpected attachment set")
         names = set()
+        mounts = set()
         for k, t in self.parts.items():
             if t["group"] != "nozzle":
                 continue
@@ -791,6 +853,12 @@ class Drawing:
                 or abs(t["offset"][axis]) > limit
             ):
                 raise ValueError(f"{k}: invalid nozzle slide axis or limit")
+            if "mountOffset" in t:
+                _check_stem(self.plant, self.parts[owner], t)
+            mount = (owner, *t.get("mountOffset", t["offset"]))
+            if mount in mounts:
+                raise ValueError(f"{k}.mount overlaps another nozzle")
+            mounts.add(mount)
         pipe_ports = {}
         shared = {}
         collapsed = set()
@@ -1207,7 +1275,16 @@ class Drawing:
                 if self.parts[key]["group"] == "nozzle":
                     raise ValueError("Use nozzle name")
                 _document.rename(self.plant, key, value)
-                self.parts[key]["tag"] = value
+                part = self.parts[key]
+                part["tag"] = value
+                if part.get("untagged") is True:
+                    if "height" not in part:
+                        raise ValueError("Missing height for a new tag")
+                    del part["untagged"]
+                    part.update(
+                        displayFields=[value],
+                        fieldLayout=[[0, part["height"] / 2 + 8, 4, 0]],
+                    )
                 for t in self.parts.values():
                     if t["group"] == "nozzle" and t.get("owner") == key:
                         t["tag"] = value + "-" + t["name"]
@@ -1235,6 +1312,8 @@ class Drawing:
                 raise ValueError("Outside equipment")
             axis = t["axis"]
             t["offset"][axis] = value
+            if "mountOffset" in t:
+                t["mountOffset"][axis] = value
             loc[key][axis] = loc[t["owner"]][axis] + value
             if any(
                 uid != key
