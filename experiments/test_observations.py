@@ -54,6 +54,70 @@ def inspect(path):
 
 
 class TestObservations(unittest.TestCase):
+    def test_unfamiliar_function_preserved_without_guessing(self):
+        data = sample()
+        meter = data["objects"][2]
+        meter.update(kind="instrument", function="HS")
+        with self.assertRaisesRegex(ValueError, "HS.*process_function"):
+            build(data)
+        meter.update(kind="process_function")
+        sheet, _, _ = build(data)
+        with TemporaryDirectory() as folder:
+            model = Path(folder) / "sheet.json"
+            sheet.save(model)
+            restored = Sheet.load(model)
+            self.assertEqual(restored[meter["id"]].kind, "process_function")
+            self.assertEqual(restored.drawing.parts[meter["id"]]["function"], "HS")
+
+    def test_two_observed_nozzles_on_one_side(self):
+        data = {
+            "objects": [
+                {
+                    "id": "t",
+                    "kind": "tank",
+                    "tag": "T",
+                    "at": [60, 80],
+                    "size": [60, 80],
+                },
+                {"id": "a", "kind": "valve", "tag": "V1", "at": [180, 60]},
+                {"id": "b", "kind": "valve", "tag": "V2", "at": [180, 100]},
+            ],
+            "nozzles": [
+                {"id": "n1", "owner": "t", "name": "N1", "offset": [30, -20]},
+                {
+                    "id": "n2",
+                    "owner": "t",
+                    "name": "N2",
+                    "offset": [30, 20],
+                    "inlet": True,
+                },
+            ],
+            "pipes": [
+                {"id": "out1", "from": "n1", "to": "a.left"},
+                {"id": "in2", "from": "b.left", "to": "n2"},
+            ],
+        }
+        sheet, _, _ = build(data)
+        t = sheet["t"]
+        for point in [(30, 20), (20, 20), (30, 60)]:
+            with self.assertRaises(ValueError):
+                t.nozzle("bad", offset=point)
+            self.assertEqual(len(t.nozzles), 2)
+        t.move(dx=10).rename("T2")
+        with TemporaryDirectory() as folder:
+            model = Path(folder) / "test.json"
+            path = Path(folder) / "test.dxf"
+            sheet.write(model, path)
+            restored = Sheet.load(model)
+            self.assertEqual(restored["n1"].tag, "T2-N1")
+            self.assertEqual(restored["n2"].position, (100, 100))
+            routes = restored.drawing.routes()
+            self.assertEqual(routes["out1"][0], [100, 60])
+            self.assertEqual(routes["in2"][-1], [100, 100])
+            edges = ezdxf.readfile(path).modelspace().query("LWPOLYLINE")
+            endpoints = {tuple(p) for e in edges for p in e.get_points("xy")}
+            self.assertTrue({(100, -60), (100, -100)} <= endpoints)
+
     def test_explicitly_untagged_valve(self):
         data = sample()
         valve = data["objects"][1]

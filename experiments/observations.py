@@ -85,7 +85,12 @@ def _endpoint(ref, objects, junctions, *, signal):
 
 def build(data):
     """Return the unedited sheet, the requested edit and review notes."""
-    _keys(data, "input", "objects", "pipes signals pending edit size symbols notes")
+    _keys(
+        data,
+        "input",
+        "objects",
+        "pipes signals pending edit size symbols notes nozzles",
+    )
     notes = [_text(note, "pending") for note in _rows(data, "pending")]
     sheet = (
         Sheet(size=_pair(data["size"], "size", positive=True))
@@ -120,6 +125,20 @@ def build(data):
         if "size" in row:
             params["size"] = _pair(row["size"], where, positive=True)
         objects[row["id"]] = sheet.add(**params)
+    for index, row in enumerate(_rows(data, "nozzles")):
+        where = f"nozzles[{index}]"
+        _keys(row, where, "id owner name offset", "inlet")
+        _record(row, where, ids)
+        owner = _text(row["owner"], where)
+        if owner not in objects:
+            raise ValueError(f"{where}: unknown equipment {owner}")
+        objects[row["id"]] = objects[owner].nozzle(
+            row["name"],
+            id=row["id"],
+            offset=row["offset"],
+            inlet=row.get("inlet", False),
+        )
+        junctions.add(row["id"])
     for key, connect in (("pipes", sheet.pipe), ("signals", sheet.signal)):
         for index, row in enumerate(_rows(data, key)):
             where = f"{key}[{index}]"

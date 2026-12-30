@@ -255,6 +255,19 @@ class Part:
             raise AttributeError(name)
         return Port(self, name)
 
+    def nozzle(self, name, *, offset, inlet=False, id=None):
+        """Declare an observed nozzle at a relative point on the equipment box."""
+        uid = f"{self.id}_{name}" if id is None else id
+        draft = Drawing(deepcopy(self.sheet.drawing.plant))
+        if draft.parts[self.id].get("pending"):
+            raise ValueError("Resolve equipment before attaching nozzles")
+        draft.nozzle(uid, self.id, name, _pair(offset), inlet)
+        draft.parts[uid]["observedContact"] = True
+        draft.validate()
+        _check_extensions(draft)
+        self.sheet.drawing = draft
+        return self.sheet[uid]
+
     def move(self, dx=0, dy=0):
         _pair((dx, dy))
         x, y = self.sheet.drawing.position(self.id)
@@ -370,7 +383,10 @@ class Sheet:
                 kind = _FUNCTIONS.get(function, kind)
             if not _function_matches(function, kind):
                 raise ValueError(
-                    "Supply a matching explicit instrument kind for this function"
+                    f"Function {function!r} on {id or tag!r} needs a matching instrument kind. "
+                    "Use PI/PT/TI/TT/LI/LT/FI/FT with instrument, or specify the "
+                    "actual kind. For a generic instrument use kind='process_function' "
+                    "to retain the printed function without guessing its meaning."
                 )
         kind = _ALIASES.get(kind, kind)
         if kind not in SYMBOLS or kind in ("actuator", "blind_flange"):

@@ -1,6 +1,6 @@
 # Author a sheet
 
-Experimental Python in this checkout. Install the [DXF dependencies](README.md#from-a-checkout-to-a-checked-dxf), then run from the repository root in a scratch checkout with fresh output paths.
+Experimental Python in this checkout. Install [dependencies](README.md), then use fresh paths from the repository root.
 
 ```sh
 export PYTHONPATH="$PWD/python:$PWD/experiments"
@@ -20,7 +20,9 @@ edited["v"].move(dx=10).rename("HV-2")
 edited.write("edited.json", "edit.dxf")
 ```
 
-Coordinates increase right and down. Keep stable IDs separate from tags. Use None for untagged objects. An equipment side creates an inferred nozzle. Give each pipe a free side. Use bare tees with distinct directions. For signals use bare instruments and valves. Use pending=True on uncertain links to keep them out of confirmed routes. Inspect sheet.pending before handoff.
+Coordinates increase right and down. Keep stable IDs separate from tags. Use None for untagged objects. Sides infer midpoint nozzles. For multiple sockets use `tank.nozzle("N1", offset=(30,-12))` as a pipe endpoint. Use bare tees with distinct directions. For signals use bare instruments and valves. Use pending=True on uncertain links to keep them out of confirmed routes. Inspect sheet.pending before handoff.
+
+Shortcuts accept PI/PT/TI/TT/LI/LT/FI/FT. For other codes use `sheet.add("process_function", "101", function="HS", at=(90, 60))`.
 
 ## JSON alternative
 

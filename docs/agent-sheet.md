@@ -42,7 +42,12 @@ a first-run success rate on new sheets or predict performance on scans.
 - Treat inferred nozzles and default symbols as modeling choices. A plain
   instrument defaults to a pressure indicator. Select the specific kind
   when known and flag uncertainty explicitly.
-- Sheet checks side midpoints and distinct directions at tees. A custom
+- An explicit nozzle uses a relative point on the equipment box. For
+  example, a 60 by 80 tank accepts two outlets at (30, -20) and (30, 20).
+  The JSON equivalent uses a top-level array named `nozzles` containing
+  entries like `{"id":"n1","owner":"t","name":"N1","offset":[30,-20]}`.
+  For inlets set `inlet` to true. Use the nozzle ID directly in pipes.
+- Sheet checks inferred side midpoints and distinct directions at tees. A custom
   outline changes appearance. It does not define custom contact geometry.
 - Keep unconfirmed links pending. Structural validation cannot determine
   whether two symbols actually connect on the original drawing.
