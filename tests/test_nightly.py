@@ -25,6 +25,25 @@ class NightlyChecks(unittest.TestCase):
             ):
                 nightly.replay(10)
 
+    def test_complete_count_cannot_hide_missing_removals(self):
+        for removals in (0, 249, 250):
+            result = dict(
+                seed=10,
+                steps=25000,
+                operations=dict(move=25000 - removals, remove_inline=removals),
+            )
+            with (
+                self.subTest(removals=removals),
+                patch.object(
+                    subprocess, "check_output", return_value=json.dumps(result)
+                ),
+            ):
+                if removals == 250:
+                    self.assertEqual(nightly.replay(10), result)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        nightly.replay(10)
+
     def test_worker_failure_names_the_reproducible_seed(self):
         with (
             patch.object(

@@ -23,6 +23,41 @@ class Registers(unittest.TestCase):
         s.drawing = s.drawing.edit("define_loop", "L", "Loop 11")[0]
         s.drawing = s.drawing.edit("set_loops", "i", ["L"])[0]
 
+    def test_reopen_after_inserting_and_removing_an_inline_valve(self):
+        s = self.s
+        before = s.registers()
+        s.drawing, key = s.drawing.edit(
+            "insert", "g", "IV1", line="a", segment=0, scale=0.2
+        )
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "model.json"
+            s.save(path)
+            changed = Sheet.load(path)
+            interim = changed.registers()
+            self.assertEqual(
+                {x["id"]: x["tag"] for x in interim["valves"]}, {key: "IV1", "v": "HV1"}
+            )
+            self.assertEqual(
+                {(x["start"], x["end"]) for x in interim["lines"][0]["segments"]},
+                {("feed_N1", key), (key, "v"), ("v", "b")},
+            )
+            self.assertEqual(
+                set(changed.trace("feed_N1")["objects"]), {"feed_N1", key, "v", "b"}
+            )
+            changed.drawing, _ = changed.drawing.edit("remove_inline", key)
+            changed.save(path)
+            result = Sheet.load(path)
+        self.assertEqual(result.registers(), before)
+        self.assertEqual(
+            result.trace("feed_N1"),
+            {"objects": ["b", "feed_N1", "v"], "segments": ["a", "z"]},
+        )
+        self.assertEqual(
+            result.registers()["loops"],
+            [{"id": "L", "tag": "Loop 11", "members": ["i"]}],
+        )
+        self.assertEqual([x["line"] for x in result.pending], ["maybe"])
+
     def test_reopen_edit_and_extract(self):
         s = self.s
         s["v"].move(dx=5).rename("HV2")

@@ -1615,6 +1615,17 @@ fn edit_route(p: &mut Value, cmd: &Value) -> Result<()> {
             .map(String::as_str)
             .collect(),
     );
+    check_inline_pipes(p, &[lid])?;
+    if let Some(pending) = map(p)?.get("pending") {
+        for item in pending.as_array().ok_or(Error::Structure)? {
+            if map(item)?.get("line").and_then(Value::as_str) == Some(tail_id.as_str()) {
+                return Err(invalid(
+                    &tail_id,
+                    "Generated segment conflicts with pending line",
+                ));
+            }
+        }
+    }
     let mut tail = e.clone();
     mutable(&mut tail, &["route"])?.remove("sourceHandle");
     let off = dir.scaled(if split { 0. } else { 24. * scale });
@@ -1923,11 +1934,84 @@ fn link(p: &mut Value, cmd: &Value) -> Result<()> {
     Ok(())
 }
 
+// Do not drop a review or proposal, or silently transfer its evidence to
+// a different connection. Unrelated records remain attached to their IDs.
+fn check_removal(p: &Value, id: &str, head: &str, tail: &str) -> Result<()> {
+    let plant = map(p)?;
+    let obj = field(field(p, "objects")?, id)?;
+    let part = map(field(obj, "drawing")?)?;
+    let object = map(obj)?;
+    if [
+        "loopIds",
+        "attachedNotes",
+        "review",
+        "recoveryEvidence",
+        "sourceObservation",
+        "vacantSockets",
+        "sourceHandle",
+    ]
+    .iter()
+    .any(|k| part.get(*k).is_some_and(crate::value::truthy))
+        || matches!(part.get("pending"), Some(Value::Bool(true)))
+        || ["refs", "values"]
+            .iter()
+            .any(|k| object.get(*k).is_some_and(crate::value::truthy))
+    {
+        return Err(invalid(id, "Inline object carries dependent data"));
+    }
+    if let Some(rows) = plant.get("pending") {
+        for entry in rows.as_array().ok_or(Error::Structure)? {
+            let row = map(entry)?;
+            if row.get("object").and_then(Value::as_str) == Some(id)
+                || ["start", "end"].iter().any(|key| {
+                    row.get(*key)
+                        .and_then(Value::as_array)
+                        .and_then(|v| v.first())
+                        .and_then(Value::as_str)
+                        == Some(id)
+                })
+            {
+                return Err(invalid(id, "Pending reference to inline object"));
+            }
+        }
+    }
+    check_inline_pipes(p, &[head, tail])
+}
+
+fn check_inline_pipes(p: &Value, lines: &[&str]) -> Result<()> {
+    if let Some(rows) = map(p)?.get("connectionReview") {
+        for entry in rows.as_array().ok_or(Error::Structure)? {
+            if let Some(key) = map(entry)?.get("line").and_then(Value::as_str) {
+                if lines.contains(&key) {
+                    return Err(invalid(key, "Inline connection requires review"));
+                }
+            }
+        }
+    }
+    for &key in lines {
+        let edge = field(field(p, "lines")?, key)?;
+        let data = map(edge)?;
+        if text(edge, "mode")? != "pipe"
+            || data.contains_key("mediumReview")
+            || data.contains_key("legacyMediumReview")
+        {
+            return Err(invalid(
+                key,
+                "Expected pipe segments without medium evidence",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn remove_inline(p: &mut Value, id: &str) -> Result<()> {
     let obj = field(field(p, "objects")?, id)?;
     let d = field(obj, "drawing")?;
     if !matches!(field(d, "added")?, Value::Bool(true))
-        || !matches!(text(d, "group")?, "valve" | "junction")
+        || !matches!(
+            (text(d, "group")?, text(obj, "kind")?),
+            ("valve", _) | ("junction", "pipe_tee")
+        )
     {
         return Err(invalid(id, "Only inserted inline parts can be removed"));
     }
@@ -1944,6 +2028,10 @@ fn remove_inline(p: &mut Value, id: &str) -> Result<()> {
     let ([a], [b]) = (incoming.as_slice(), outgoing.as_slice()) else {
         return Err(invalid(id, "Expected two inline segments"));
     };
+    if a == b {
+        return Err(invalid(id, "Expected distinct pipe segments"));
+    }
+    check_removal(p, id, a, b)?;
     let lines = mutable(p, &["lines"])?;
     let tail = lines.remove(b).ok_or(Error::Structure)?;
     let head = lines.get_mut(a).ok_or(Error::Structure)?;
@@ -1979,6 +2067,8 @@ fn remove_inline(p: &mut Value, id: &str) -> Result<()> {
     *at(head, &["route", "end"])? = field(route, "end")?.clone();
     if let Some(name) = map(route)?.get("targetName") {
         mutable(head, &["route"])?.insert("targetName".into(), name.clone());
+    } else {
+        mutable(head, &["route"])?.remove("targetName");
     }
     mutable(p, &["objects"])?.remove(id);
     mutable(p, &["sheets", "D01"])?.remove(id);

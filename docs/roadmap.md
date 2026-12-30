@@ -10,6 +10,22 @@ Recognition from a scan is a separate upstream task.
 The [design principles](principles.md) guide tradeoffs. This roadmap describes
 the development tree. It does not change the published package versions.
 
+## How we prioritize work
+
+An engineer should be able to change a valve, reopen the drawing and
+trust the resulting line list and connection trace. Prioritize model
+integrity first, then connectivity and asset identity, engineering
+registers, interoperability and finally authoring speed. Apply these
+priorities across the workstreams below.
+
+- Challenge both engines with independent expected results. Two engines
+  can agree on the same wrong connection.
+- Keep proposals separate from confirmed links. Flag disputed contacts
+  and retain the evidence needed to resolve them.
+- Check equipment, valves, instruments, lines, nozzles, loops and traces
+  against independently reviewed examples. Count missing, extra and
+  uncertain results separately for each output.
+
 ## 1. Model completeness
 
 A drawing can survive every edit and still omit a pump. Measure how much
@@ -63,7 +79,7 @@ Neither a matching number nor a signal path authorizes a membership change.
 Consider a shared rule adapter only when independent callers need the same
 approved rules.
 
-## 3. Rendering fidelity
+## 3. Readable drawings and reliable edits
 
 The [shared renderer and viewer plan](shared-renderer.md) covers the open
 symbol library, one geometry source for SVG, DXF, Console and Draw, and a
@@ -72,10 +88,11 @@ The [offline viewer](viewer.md) now supports selection, separate pipe and
 signal traces and incremental SVG updates. A two-revision transfer example
 matched a fresh render after replacing eight of 31 groups.
 
-Run the [outline checks](../experiments/test_fidelity.py) on complete,
-synthetic inputs. Score each page independently. Require F1 of at least
-99% at the declared tolerance, verify the negative controls and audit the
-DXF records after edits. Test labels separately from pixels.
+Require legible labels, correct symbol types and visible connections
+to the intended ports before and after edits. Check the exported DXF
+records independently. Use [outline checks](../experiments/test_fidelity.py)
+and negative controls to diagnose rendering regressions on individual
+fixtures. Pixel agreement cannot establish engineering correctness.
 
 The [published DEXPI comparison](reference-visual.md) reached 99.9977% full-sheet
 F1 at one pixel and 99.9802% exact foreground F1 on one development sheet.
@@ -147,6 +164,13 @@ Give a person or agent a fresh environment, the same structured input and
 the same acceptance checks. Compare direct implementation with the documented
 API. Count reading, retries and verification through the first passing result.
 Report execution time and one-time implementation effort separately.
+
+Run direct code, Drawing, Sheet and declarative JSON in separate fresh
+sessions on matched structured inputs and public images. Report the two
+input types separately. Aim for a guide of at most 500 tokens, zero
+library source lookups and at least 90% first-pass success. Include time
+spent checking the engineering outputs. Compare savings only at equal
+or better semantic quality.
 
 The [checked DXF command](../experiments/README.md) covers single-sheet JSON.
 [JSON symbol files](../experiments/QUICKSTART.md) allow the same command to

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 
 from semdio import Drawing, inspect_drawing
 
@@ -71,22 +71,27 @@ class Examples(unittest.TestCase):
 
     def test_cross_language_register(self):
         model = script("build.py")
-        edited = subprocess.check_output(
-            [
-                "cargo",
-                "run",
-                "--release",
-                "--quiet",
-                "--locked",
-                "--manifest-path",
-                "rust/Cargo.toml",
-                "--example",
-                "edit_feed",
-            ],
-            cwd=ROOT,
-            input=model,
-            text=True,
-        )
+        # A regular file supplies EOF even if another process keeps a pipe open.
+        with TemporaryFile(mode="w+", encoding="utf-8") as source:
+            source.write(model)
+            source.seek(0)
+            edited = subprocess.check_output(
+                [
+                    "cargo",
+                    "run",
+                    "--release",
+                    "--quiet",
+                    "--locked",
+                    "--manifest-path",
+                    "rust/Cargo.toml",
+                    "--example",
+                    "edit_feed",
+                ],
+                cwd=ROOT,
+                stdin=source,
+                timeout=120,
+                text=True,
+            )
         inspect_drawing(json.loads(edited), json.loads(model))
         expected = re.search(
             r"```csv\n(.*?)```", (ROOT / "README.md").read_text(), re.S

@@ -265,13 +265,16 @@ class Project:
     def edit(self, name, commands):
         """Commit a sheet edit only if existing links and asset identities survive."""
         changed = Session(self.sheet(name)).commit(commands)
+        # An insert can reuse a deleted ID and tag on an unrelated line.
+        removed = {cmd["id"] for cmd in commands if cmd["op"] == "remove_inline"}
         for asset in self._assets.values():
             for sheet, key in asset["members"]:
                 if sheet == name:
                     original = self._part((name, key))
                     current = changed.parts.get(key)
                     _require(
-                        current
+                        key not in removed
+                        and current
                         and current["group"] == original["group"]
                         and current["tag"] == original["tag"],
                         "Keep identified occurrences and use Project.rename for tags",

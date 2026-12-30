@@ -68,7 +68,7 @@ def command(d, rng, i, *, vary_geometry=False):
 
 def execute(d, cmd):
     opts = {k: v for k, v in cmd.items() if k not in ("op", "id", "value")}
-    return d.edit(cmd["op"], cmd["id"], cmd["value"], **opts)[0]
+    return d.edit(cmd["op"], cmd["id"], cmd.get("value"), **opts)[0]
 
 
 def replay(proc, plant, cmds):
@@ -287,6 +287,10 @@ def run(proc, number, seed, *, vary_geometry=False):
             )
         original = deepcopy(d.plant)
         commands = []
+        inserted = None
+        # Preserve the historic fixed fixture. Vary how long the inserted
+        # device survives without displacing any required actuator edit.
+        removal = (61, 62, 63, 64, 66, 67, 68, 69)[n % 8] if vary_geometry else 100
         for i in range(100):
             cmd = command(d, rng, i, vary_geometry=vary_geometry)
             if documented and cmd["op"] == "rename" and cmd["id"] == "tank":
@@ -348,9 +352,16 @@ def run(proc, number, seed, *, vary_geometry=False):
                 if i in (9, 70):
                     sensing = "port_tank_N1" if i == 9 else "probe"
                     cmd = {"op": "retarget_sensor", "id": "sensor", "value": sensing}
-                elif cmd["op"] == "state" or i == 35:
+                elif i != removal and (cmd["op"] == "state" or i == 35):
                     fail = "FailOpen" if fail == "FailClose" else "FailClose"
                     cmd = {"op": "set_fail_action", "id": "system", "value": fail}
+            if i == removal:
+                assert inserted is not None
+                cmd = {"op": "remove_inline", "id": inserted}
+            if i == 60:
+                # Splitting makes implicit elbows explicit. Preserve their
+                # original order, independently of the two later segments.
+                expected_via = deepcopy(d.route("line_0")[1:-1])
             before = deepcopy(d.plant)
             # The moving valve can touch the outlet of a newly inserted valve.
             # Check the rejection in both engines, then count only a legal move.
@@ -415,7 +426,9 @@ def run(proc, number, seed, *, vary_geometry=False):
                 assert row["outputs"][0]["fail"] == fail
                 assert row["outputs"][0]["valve"] == "valve"
             graph = inspect_drawing(d.plant)
-            assert len(graph["lines"]) == 1 + (i >= 60) + identified + terminated
+            assert (
+                len(graph["lines"]) == 1 + (60 <= i < removal) + identified + terminated
+            )
             if identified:
                 assert d.plant["pipingIdentity"] == expected
                 if terminated:
@@ -437,7 +450,7 @@ def run(proc, number, seed, *, vary_geometry=False):
             ]
             assert {e["stream"] for e in graph["lines"]} == {"stream_0"}
             assert any(e["end"] == "valve" for e in graph["lines"])
-            key, op, value = cmd["id"], cmd["op"], cmd["value"]
+            key, op, value = cmd["id"], cmd["op"], cmd.get("value")
             if op == "move":
                 assert d.position(key) == value
             elif op == "mount_offset":
@@ -454,6 +467,28 @@ def run(proc, number, seed, *, vary_geometry=False):
                 assert d.plant["objects"][key]["kind"] == value
             elif op == "insert":
                 assert sum(t.get("tag") == value for t in d.parts.values()) == 1
+                (inserted,) = d.parts.keys() - before["objects"].keys()
+                (tail,) = d.plant["lines"].keys() - before["lines"].keys()
+            elif op == "remove_inline":
+                # No extra deletion, changes to unrelated records or stale
+                # IDs. The original process ports must be connected again.
+                expected_plant = deepcopy(before)
+                del expected_plant["objects"][key], expected_plant["sheets"]["D01"][key]
+                del expected_plant["lines"][tail]
+                e = expected_plant["lines"]["line_0"]
+                source = original["lines"]["line_0"]
+                e["end"], e["targetPort"] = source["end"], source["targetPort"]
+                e["route"].update(
+                    via=expected_via,
+                    end=source["route"]["end"],
+                    targetName=source["route"]["targetName"],
+                )
+                assert d.plant == expected_plant, (
+                    seed,
+                    n,
+                    i,
+                    "unexpected removal side effects",
+                )
             elif op == "offset":
                 assert d.route("line_0") != Drawing(before).route("line_0")
             counts[op] += 1

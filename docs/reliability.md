@@ -10,6 +10,29 @@ This describes the local development tree. A passing suite is evidence for the c
 4. Python and Rust must agree on accepted edits, rejected documents and serialized model meaning. A regression needs a minimal synthetic example or reproducible seed.
 5. Keep the core usable without a CAD engine, AI service or network access. Keep the test harness and test data outside the runtime.
 
+## Removing an inline component
+
+Use `remove_inline` for a valve or unbranched tee added by an insertion
+or split. It rejoins two compatible pipe segments and preserves the
+original endpoint names and ordered bends. Implicit bends can become
+explicit during insertion. It does not delete arbitrary equipment.
+
+A pending signal can still point to the component. Reusing that ID for
+another valve would silently redirect the proposal. Both engines reject
+the removal before that can happen. Resolve the proposal or dependent
+records first. The same protection applies to loop membership, attached
+notes and source evidence. Splitting and joining also reject a connection
+or medium review bound to the old endpoints. A proposed line ID cannot
+be allocated to the new segment. Python's `Project.edit` protects identified
+occurrences even when the batch would recreate the same ID and tag.
+
+The [nightly test](../tools/nightly.py) runs 10,000 sequences of 100 edits
+across 40 seeds. Every sequence inserts and removes one valve. It checks
+the full expected model after removal, compares Python and Rust after
+each command, reopens JSON and compares the complete transaction with
+the stepwise result. [Rejection tests](../tests/test_inline_removal.py)
+exercise unsafe cases separately.
+
 ## Field mutations
 
 Build the release replay example and run `python tools/faults.py --models 1`

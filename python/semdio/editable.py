@@ -1032,15 +1032,65 @@ class Drawing:
         )
         return key
 
+    def _records(self, field):
+        rows = self.plant.get(field, [])
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise ValueError(f"Invalid {field} records")
+        return rows
+
+    def _check_topology_edit(self, *keys):
+        # Review evidence belongs to the original pair of endpoints.
+        if any(row.get("line") in keys for row in self._records("connectionReview")):
+            raise ValueError("Inline connection requires review")
+        for key in keys:
+            edge = self.plant["lines"][key]
+            if (
+                edge["mode"] != "pipe"
+                or "mediumReview" in edge
+                or "legacyMediumReview" in edge
+            ):
+                raise ValueError("Expected pipe segments without medium evidence")
+
     def _remove_inline(self, key):
         part = self.parts.get(key, {})
-        if part.get("added") is not True or part["group"] not in ("valve", "junction"):
+        obj = self.plant["objects"].get(key, {})
+        if part.get("added") is not True or not (
+            part["group"] == "valve"
+            or (part["group"] == "junction" and obj["kind"] == "pipe_tee")
+        ):
             raise ValueError("Expected an inserted inline object")
         lines = self.plant["lines"]
         incoming = [k for k, e in lines.items() if e["end"] == key]
         outgoing = [k for k, e in lines.items() if e["start"] == key]
         if len(incoming) != 1 or len(outgoing) != 1:
             raise ValueError("Expected two inline segments")
+        if incoming == outgoing:
+            raise ValueError("Expected distinct inline segments")
+        if (
+            any(
+                part.get(name)
+                for name in (
+                    "loopIds",
+                    "attachedNotes",
+                    "review",
+                    "recoveryEvidence",
+                    "sourceObservation",
+                    "vacantSockets",
+                    "sourceHandle",
+                )
+            )
+            or part.get("pending") is True
+            or obj.get("refs")
+            or obj.get("values")
+        ):
+            raise ValueError("Inline object carries dependent data")
+        for row in self._records("pending"):
+            if row.get("object") == key or any(
+                isinstance(endpoint, list) and endpoint and endpoint[0] == key
+                for endpoint in (row.get("start"), row.get("end"))
+            ):
+                raise ValueError("Pending reference to inline object")
+        self._check_topology_edit(incoming[0], outgoing[0])
         head, tail = lines[incoming[0]], lines[outgoing[0]]
 
         def fixed(edge, original):
@@ -1368,6 +1418,10 @@ class Drawing:
                     or e["mode"] != "pipe"
                 ):
                     raise ValueError("Invalid insertion")
+                self._check_topology_edit(line)
+                second = _fresh("edge", self.plant["lines"])
+                if any(row.get("line") == second for row in self._records("pending")):
+                    raise ValueError("Generated line ID reserved by pending route")
                 uid = _fresh("NEW", self.parts.keys() | self.groups.keys())
                 x, y = [u / 2 + v / 2 for u, v in zip(a, b)]
                 # Reject a footprint that disappears at this sheet's precision.
@@ -1390,7 +1444,6 @@ class Drawing:
                     added=True,
                 )
                 off = [0, 0] if split else [24 * scale * t for t in direction]
-                second = _fresh("edge", self.plant["lines"])
                 tail = self.plant["lines"][second] = deepcopy(e)
                 tail.update(start=uid, sourcePort="out")
                 tr = tail["route"]

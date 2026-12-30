@@ -32,6 +32,7 @@ def replay(seed):
         report["seed"] != seed
         or report["steps"] != STEPS // SHARDS
         or sum(report["operations"].values()) != report["steps"]
+        or report["operations"].get("remove_inline") != SEQUENCES
     ):
         raise RuntimeError(f"Incomplete replay for seed {seed}")
     print(json.dumps(report), flush=True)

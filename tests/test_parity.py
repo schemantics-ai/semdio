@@ -64,6 +64,30 @@ class Parity(unittest.TestCase):
         self.check_commands(d, cmd("slide", "n", 1), accept=False)
         self.check_commands(d, cmd("move", "t", [120, 90]))
 
+    def test_inline_review_and_proposal_guards(self):
+        insert = route_cmd("insert", "IV1")
+        base = fixture(0)
+        d, key = base.edit("insert", "stream_0", "IV1", line="line_0", segment=0)
+        remove = cmd("remove_inline", key)
+        d.plant["pending"] = [{"end": [key, "in"]}]
+        self.check_commands(d, remove, accept=False)
+        ok, _ = replay(self.proc, d.plant, [remove, insert])
+        self.assertFalse(ok)
+        d.plant["pending"] = [{"object": "tank"}]
+        del d.plant["lines"]["edge3"]["route"]["targetName"]
+        joined = self.check_commands(d, remove)
+        self.assertNotIn("targetName", joined.plant["lines"]["line_0"]["route"])
+        d.parts[key]["sourceHandle"] = "1A"
+        self.check_commands(d, remove, accept=False)
+        for field, row in [
+            ("pending", {"line": "edge3"}),
+            ("connectionReview", {"line": "line_0"}),
+        ]:
+            base = fixture(0)
+            base.plant[field] = [row]
+            self.check_commands(base, insert, accept=False)
+            self.check_commands(base, route_cmd("split", "TEE"), accept=False)
+
     def test_primary_element_loop(self):
         for kind, function, allowed in [
             ("orifice", "FE", True),
