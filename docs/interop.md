@@ -35,6 +35,7 @@ Use the [reference sheet](https://dexpi.org/specification/2.0.1/html/_static/ref
 ## Support boundaries
 
 - **DEXPI 2.0.1** requires Core and Plant imports with the corresponding prefixes and a PlantModel. Edit simple equipment TagName fields with an expected value. Structured numbers can change while preserving separators, prefix and suffix. The editor updates exact single-attribute labels and unambiguous literal equipment labels. Unsupported bindings may reject an edit. Check unbound text and vendor-specific annotations separately. Changes are byte patches to the original XML. Use this workflow on independent documents. A document edit cannot refresh an existing Semdio exchange fingerprint.
+- **Proteus 4.0.1** supports a [graphics-only SVG preview](proteus-visual.md). Inspection, native editing and export for this version are outside the supported scope.
 - **Proteus 4.1 and 4.1.1** support native inspection, offline review and
   `retag_xml` for equipment, inline components and piping systems. Simple
   bound references to TagName, PipingComponentName and LineNumber are

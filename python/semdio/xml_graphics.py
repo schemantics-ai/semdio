@@ -41,10 +41,10 @@ def _position(el):
     )
 
 
-def _style(el):
+def _style(el, mm):
     style = el.find("Presentation")
     factor = 255
-    width = "0.28"
+    width = str(0.28 * mm)
     if style is not None:
         width = style.get("LineWeight", width)
         rgb = [style.get(k, "0") for k in "RGB"]
@@ -57,7 +57,7 @@ def _style(el):
     color = "#" + "".join(
         f"{max(0, min(255, round(_num(c) * factor))):02x}" for c in rgb
     )
-    return color, str(max(0.08, _num(width)))
+    return color, str(max(0.08 * mm, _num(width)))
 
 
 def _arc(x, y, a, b, start, end):
@@ -78,15 +78,25 @@ def _scalable(primitive):
     )
 
 
-def _render(root):
-    legacy = _profile(root).startswith("Proteus")
+def _render(root, *, proteus_text="declared"):
+    # Older public exports are graphics-only. Keep semantic editing gated.
+    info = root.findall("PlantInformation")
+    preview = (
+        root.tag == "PlantModel"
+        and len(info) == 1
+        and info[0].get("SchemaVersion") == "4.0.1"
+    )
+    legacy = preview or _profile(root).startswith("Proteus")
+    if proteus_text != "declared" and (not legacy or proteus_text != "plot"):
+        raise ValueError("Expected declared text or a Proteus plot")
+    mm = 0.001 if legacy and info[0].get("Units") == "Metre" else 1
     ids, _ = _index(root, legacy)
     catalog = {
         a.get("ComponentName"): a
         for a in root.findall("ShapeCatalogue/*")
         if a.get("ComponentName")
     }
-    warnings = []
+    warnings = ["Proteus 4.0.1 graphics only"] if preview else []
     if legacy:
         sheets = root.findall("Drawing")
         lo = root.find("Drawing/Extent/Min")
@@ -185,7 +195,7 @@ def _render(root):
         elif kind == "ShapeUsage":
             warnings.append("Missing shape " + _ref(el, "Shape"))
         if kind in ("PolyLine", "CenterLine", "ConnectorLine", "Line"):
-            color, width = _style(el)
+            color, width = _style(el, mm)
             if legacy:
                 pts = [_xy(a) for a in el.findall("Coordinate")]
             else:
@@ -243,7 +253,7 @@ def _render(root):
                 )
             x, y = x * stretch[0], y * stretch[1]
             a, b = a * stretch[0], b * stretch[1]
-            color, width = _style(curve)
+            color, width = _style(curve, mm)
             fill = _data(curve, "FillStyle")
             if fill is not None and fill.get("data", "").endswith(".Solid"):
                 attrs["fill"] = color
@@ -280,11 +290,16 @@ def _render(root):
                 if align is None
                 else align.get("data", "").split(".")[-1]
             )
-            color, _ = _style(el)
+            color, _ = _style(el, mm)
             font = _value(el, "Font", "Arial")
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9 -]{0,79}", font):
                 warnings.append("Unsupported font name")
                 font = "Arial"
+            if proteus_text == "plot":
+                # Older plotted sheets use the insertion point as a left baseline.
+                just = "LeftBottom"
+                size *= 0.8
+                font = "Arial Narrow"
             centered = just.endswith("Center")
             if centered and not legacy:
                 # Center the em box in the label's local frame, before rotation.
@@ -340,6 +355,6 @@ def _render(root):
     return ET.tostring(svg, encoding="unicode"), warnings
 
 
-def render_svg(raw):
+def render_svg(raw, *, proteus_text="declared"):
     """Return standalone SVG markup and geometry warnings for one sheet."""
-    return _render(_parse(raw)[0])
+    return _render(_parse(raw)[0], proteus_text=proteus_text)
