@@ -52,3 +52,18 @@ a first-run success rate on new sheets or predict performance on scans.
 - Keep unconfirmed links pending. Structural validation cannot determine
   whether two symbols actually connect on the original drawing.
 - Retain the JSON when editing. Native CAD round trips are outside this test.
+
+## Custom outlines
+
+Register a local outline once. Coordinates inside a symbol use CAD axes
+with positive y up. A polyline expands into consecutive segments and stays
+open. A polygon closes the outline.
+
+```python
+sheet.symbol("panel", [["polyline", [-10, 0], [-10, 8], [10, 8], [10, 0]]])
+sheet.instrument("101", at=(120, 60), function="HS", shape="panel")
+```
+
+A printed uppercase letter code outside the eight shortcuts remains a
+generic process function. The text stays in the function field. Drawing
+a function legend requires separate artwork or an annotation.

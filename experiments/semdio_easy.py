@@ -380,7 +380,10 @@ class Sheet:
             raise ValueError("Expected boolean pending")
         if function is not None:
             if kind == "instrument" and isinstance(function, str):
-                kind = _FUNCTIONS.get(function, kind)
+                # An unfamiliar printed code is an observation. Preserve it
+                # without assigning pressure, flow or another measured variable.
+                if function.isascii() and function.isalpha() and function.isupper():
+                    kind = _FUNCTIONS.get(function, "process_function")
             if not _function_matches(function, kind):
                 raise ValueError(
                     f"Function {function!r} on {id or tag!r} needs a matching instrument kind. "
@@ -389,6 +392,10 @@ class Sheet:
                     "to retain the printed function without guessing its meaning."
                 )
         kind = _ALIASES.get(kind, kind)
+        if kind == "fitting":
+            raise ValueError(
+                "Choose the observed fitting kind such as flange, coupling or reducer. Keep uncertain fittings for review."
+            )
         if kind not in SYMBOLS or kind in ("actuator", "blind_flange"):
             raise ValueError(f"Unsupported standalone symbol {kind}")
         group, default = _role(kind)

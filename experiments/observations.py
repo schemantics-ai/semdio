@@ -83,6 +83,19 @@ def _endpoint(ref, objects, junctions, *, signal):
     return getattr(objects[uid], side)
 
 
+def _link(row, where, ids, objects, junctions, connect, signal):
+    _keys(row, where, "id from to", "via group tag pending")
+    _record(row, where, ids)
+    params = {k: v for k, v in row.items() if k not in ("from", "to", "via")}
+    points = [_pair(v, where) for v in _rows(row, "via")]
+    connect(
+        _endpoint(row["from"], objects, junctions, signal=signal),
+        _endpoint(row["to"], objects, junctions, signal=signal),
+        via=points,
+        **params,
+    )
+
+
 def build(data):
     """Return the unedited sheet, the requested edit and review notes."""
     _keys(
@@ -132,6 +145,10 @@ def build(data):
         owner = _text(row["owner"], where)
         if owner not in objects:
             raise ValueError(f"{where}: unknown equipment {owner}")
+        if sheet.drawing.parts[owner]["group"] != "equipment":
+            raise ValueError(
+                f"{where}: {owner!r} is not equipment. Connect a valve or fitting directly at a side."
+            )
         objects[row["id"]] = objects[owner].nozzle(
             row["name"],
             id=row["id"],
@@ -139,19 +156,19 @@ def build(data):
             inlet=row.get("inlet", False),
         )
         junctions.add(row["id"])
+    errors = []
     for key, connect in (("pipes", sheet.pipe), ("signals", sheet.signal)):
         for index, row in enumerate(_rows(data, key)):
             where = f"{key}[{index}]"
-            _keys(row, where, "id from to", "via group tag pending")
-            _record(row, where, ids)
-            params = {k: v for k, v in row.items() if k not in ("from", "to", "via")}
-            points = [_pair(v, where) for v in _rows(row, "via")]
-            connect(
-                _endpoint(row["from"], objects, junctions, signal=key == "signals"),
-                _endpoint(row["to"], objects, junctions, signal=key == "signals"),
-                via=points,
-                **params,
-            )
+            try:
+                _link(row, where, ids, objects, junctions, connect, key == "signals")
+            except (TypeError, ValueError) as exc:
+                # Each link is staged by Sheet. Collect independent failures
+                # for a single repair pass, never return a partial drawing.
+                uid = row.get("id") if isinstance(row, dict) else None
+                errors.append(f"{where} ({uid!r}): {exc}")
+    if errors:
+        raise ValueError("\n".join(errors))
     if "edit" not in data:
         return sheet, None, notes
     edit = data["edit"]

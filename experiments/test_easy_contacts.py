@@ -78,3 +78,41 @@ class SheetContacts(unittest.TestCase):
                 self.reopen(change)
         t.move(dx=12)
         self.assertEqual(self.reopen().drawing.route("f")[0], [142, 100])
+
+    def test_explicit_mount_direction_and_pipe_ports(self):
+        t = self.s.tank("TK", at=(100, 100))
+        v = self.s.valve("V", at=(220, 90))
+        inlet = t.nozzle("I", id="i", offset=(30, -10), inlet=True)
+        outlet = t.nozzle("O", id="o", offset=(30, 10))
+        for a, b in ((inlet, v.left), (v.left, outlet)):
+            with self.assertRaisesRegex(ValueError, "nozzle direction"):
+                self.s.pipe(a, b, id="bad")
+            self.assertNotIn("bad", self.s.drawing.plant["lines"])
+        self.s.pipe(inlet, v.left, id="uncertain", pending=True)
+        self.s.pipe(v.left, inlet, id="feed")
+        self.s.pipe(outlet, v.right, id="return")
+        self.s.signal(self.s.instrument("PI", at=(160, 20)), outlet)
+        self.assertEqual(len(self.reopen().pending), 1)
+        for change in (
+            lambda p: p["lines"]["bind_i"].update(start="TK", end="i"),
+            lambda p: p["lines"]["bind_o"].update(targetPort="out"),
+            lambda p: p["lines"]["bind_i"].update(sourcePort="in"),
+            lambda p: p["lines"]["feed"].update(targetPort="out"),
+            lambda p: p["lines"]["return"].update(sourcePort="in"),
+            lambda p: p["objects"]["o"]["drawing"].update(axis=0),
+        ):
+            with self.assertRaisesRegex(ValueError, "nozzle"):
+                self.reopen(change)
+
+    def test_generated_and_corner_contacts(self):
+        t = self.s.tank("TK", at=(100, 100))
+        t.nozzle("edge", offset=(30, -40))
+        with self.assertRaisesRegex(ValueError, "dimensions"):
+            self.reopen(lambda p: p["objects"]["TK"]["drawing"].pop("width"))
+        v = self.s.valve("V", at=(220, 100))
+        self.s.pipe(v.left, t.right, id="pipe")
+        self.reopen()
+        with self.assertRaisesRegex(ValueError, "nozzle direction"):
+            self.reopen(
+                lambda p: p["lines"]["bind_TK_right"].update(start="TK", end="TK_right")
+            )

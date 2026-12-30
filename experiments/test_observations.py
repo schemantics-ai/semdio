@@ -58,8 +58,9 @@ class TestObservations(unittest.TestCase):
         data = sample()
         meter = data["objects"][2]
         meter.update(kind="instrument", function="HS")
-        with self.assertRaisesRegex(ValueError, "HS.*process_function"):
-            build(data)
+        generic, _, _ = build(data)
+        self.assertEqual(generic[meter["id"]].kind, "process_function")
+        self.assertEqual(generic.drawing.parts[meter["id"]]["function"], "HS")
         meter.update(kind="process_function")
         sheet, _, _ = build(data)
         with TemporaryDirectory() as folder:
@@ -117,6 +118,19 @@ class TestObservations(unittest.TestCase):
             edges = ezdxf.readfile(path).modelspace().query("LWPOLYLINE")
             endpoints = {tuple(p) for e in edges for p in e.get_points("xy")}
             self.assertTrue({(100, -60), (100, -100)} <= endpoints)
+
+    def test_report_all_invalid_links_before_writing(self):
+        spec = sample()
+        spec["pipes"].append({"id": "badline", "from": "absent.right", "to": "v.left"})
+        spec["signals"].append({"id": "badsignal", "from": "absent2", "to": "v"})
+        with TemporaryDirectory() as folder:
+            src = Path(folder) / "input.json"
+            src.write_text(json.dumps(spec))
+            with self.assertRaises(ValueError) as exc:
+                run(src, folder)
+            self.assertIn("badline", str(exc.exception))
+            self.assertIn("badsignal", str(exc.exception))
+            self.assertEqual(list(Path(folder).iterdir()), [src])
 
     def test_explicitly_untagged_valve(self):
         data = sample()

@@ -23,6 +23,13 @@ def _add(shape, part, name, index):
     match part:
         case ["line", a, b] if _point(a) and _point(b) and a != b:
             shape.line(a, b)
+        case ["polyline", *points] if (
+            len(points) >= 2
+            and all(map(_point, points))
+            and all(a != b for a, b in zip(points, points[1:]))
+        ):
+            for a, b in zip(points, points[1:]):
+                shape.line(a, b)
         case ["circle", center, r] if _point(center) and _positive(r):
             shape.circle(center, r)
         case ["arc", center, r, start, end] if (

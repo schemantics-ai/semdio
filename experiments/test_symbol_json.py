@@ -41,6 +41,13 @@ class SymbolJSON(unittest.TestCase):
             [("A", 3), ("밸브", 4)],
         )
 
+    def test_open_path_matches_consecutive_segments(self):
+        self.path.write_text(
+            json.dumps({"panel": [["polyline", [1, 2], [1, 4], [6, 4]]]})
+        )
+        parts = load_shapes(self.path)["panel"].parts
+        self.assertEqual(parts, [("line", [1, 2], [1, 4]), ("line", [1, 4], [6, 4])])
+
     def test_invalid_catalog(self):
         for raw in (
             "[]",
@@ -72,6 +79,9 @@ class SymbolJSON(unittest.TestCase):
             ["arc", [1, 2], 1, 0, "90"],
             ["arc", [0, 1], 0, 0, 90],
             ["circle", [0, 1], 1, 2],
+            ["polyline", [0, 1]],
+            ["polyline", [0, 1], [0, 1]],
+            ["polyline", [0, 1], [True, 1]],
             ["polygon", [0, 1], [2, 3]],
             ["polygon", [0, 1], [1, 2], {}],
             ["text", [1, 1], 42],

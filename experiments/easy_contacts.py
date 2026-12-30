@@ -25,28 +25,41 @@ def _departure(vertices, start):
 def check_contacts(drawing):
     """Keep generated nozzles on their owner and tee legs on distinct rays."""
     sockets = set()
+    # Only facade-declared contacts encode inlet direction in their mount.
+    # Legacy imported mounts can express ownership without flow direction.
+    pipe_ends = {}
     for uid, part in drawing.parts.items():
-        if "observedContact" in part:
-            if (
-                part["observedContact"] is not True
-                or part["group"] != "nozzle"
-                or part.get("generated")
-            ):
-                raise ValueError(f"Invalid observed nozzle {uid}")
-            owner = drawing.parts[part["owner"]]
-            x, y = map(abs, part["offset"])
-            w, h = owner["width"] / 2, owner["height"] / 2
-            if not ((x == w and y <= h) or (y == h and x <= w)):
-                raise ValueError(f"Off-edge observed nozzle {uid}")
-        if part["group"] == "nozzle":
-            socket = (part["owner"], *part["offset"])
-            if socket in sockets:
-                raise ValueError(f"Duplicate nozzle contact {uid}")
-            sockets.add(socket)
-        if part.get("generated") and part["group"] == "nozzle":
-            owner = drawing.parts[part["owner"]]
-            if _midpoints(owner).get(part["name"]) != part["offset"]:
+        if "observedContact" in part and (
+            part["observedContact"] is not True
+            or part["group"] != "nozzle"
+            or part.get("generated")
+        ):
+            raise ValueError(f"Invalid observed nozzle {uid}")
+        if part["group"] != "nozzle":
+            continue
+        socket = (part["owner"], *part["offset"])
+        if socket in sockets:
+            raise ValueError(f"Duplicate nozzle contact {uid}")
+        sockets.add(socket)
+        if not (part.get("observedContact") or part.get("generated")):
+            continue
+
+        owner = drawing.parts[part["owner"]]
+        midpoints = _midpoints(owner)
+        x, y = map(abs, part["offset"])
+        w, h = owner["width"] / 2, owner["height"] / 2
+        if part.get("generated"):
+            if midpoints.get(part["name"]) != part["offset"]:
                 raise ValueError(f"Detached generated nozzle {uid}")
+        elif not ((x == w and y <= h) or (y == h and x <= w)):
+            raise ValueError(f"Off-edge observed nozzle {uid}")
+        # Same side convention as Drawing.nozzle, including corner ties.
+        if part["axis"] != int(x * h >= y * w):
+            raise ValueError(f"Invalid nozzle slide axis {uid}")
+        bind = drawing.plant["lines"]["bind_" + uid]
+        if (bind["sourcePort"], bind["targetPort"]) != ("out", "in"):
+            raise ValueError(f"Invalid nozzle mount ports {uid}")
+        pipe_ends[uid] = ("end", "in") if bind["start"] == uid else ("start", "out")
 
     occupied = set()
     for key, line in drawing.plant["lines"].items():
@@ -56,6 +69,12 @@ def check_contacts(drawing):
         for end, name in (("start", "sourceName"), ("end", "targetName")):
             uid = line[end]
             part = drawing.parts[uid]
+            if uid in pipe_ends and line["mode"] == "pipe":
+                port = line["sourcePort" if end == "start" else "targetPort"]
+                if (end, port) != pipe_ends[uid]:
+                    raise ValueError(
+                        f"Pipe {key} conflicts with nozzle direction or port at {uid}"
+                    )
             if (
                 part["group"] == "valve"
                 and (line["mode"] == "pipe" or route[end] != [0, 0])

@@ -131,6 +131,15 @@ class SheetTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.s.add(kind, "Z", at=(10, 20), function=code)
 
+    def test_generic_function_never_defaults_to_pressure(self):
+        part = self.s.instrument("3712", at=(240, 80), function="ESV")
+        self.assertEqual(part.kind, "process_function")
+        self.s.save(self.model)
+        reopened = Sheet.load(self.model)
+        self.assertEqual(reopened.drawing.parts[part.id]["function"], "ESV")
+        self.assertEqual(reopened[part.id].tag, "3712")
+        self.assertEqual(reopened[part.id].kind, "process_function")
+
     def test_bad_inputs(self):
         foreign = Sheet().valve("V-1", at=(50, 50))
         for action in (
