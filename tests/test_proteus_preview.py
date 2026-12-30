@@ -54,6 +54,29 @@ class Preview(unittest.TestCase):
         with self.assertRaises(ValueError):
             render_svg(raw, proteus_text="other")
 
+    def test_plot_respects_arial_and_keeps_iso_fallback_on_same_sheet(self):
+        note = SHEET[SHEET.index(b"<Text ") : SHEET.index(b"</Drawing>")]
+        raw = SHEET.replace(
+            note,
+            b"".join(
+                note.replace(b"<Text ", b'<Text Font="' + name + b'" ')
+                for name in (b"Arial", b"Intergraph ISO", b"Arial")
+            ),
+        )
+        svg, warnings = render_svg(raw, proteus_text="plot")
+        self.assertEqual(warnings, ["Proteus 4.0.1 graphics only"])
+        texts = ET.fromstring(svg).findall(".//{*}text")
+        self.assertEqual(
+            [(t.get("font-family"), float(t.get("font-size"))) for t in texts],
+            [
+                ("Arial,sans-serif", 0.005),
+                ("Arial Narrow,sans-serif", 0.004),
+                ("Arial,sans-serif", 0.005),
+            ],
+        )
+        self.assertEqual(texts[0].attrib, texts[2].attrib)
+        self.assertIn("scale(0.96 -1)", texts[0].get("transform"))
+
     def test_multiline_rotated_notes(self):
         raw = SHEET.replace(
             b'String="P1"',
@@ -77,8 +100,8 @@ class Preview(unittest.TestCase):
                 mode == "plot",
             )
             self.assertEqual("scale(0.9 -1)" in text.get("transform"), mode == "plot")
-        self.assertNotIn(
-            "scale(0.9",
+        self.assertIn(
+            "rotate(90.0) scale(0.96 -1)",
             render_svg(raw.replace(b"Intergraph ISO", b"Arial"), proteus_text="plot")[
                 0
             ],

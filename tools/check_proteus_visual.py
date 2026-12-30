@@ -23,7 +23,7 @@ def strings(svg):
     )
 
 
-def raster(svg, font):
+def raster(svg, faces):
     root = ET.fromstring(svg)
     if tuple(map(float, root.get("viewBox").split())) != (0, -0.594, 0.841, 0.594):
         raise ValueError("Expected metre-scale A1")
@@ -35,12 +35,12 @@ def raster(svg, font):
         svg_string=ET.tostring(root, encoding="unicode"),
         background="#ffffff",
         skip_system_fonts=True,
-        font_files=[str(font)],
+        font_files=[str(path) for path in faces],
     )
     return Image.open(BytesIO(data)).convert("RGB")
 
 
-def error_locations(svg, font, ref, im):
+def error_locations(svg, faces, ref, im):
     """Localize residuals without excluding any pixels from the score."""
     root = ET.fromstring(svg)
     for node in root.iter():
@@ -52,7 +52,7 @@ def error_locations(svg, font, ref, im):
             "circle",
         }:
             node.set("display", "none")
-    text = ink(raster(ET.tostring(root, encoding="unicode"), font))
+    text = ink(raster(ET.tostring(root, encoding="unicode"), faces))
     zone = near(near(near(text)))
     a, b = ink(ref.convert("RGB")), ink(im)
     error = (a & ~near(b)) | (b & ~near(a))
@@ -71,7 +71,7 @@ def measure(source, folder, fonts):
         for t in ET.fromstring(xml).iter("Text")
     )
     result = {"size": ref.size}
-    for mode, font in fonts.items():
+    for mode, faces in fonts.items():
         svg, warnings = render_svg(xml, proteus_text=mode)
         if warnings != ["Proteus 4.0.1 graphics only"]:
             raise ValueError((stem, warnings))
@@ -92,7 +92,7 @@ def measure(source, folder, fonts):
             continue
         if ref.size != (6000, 4237):
             raise ValueError("Unexpected reference size")
-        im = raster(svg, font)
+        im = raster(svg, faces)
         im.save(folder / f"{stem}-{mode}.png")
         for region, box in [("sheet", None), ("process", (400, 400, 5500, 2760))]:
             a, b = ref.convert("RGB"), im
@@ -100,7 +100,7 @@ def measure(source, folder, fonts):
                 a, b = a.crop(box), b.crop(box)
             result[mode][region] = score(ink(a), ink(b))
         if mode == "plot":
-            result["errors"] = error_locations(svg, font, ref, im)
+            result["errors"] = error_locations(svg, faces, ref, im)
     return result
 
 
@@ -132,7 +132,7 @@ def main():
             row = measure(
                 args.inputs / name,
                 args.out,
-                {"declared": args.arial, "plot": args.narrow},
+                {"declared": [args.arial], "plot": [args.narrow, args.arial]},
             )
             print(name, row.get("unscored", row["plot"].get("sheet")), flush=True)
             results[name] = row

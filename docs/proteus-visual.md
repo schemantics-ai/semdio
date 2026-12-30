@@ -108,7 +108,7 @@ Their process median rose from 95.25% to 95.49%. Whole-page median
 changed from 97.051% to 97.049%. I03 and I04 lost 0.035 and 0.043
 percentage points in the process window. Only I01 still passes both 99%
 gates. Declared-mode scores and label counts were unchanged throughout.
-The reproduction commands below now produce these adjusted scores.
+These scores precede the Arial adjustment below.
 
 | Export | Plot F1 | Plot exact F1 | Process F1 |
 | --- | ---: | ---: | ---: |
@@ -127,6 +127,53 @@ The reproduction commands below now produce these adjusted scores.
 | I11V01-HEX.EX03 | 97.16% | 90.10% | 99.19% |
 | I12V01-HEX.EX03 | 97.00% | 89.96% | 89.69% |
 | P01V01-HEX.EX03 | 95.64% | 83.65% | 95.64% |
+
+## Arial title blocks on the same 15 plots
+
+Previously the plot profile reduced even explicit Arial text to 80% height
+in Arial Narrow. At 6000 pixels across, the I12 APPROVED BY label spanned
+101 pixels compared with 147 in the reference. Arial at the specified
+height spanned 153. We used the observed ratio of 0.96 for the horizontal
+scale of explicit Arial in plot mode. The renderer leaves the original
+XML and declared mode intact. The probe loads both pinned faces for plots.
+
+The table shows every changed page. The first three scores are one-pixel
+whole-sheet F1 before the change, with full-size Arial, and with the
+additional width adjustment. Exact whole-sheet and one-pixel process F1
+are for the final setting. The six other pages, all process scores and
+all declared-mode scores were unchanged. The same 1,706 source labels
+were retained across the two manifests.
+
+| Export | Previous | Arial | Arial × 0.96 | Exact | Process |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| C01V01-HEX.EX02 | 96.215% | 96.454% | 96.707% | 77.488% | 95.446% |
+| C01V01-HEX.EX03 | 96.586% | 97.092% | 97.522% | 84.584% | 94.559% |
+| C02V01-HEX.EX02 | 96.683% | 97.200% | 97.643% | 84.923% | 94.669% |
+| I02V01-HEX.EX03 | 97.072% | 98.563% | 99.850% | 93.626% | 95.327% |
+| I03V01-HEX.EX03 | 97.061% | 98.549% | 99.832% | 93.349% | 95.160% |
+| I04V01-HEX.EX05 | 97.038% | 98.535% | 99.827% | 93.474% | 93.760% |
+| I09V02-HEX.EX03 | 97.194% | 98.694% | 99.989% | 93.544% | 99.765% |
+| I11V01-HEX.EX03 | 97.164% | 98.675% | 99.983% | 93.668% | 99.193% |
+| I12V01-HEX.EX03 | 97.003% | 98.516% | 99.821% | 93.519% | 89.693% |
+
+The five development pages reached a median of 96.71%. No page in that
+group passed both gates. The ten component replays reached a median
+of 99.83% for the whole sheet and 95.49% in the process window. Only
+I01, I09 and I11 passed both. These pages share artwork and were used
+to diagnose the mismatch. A fresh blind evaluation is still required.
+
+### Actuator disagreement
+
+The [diagnostic](../tools/check_actuator_ink.py) selects the placed
+ControlledActuator and Positioner groups by XML ID and rasterizes those
+shapes alone. Of their foreground pixels, only 21/427 on I02, 20/431 on
+I03, 23/476 on I04 and 21/485 on I12 had any published PNG ink within
+one pixel. Nearby valve strokes can also count as matches. The XML
+contains these placements. The PNGs alone cannot establish why the
+plotted symbols differ. We retain them in the preview and the score.
+
+Run `PYTHONPATH=python python tools/check_actuator_ink.py out/components`
+with the second manifest's inputs. The diagnostic uses no fonts.
 
 ## Visible edits on a different XML version
 

@@ -359,8 +359,14 @@ def _render(root, *, proteus_text="declared"):
             if proteus_text == "plot":
                 # Older plotted sheets use the insertion point as a left baseline.
                 just = "LeftBottom"
-                size *= 0.8
-                font = "Arial Narrow"
+                # Explicit Arial titles and scale labels use the full em.
+                # The observed glyph advances are about 4% narrower than
+                # our reference Arial face on the public A1 title blocks.
+                if el.get("Font") == "Arial":
+                    width_factor = 0.96
+                else:
+                    size *= 0.8
+                    font = "Arial Narrow"
                 # The fallback face has wider advances than the legacy ISO face.
                 if el.get("Font") == "Intergraph ISO":
                     width_factor = 0.9
