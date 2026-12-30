@@ -1,0 +1,190 @@
+"""Integration checks for the declarative Sheet adapter."""
+
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import ezdxf
+from observations import build, run
+from semdio_easy import Sheet
+
+
+def sample():
+    return {
+        "objects": [
+            {
+                "id": "t",
+                "kind": "tank",
+                "tag": "T-1",
+                "at": [100, 100],
+                "size": [60, 80],
+            },
+            {"id": "v", "kind": "valve", "tag": "V-1", "at": [200, 100]},
+            {
+                "id": "i",
+                "kind": "instrument",
+                "tag": "PI-1",
+                "at": [200, 20],
+                "function": "PI",
+            },
+        ],
+        "pipes": [{"id": "l", "from": "t.right", "to": "v.left", "via": [[152, 100]]}],
+        "signals": [{"id": "s", "from": "v.top", "to": "i.bottom"}],
+        "edit": {"id": "v", "dx": 10, "tag": "TEST-999"},
+    }
+
+
+def inspect(path):
+    doc = ezdxf.readfile(path)
+    refs = {}
+    edges = {}
+    for entity in doc.modelspace():
+        if not entity.has_xdata("SEMDIO"):
+            continue
+        values = [v.value for v in entity.get_xdata("SEMDIO")]
+        if entity.dxftype() == "INSERT":
+            refs[values[0]] = (entity.get_attrib_text("TAG"), entity.dxf.insert.x)
+        if entity.dxftype() == "LWPOLYLINE":
+            edges[values[0]] = (values, entity.get_points("xy"))
+    return refs, edges
+
+
+class TestObservations(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = Path(temp.name)
+        self.input = self.folder / "input.json"
+        self.input.write_text(json.dumps(sample()))
+
+    def test_cli_preserves_ids_and_moves_both_connections(self):
+        command = Path(__file__).with_name("observations.py").resolve()
+        subprocess.run(
+            [sys.executable, str(command), "input.json"],
+            cwd=self.folder,
+            env={**os.environ, "PYTHONPATH": str(command.parents[1] / "python")},
+            check=True,
+        )
+        Sheet.load(self.folder / "model.json")
+        initial, lines = inspect(self.folder / "sheet.dxf")
+        edited, revised = inspect(self.folder / "edit.dxf")
+        self.assertEqual(initial["v"], ("V-1", 200))
+        self.assertEqual(edited["v"], ("TEST-999", 210))
+        self.assertEqual(lines.keys(), {"l", "s"})
+        self.assertEqual(initial.keys(), edited.keys())
+        for uid, i in (("l", -1), ("s", 0)):
+            self.assertEqual(lines[uid][0], revised[uid][0])
+            self.assertAlmostEqual(revised[uid][1][i][0] - lines[uid][1][i][0], 10)
+        self.assertEqual(
+            json.loads((self.folder / "pending.json").read_text()),
+            {"notes": [], "items": []},
+        )
+
+    def test_unlabeled_junction_and_boundary(self):
+        spec = sample()
+        spec["objects"] += [
+            {"id": "j", "kind": "tee", "at": [270, 100], "tag": ""},
+            {"id": "b", "kind": "boundary", "at": [360, 100]},
+        ]
+        spec["pipes"] += [
+            {"id": "p2", "from": "v.right", "to": "j"},
+            {"id": "p3", "from": "j", "to": "b"},
+        ]
+        self.input.write_text(json.dumps(spec))
+        run(self.input, self.folder)
+        model = Sheet.load(self.folder / "model.json")
+        self.assertEqual(model.drawing.route("p3"), [[270, 100], [360, 100]])
+        visible = [
+            e.dxf.text
+            for e in ezdxf.readfile(self.folder / "sheet.dxf")
+            .modelspace()
+            .query("TEXT")
+        ]
+        self.assertNotIn("j", visible)
+        self.assertNotIn("b", visible)
+
+    def test_bare_signal_endpoints_use_centers(self):
+        spec = sample()
+        spec["signals"] = [{"id": "s", "from": "i", "to": "v"}]
+        self.input.write_text(json.dumps(spec))
+        run(self.input, self.folder)
+        _, edges = inspect(self.folder / "edit.dxf")
+        points = edges["s"][1]
+        self.assertEqual(tuple(points[0]), (200, -20))
+        self.assertEqual(tuple(points[-1]), (210, -100))
+        spec["pipes"][0]["to"] = "v"
+        with self.assertRaises(ValueError):
+            build(spec)
+
+    def test_pending_and_replacement(self):
+        spec = sample()
+        spec["signals"][0]["pending"] = True
+        spec["pending"] = ["Unclear instrument location"]
+        self.input.write_text(json.dumps(spec))
+        result = run(self.input, self.folder)
+        self.assertTrue(result["items"])
+        self.assertEqual(result["notes"], spec["pending"])
+        self.assertNotIn("s", inspect(self.folder / "sheet.dxf")[1])
+        with self.assertRaises(FileExistsError):
+            run(self.input, self.folder)
+        with self.assertRaises(ValueError):
+            run(self.folder / "model.json", self.folder, replace=True)
+        self.input.write_text(json.dumps(sample()))
+        self.assertEqual(
+            run(self.input, self.folder, replace=True), {"notes": [], "items": []}
+        )
+
+    def test_import_without_edit_and_retain_sheet_limits(self):
+        spec = sample()
+        spec["size"] = [480, 260]
+        del spec["edit"]
+        self.input.write_text(json.dumps(spec))
+        run(self.input, self.folder)
+        self.assertFalse((self.folder / "edit.dxf").exists())
+        model = Sheet.load(self.folder / "model.json")
+        self.assertEqual(tuple(model.size), (480, 260))
+        doc = ezdxf.readfile(self.folder / "sheet.dxf")
+        self.assertEqual(tuple(doc.header["$LIMMIN"]), (0, -260))
+        self.assertEqual(tuple(doc.header["$LIMMAX"]), (480, 0))
+        old = self.folder / "edit.dxf"
+        old.write_bytes(b"unrelated")
+        with self.assertRaises(FileExistsError):
+            run(self.input, self.folder, replace=True)
+        self.assertEqual(old.read_bytes(), b"unrelated")
+        for size in ([0, 80], [True, 4], [5, 6, 7]):
+            with self.assertRaises(ValueError):
+                build(dict(spec, size=size))
+
+    def test_unrecognized_values_are_rejected(self):
+        cases = [
+            ("objects", "id", "t.a"),
+            ("objects", "kind", "no_such_kind"),
+            ("objects", "function", "PI"),
+            ("objects", "size", [1, 0]),
+            ("objects", "at", [False, 1]),
+            ("objects", "at", [1, float("inf")]),
+            ("objects", "pending", 1),
+            ("pipes", "id", "v"),
+            ("pipes", "from", "t.__class__"),
+            ("pipes", "to", "missing.right"),
+            ("pipes", "via", [[1]]),
+            ("signals", "mode", "pipe"),
+        ]
+        for key, field, value in cases:
+            spec = sample()
+            spec[key][0][field] = value
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                build(spec)
+
+    def test_no_partial_output_after_invalid_edit_or_duplicate_key(self):
+        spec = sample()
+        spec["edit"]["id"] = "missing"
+        for invalid in (json.dumps(spec), '{"edit":{},"edit":{}}'):
+            self.input.write_text(invalid)
+            with self.assertRaises(ValueError):
+                run(self.input, self.folder)
+            self.assertEqual(list(self.folder.iterdir()), [self.input])

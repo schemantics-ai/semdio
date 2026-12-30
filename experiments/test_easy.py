@@ -1,0 +1,254 @@
+"""Verify the experimental authoring facade through native JSON and DXF readback."""
+
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import ezdxf
+from semdio_easy import Sheet
+
+
+def read(path):
+    doc = ezdxf.readfile(path)
+    refs, edges, labels = {}, {}, {}
+    for entity in doc.modelspace():
+        if entity.dxftype() == "TEXT":
+            labels[entity.dxf.text] = (tuple(entity.dxf.insert)[:2], entity.dxf.height)
+        if not entity.has_xdata("SEMDIO"):
+            continue
+        fields = [t.value for t in entity.get_xdata("SEMDIO")]
+        key = fields[0]
+        if entity.dxftype() == "INSERT":
+            refs[key] = fields, entity.get_attrib_text("TAG")
+        else:
+            edges[key] = fields, [tuple(p) for p in entity.get_points("xy")]
+    return refs, edges, labels
+
+
+class SheetTests(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.model = Path(folder.name) / "model.json"
+        self.dxf = self.model.with_suffix(".dxf")
+        self.s = Sheet()
+        self.t = self.s.tank("TK-1", at=(70, 120), id="tank")
+        self.v = self.s.valve("V-1", at=(170, 120), id="v")
+
+    def test_connected_edit_after_reopening(self):
+        pump = self.s.pump("P-1", at=(270, 120))
+        sensor = self.s.instrument("PI-1", function="PI", at=(170, 40))
+        self.s.pipe(self.t.right, self.v.left, id="feed", group="water", tag="Feed")
+        self.s.pipe(self.v.right, pump.left, id="return", group="water")
+        self.s.signal(sensor, self.v, id="sense")
+        self.s.write(self.model, self.dxf)
+        refs, edges, tags = read(self.dxf)
+        self.assertEqual(set(tags), {"TK-1", "P-1", "PI-1", "V-1"})
+        self.assertEqual(tags["V-1"], ((170, -136), 4))
+        self.assertEqual(refs["tank_right"][0][3], "tank")
+        self.assertEqual(refs["P-1_left"][0][3], "P-1")
+        self.assertEqual(edges["sense"][0][2:], ["PI-1", "out", "v", "in", "signal"])
+        rev = Sheet.load(self.model)
+        rev["v"].move(dx=10).rename("TEST-999")
+        rev.export(self.dxf)
+        changed, lines, text = read(self.dxf)
+        self.assertEqual(changed.keys(), refs.keys())
+        self.assertEqual(changed["v"][1], "TEST-999")
+        self.assertNotIn("V-1", text)
+        self.assertEqual(text["TEST-999"], ((180, -136), 4))
+        self.assertEqual(lines["feed"][1], [(100, -120), (168, -120)])
+        self.assertEqual(lines["return"][1], [(192, -120), (252, -120)])
+        self.assertEqual(
+            lines["sense"][1], [(170, -40), (170, -80), (180, -80), (180, -120)]
+        )
+        for key in edges:
+            self.assertEqual(edges[key][0], lines[key][0])
+        self.assertEqual(Sheet.load(self.model).drawing.position("v"), [170, 120])
+        rev["tank"].move(dy=5)
+        self.assertEqual(rev.drawing.route("feed")[0], [100, 125])
+
+    def test_tee_capacity_and_failed_nozzle_are_atomic(self):
+        tee = self.s.tee(at=(120, 120))
+        self.s.pipe(self.t.right, tee.left)
+        self.s.pipe(tee.right, self.v.left)
+        c = self.s.add("gate_valve", "V-2", at=(120, 190))
+        self.s.pipe(tee.bottom, c.top)
+        before = json.dumps(self.s.drawing.plant)
+        for a, b, call in [
+            (self.t.top, tee.top, self.s.pipe),
+            (self.v, tee, self.s.signal),
+            (self.t, self.v, self.s.signal),
+        ]:
+            with self.assertRaises(ValueError):
+                call(a, b)
+            self.assertEqual(json.dumps(self.s.drawing.plant), before)
+
+    def test_pending_routes_do_not_mint_nozzles_or_enter_graph(self):
+        meter = self.s.instrument("FI-1", function="FI", at=(50, 30), pending=True)
+        self.s.signal(meter, self.v, id="candidate")
+        self.s.pipe(self.t.top, self.v.left, id="guess", pending=True, via=[(70, 30)])
+        self.s.write(self.model, self.dxf)
+        restored = Sheet.load(self.model)
+        self.assertEqual(len(restored.pending), 3)
+        self.assertEqual(restored.pending[-1]["via"], [[70, 30]])
+        self.assertEqual(restored.drawing.connections(), [])
+        refs, edges, _ = read(self.dxf)
+        self.assertFalse(edges)
+        self.assertNotIn("tank_top", refs)
+        with self.assertRaises(ValueError):
+            restored.pipe(restored["tank"].top, restored["v"].left, id="guess")
+
+    def test_bad_inputs(self):
+        foreign = Sheet().valve("V-1", at=(50, 50))
+        for action in (
+            lambda: self.s.pipe(self.t.right, foreign.left),
+            lambda: self.s.instrument("X", at=(1, 1), function="unknown"),
+            lambda: self.s.add("unknown", "X", at=(1, 1)),
+            lambda: self.s.valve("X", at=(1, 1), size=(1, False)),
+            lambda: self.s.pipe(self.t.right, self.v.left, pending="false"),
+            lambda: self.s.pipe(
+                self.t.right, self.v.left, pending=True, via=[[False, 1]]
+            ),
+            lambda: self.v.move(dx=True),
+            lambda: self.s.write(self.model, self.model),
+        ):
+            with self.assertRaises(ValueError):
+                action()
+        self.assertFalse(self.model.exists())
+        self.assertEqual(self.s.pending, [])
+        self.assertEqual(self.s.drawing.position("v"), [170, 120])
+
+    def test_failed_link_cannot_publish_a_mount_or_change_existing_stream(self):
+        self.s.pipe(self.t.right, self.v.left, id="f", group="g", tag="Supply")
+        before = json.dumps(self.s.drawing.plant)
+        with self.assertRaises(ValueError):
+            self.s.pipe(self.v.right, self.t.bottom, id="r", group="g", tag="Return")
+        with self.assertRaises(ValueError):
+            self.s.pipe(self.v.left, self.t.top, id="duplicate")
+        self.assertEqual(before, json.dumps(self.s.drawing.plant))
+
+    def test_function_and_inferred_nozzle_survive_rename(self):
+        for i, code in enumerate(("PI", "PT", "TI", "TT", "LI", "LT", "FI", "FT")):
+            self.s.instrument(f"X-{i}", function=code, at=(70 + 30 * i, 45)).rename(
+                f"Y-{i}"
+            )
+        self.s.pipe(self.t.right, self.v.left)
+        self.s.write(self.model, self.dxf)
+        parts = Sheet.load(self.model).drawing.parts
+        self.assertEqual(
+            [parts[f"X-{i}"]["function"] for i in range(8)],
+            ["PI", "PT", "TI", "TT", "LI", "LT", "FI", "FT"],
+        )
+        self.assertTrue(parts["tank_right"]["generated"])
+        self.assertEqual(parts["tank_right"]["resolution"], "inferred")
+        for key, field, value in (
+            ("tank_right", "generated", False),
+            ("X-0", "function", "TI"),
+        ):
+            plant = (
+                json.loads(self.model.read_text())
+                if key == "tank_right"
+                else self.s.drawing.plant
+            )
+            plant["objects"][key]["drawing"][field] = value
+            self.model.write_text(json.dumps(plant))
+            with self.assertRaises(ValueError):
+                Sheet.load(self.model)
+
+    def test_reject_invalid_pending_state_after_external_change(self):
+        self.s.pipe(self.t.right, self.v.left, id="f")
+        self.s.signal(self.v, self.t, id="proposal", pending=True)
+        self.s.write(self.model, self.dxf)
+        source = self.model.read_text()
+        for change in (
+            {"line": "f"},
+            {"mode": "gas"},
+            {"via": [[True, 2]]},
+            {"start": ["bad", "top"]},
+            {"end": ["tank", "bad"]},
+        ):
+            plant = json.loads(source)
+            plant["pending"][0].update(change)
+            self.model.write_text(json.dumps(plant))
+            with self.assertRaises(ValueError):
+                Sheet.load(self.model)
+        for part in ("tank", "tank_right", "v"):
+            plant = json.loads(source)
+            plant["objects"][part]["drawing"]["pending"] = True
+            plant["pending"].append({"object": part})
+            self.model.write_text(json.dumps(plant))
+            with self.assertRaisesRegex(ValueError, "Confirmed link"):
+                Sheet.load(self.model)
+
+    def test_sheet_bounds_survive_json_and_dxf(self):
+        s = Sheet(size=[360, 240])
+        v = s.valve("V", at=(130, 120))
+        tank = s.tank("T", at=(60, 120))
+        s.pipe(tank.right, v.left)
+        s.write(self.model, self.dxf)
+        restored = Sheet.load(self.model)
+        self.assertEqual(restored.size, (360, 240))
+        self.assertEqual(json.loads(self.model.read_text())["sheetSize"], [360, 240])
+        revised = self.model.with_name("edit.dxf")
+        restored["V"].move(dx=10).rename("ALT")
+        restored.export(revised)
+        for file in (self.dxf, revised):
+            doc = ezdxf.readfile(file)
+            self.assertEqual(tuple(doc.header["$LIMMIN"]), (0, -240))
+            self.assertEqual(tuple(doc.header["$LIMMAX"]), (360, 0))
+            viewport = doc.viewports.get("*Active")[0].dxf
+            self.assertEqual(tuple(viewport.center)[:2], (180, -120))
+            self.assertEqual(viewport.height, 240)
+            self.assertEqual(viewport.aspect_ratio, 1.5)
+        self.assertIsNone(self.s.size)
+        self.assertNotIn("sheetSize", self.s.drawing.plant)
+
+    def test_invalid_sheet_size_and_out_of_bounds_edits(self):
+        for value in [
+            (0, 1),
+            (-1, 2),
+            (True, 1),
+            (1, float("inf")),
+            (1, 2, 3),
+            (1e300, 1e-300),
+        ]:
+            with self.assertRaisesRegex(ValueError, "Sheet"):
+                Sheet(size=value)
+        s = Sheet(size=(240, 160))
+        v = s.valve("V", at=(170, 110))
+        t = s.tank("T", at=(60, 110))
+        for action in (
+            lambda: s.valve("V2", at=(241, 50)),
+            lambda: v.move(dx=71),
+            lambda: s.pipe(t.right, v.left, via=[(140, 161)]),
+            lambda: s.pipe(t.right, v.left, pending=True, via=[(-1, 10)]),
+        ):
+            with self.assertRaisesRegex(ValueError, "outside sheet bounds"):
+                action()
+        self.assertEqual(s.drawing.position("V"), [170, 110])
+        self.assertEqual(set(s.drawing.parts), {"V", "T"})
+        self.assertFalse(s.pending)
+        for size in ([1, 0], None, [90, 120]):
+            self.model.write_text(json.dumps(dict(s.drawing.plant, sheetSize=size)))
+            with self.assertRaises(ValueError):
+                Sheet.load(self.model)
+
+    def test_unnamed_tee_and_boundary_keep_hidden_ids(self):
+        tee = self.s.add("tee", "", at=(120, 80), id="j")
+        cut = self.s.add("pipe_boundary", at=(40, 80), id="cut")
+        other = self.s.add("boundary", "", at=(220, 80))
+        self.s.pipe(cut, tee, id="first")
+        self.s.pipe(tee, other, id="last")
+        self.s.write(self.model, self.dxf)
+        restored = Sheet.load(self.model)
+        self.assertEqual(restored.drawing.route("first"), [[40, 80], [120, 80]])
+        self.assertEqual(restored.drawing.route("last"), [[120, 80], [220, 80]])
+        refs, _, text = read(self.dxf)
+        self.assertEqual(set(text), {"V-1", "TK-1"})
+        self.assertEqual(refs["cut"][1], "cut")
+        for block in ezdxf.readfile(self.dxf).modelspace().query("INSERT"):
+            self.assertTrue(block.get_attrib("TAG").is_invisible)
+        for kind in ("valve", "instrument", "tank"):
+            with self.assertRaises(ValueError):
+                self.s.add(kind, "", at=(200, 200), id="bad")

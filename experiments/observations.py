@@ -1,0 +1,185 @@
+"""Build a Sheet from strictly declarative observations. See test_observations.py."""
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from semdio_easy import Sheet
+
+_OUTPUTS = ("model.json", "sheet.dxf", "edit.dxf", "pending.json")
+
+
+def _unique(pairs):
+    obj = {}
+    for name, value in pairs:
+        if name in obj:
+            raise ValueError(f"Duplicate JSON key {name!r}")
+        obj[name] = value
+    return obj
+
+
+def _keys(value, where, required, optional=""):
+    if not isinstance(value, dict):
+        raise TypeError(f"{where}: expected an object")
+    missing = set(required.split()) - value.keys()
+    extra = value.keys() - set(required.split() + optional.split())
+    if missing or extra:
+        raise ValueError(f"{where}: missing {sorted(missing)}, unknown {sorted(extra)}")
+
+
+def _rows(obj, key):
+    values = obj.get(key, [])
+    if not isinstance(values, list):
+        raise TypeError(f"{key}: expected a list")
+    return values
+
+
+def _text(value, where):
+    if not isinstance(value, str) or not value.strip() or not value.isprintable():
+        raise ValueError(f"{where}: expected nonblank printable text")
+    return value
+
+
+def _number(n, where):
+    if type(n) not in (int, float) or not math.isfinite(n):
+        raise ValueError(f"{where}: expected a finite number")
+    return n
+
+
+def _pair(value, where, positive=False):
+    if not isinstance(value, list) or len(value) != 2:
+        raise ValueError(f"{where}: expected a coordinate pair")
+    pair = tuple(_number(v, where) for v in value)
+    if positive and min(pair) <= 0:
+        raise ValueError(f"{where}: dimensions must be positive")
+    return pair
+
+
+def _record(row, where, ids):
+    uid = _text(row["id"], where)
+    if "." in uid or any(c.isspace() for c in uid) or uid in ids:
+        raise ValueError(f"{where}: invalid or repeated ID {uid!r}")
+    ids.add(uid)
+    if "pending" in row and type(row["pending"]) is not bool:
+        raise ValueError(f"{where}: pending must be boolean")
+    for key in ("kind", "tag", "function", "group"):
+        if key in row:
+            _text(row[key], f"{where}.{key}")
+
+
+def _endpoint(ref, objects, junctions, *, signal):
+    uid, dot, side = _text(ref, "endpoint").partition(".")
+    if (
+        uid in objects
+        and (not dot or side == "center")
+        and (signal or uid in junctions)
+    ):
+        return objects[uid]
+    if uid not in objects or side not in ("left", "right", "top", "bottom"):
+        raise ValueError(f"Unknown endpoint {ref!r}, use object.left/right/top/bottom")
+    return getattr(objects[uid], side)
+
+
+def build(data):
+    """Return the unedited sheet, the requested edit and review notes."""
+    _keys(data, "input", "objects", "pipes signals pending edit size")
+    notes = [_text(note, "pending") for note in _rows(data, "pending")]
+    sheet = (
+        Sheet(size=_pair(data["size"], "size", positive=True))
+        if "size" in data
+        else Sheet()
+    )
+    objects = {}
+    ids = set()
+    junctions = set()
+    for index, row in enumerate(_rows(data, "objects")):
+        where = f"objects[{index}]"
+        _keys(row, where, "id kind at", "tag size function pending")
+        if row["kind"] in ("tee", "boundary", "pipe_tee", "pipe_boundary"):
+            junctions.add(_text(row["id"], where))
+            if row.get("tag") is None or row.get("tag") == "":
+                row = {k: v for k, v in row.items() if k != "tag"}
+        elif "tag" not in row:
+            raise ValueError(f"{where}: missing tag")
+        _record(row, where, ids)
+        if "function" in row and row["kind"] != "instrument":
+            raise ValueError(f"{where}: function requires kind instrument")
+        params = dict(row, at=_pair(row["at"], where))
+        if "size" in row:
+            params["size"] = _pair(row["size"], where, positive=True)
+        objects[row["id"]] = sheet.add(**params)
+    for key, connect in (("pipes", sheet.pipe), ("signals", sheet.signal)):
+        for index, row in enumerate(_rows(data, key)):
+            where = f"{key}[{index}]"
+            _keys(row, where, "id from to", "via group tag pending")
+            _record(row, where, ids)
+            params = {k: v for k, v in row.items() if k not in ("from", "to", "via")}
+            points = [_pair(v, where) for v in _rows(row, "via")]
+            connect(
+                _endpoint(row["from"], objects, junctions, signal=key == "signals"),
+                _endpoint(row["to"], objects, junctions, signal=key == "signals"),
+                via=points,
+                **params,
+            )
+    if "edit" not in data:
+        return sheet, None, notes
+    edit = data["edit"]
+    _keys(edit, "edit", "id dx tag")
+    if _text(edit["id"], "edit.id") not in objects:
+        raise ValueError("Unknown edit target")
+    _text(edit["tag"], "edit.tag")
+    if any(
+        row["id"] == edit["id"] and row.get("tag") == edit["tag"]
+        for row in data["objects"]
+    ):
+        raise ValueError("Expected a different edit.tag")
+    if not _number(edit["dx"], "edit.dx"):
+        raise ValueError("Expected a nonzero edit.dx")
+    return sheet, edit, notes
+
+
+def run(path, folder, *, replace=False):
+    path, folder = Path(path), Path(folder)
+    for name in _OUTPUTS:
+        out = folder / name
+        if path.resolve() == out.resolve() or out.is_symlink():
+            raise ValueError(f"Unsafe output path {out}")
+        if out.exists() and (not replace or not out.is_file()):
+            raise FileExistsError(f"{out} exists. Use a fresh directory or --replace")
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+    sheet, edit, notes = build(data)
+    with TemporaryDirectory(dir=folder) as tmp:
+        tmp = Path(tmp)
+        sheet.write(tmp / "model.json", tmp / "sheet.dxf")
+        revised = Sheet.load(tmp / "model.json")
+        if edit is not None:
+            revised[edit["id"]].move(dx=edit["dx"]).rename(edit["tag"])
+            revised.export(tmp / "edit.dxf")
+        elif (folder / "edit.dxf").exists():
+            raise FileExistsError("Prior edit.dxf would be stale. Use a fresh folder.")
+        pending = {"notes": notes, "items": sheet.pending}
+        (tmp / "pending.json").write_text(
+            json.dumps(pending, allow_nan=False, indent=2) + "\n", encoding="utf-8"
+        )
+        for name in _OUTPUTS:
+            if name != "edit.dxf" or edit is not None:
+                (tmp / name).replace(folder / name)
+    if notes or sheet.pending:
+        print("Review pending.json before using this drawing", file=sys.stderr)
+    return pending
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", type=Path)
+    parser.add_argument(
+        "--replace", action="store_true", help="Replace prior output files"
+    )
+    args = parser.parse_args()
+    try:
+        run(args.input, Path.cwd(), replace=args.replace)
+    except (TypeError, ValueError, OSError, OverflowError, KeyError) as error:
+        parser.error(str(error))
