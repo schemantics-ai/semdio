@@ -9,6 +9,7 @@ import re
 from collections import Counter, defaultdict
 from math import isfinite
 
+from . import _piping
 from .editable import Drawing
 
 
@@ -185,6 +186,7 @@ def inspect_drawing(plant, baseline=None):
     signal_ids = {w["id"] for w in signals}
     endpoints = defaultdict(list)
     lines = {}
+    direct = _piping.direct_ids(plant)
     for lid, path in d.routes().items():
         e = plant["lines"][lid]
         r = e["route"]
@@ -226,6 +228,8 @@ def inspect_drawing(plant, baseline=None):
                 "sourceName" if side == "start" else "targetName", ""
             )
             row[side + "_kind"] = t.get("connectionKind", t["group"])
+        if lid in direct:
+            row["direct"] = True
         lines[lid] = row
     pairs = []
     for k, edges in endpoints.items():

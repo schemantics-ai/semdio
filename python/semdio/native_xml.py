@@ -118,6 +118,10 @@ def _tag(obj, legacy):
                 if a.get("Value"):
                     return a.get("Value")
         return obj.get("TagName")
+    if obj.get("type") == "Plant/Piping.SpringLoadedGlobeSafetyValve":
+        fields = ("PositionNumber", *fields)
+    if obj.get("type") == "Plant/Piping.BlindFlange":
+        fields = ("PipingComponentNumber", *fields)
     for key in fields:
         value = obj.findtext(f"Data[@property='{key}']/String")
         if value:

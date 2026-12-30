@@ -19,6 +19,8 @@ pub fn valve(kind: &str) -> bool {
             | "check_valve"
             | "butterfly_valve"
             | "angle_valve"
+            | "swing_check_valve"
+            | "spring_loaded_globe_safety_valve"
     )
 }
 
@@ -227,4 +229,24 @@ pub fn valid(p: &Plant) -> bool {
         }
     }
     attachments == nozzles
+}
+
+#[test]
+fn valve_roles_and_unsupported_terminal_fitting() {
+    let mut p: Plant = serde_json::from_str(
+        r#"{
+        "version":1,"name":"Role","refs":{},"history":[],"lines":{},"streams":{},
+        "objects":{"valve":{"kind":"gate_valve","model":"generic","tag":"V",
+            "ports":["in","out"],"refs":[],"values":{},"drawing":{"tag":"V","group":"valve"}}},
+        "sheets":{"D01":{"valve":[100,100,0]}}
+    }"#,
+    )
+    .unwrap();
+    for kind in ["swing_check_valve", "spring_loaded_globe_safety_valve"] {
+        p.objects["valve"].kind = kind.into();
+        assert!(valid(&p));
+    }
+    p.objects["valve"].kind = "blind_flange".into();
+    p.objects["valve"].drawing.group = "fitting".into();
+    assert!(!valid(&p));
 }

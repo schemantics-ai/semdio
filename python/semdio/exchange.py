@@ -93,7 +93,14 @@ def _csv(folder, records, loop_rows, formats):
             ],
             objects,
         ),
-        ("connections", cols, [[e[c] for c in cols] for e in records["connections"]]),
+        (
+            "connections",
+            cols,
+            [
+                [("direct" if c == "mode" and e.get("direct") else e[c]) for c in cols]
+                for e in records["connections"]
+            ],
+        ),
         (
             "loops",
             ["id", "tag", "members", "status", "id_json", "tag_json"],
@@ -264,6 +271,8 @@ def _dexpi(plant, records, token):
         "gate_valve": "GateValve",
         "ball_valve": "BallValve",
         "check_valve": "CheckValve",
+        "swing_check_valve": "SwingCheckValve",
+        "spring_loaded_globe_safety_valve": "SpringLoadedGlobeSafetyValve",
         "globe_valve": "GlobeValve",
         "control_valve": "OperatedValve",
         "butterfly_valve": "ButterflyValve",
@@ -271,6 +280,7 @@ def _dexpi(plant, records, token):
     equipment = {
         "tank": "Tank",
         "centrifugal_pump": "CentrifugalPump",
+        "reciprocating_pump": "ReciprocatingPump",
         "vertical_vessel": "Vessel",
         "horizontal_vessel": "Vessel",
         "heat_exchanger": "HeatExchanger",
@@ -278,9 +288,19 @@ def _dexpi(plant, records, token):
     }
     inline = {
         "valve": valves,
-        "fitting": {"coupling": "PipeCoupling", "reducer": "PipeReducer"},
+        "junction": {"pipe_tee": "PipeTee"},
+        "fitting": {
+            "coupling": "PipeCoupling",
+            "reducer": "PipeReducer",
+            "blind_flange": "BlindFlange",
+        },
     }
     parts = {p["id"]: p for p in records["parts"]}
+    identity = plant.get("pipingIdentity", {})
+    groups = identity.get("segments", {})
+    contained = {key for group in groups.values() for key in group.get("items", ())}
+    pending = set()
+    connectors = {}
     issues = Counter()
     used = set()
     for line in records["connections"]:
@@ -294,6 +314,17 @@ def _dexpi(plant, records, token):
                 issues["endpoint:" + group] += 1
     for key, p in parts.items():
         group = p["drawing"]["group"]
+        if group == "boundary" and p["kind"] == "pipe_boundary" and key in used:
+            part = p["drawing"]
+            if part.get("resolution") == "unresolved":
+                pending.add(key)
+                continue
+            if key in contained and part.get("offPage") in (
+                "FlowInPipeOffPageConnector",
+                "FlowOutPipeOffPageConnector",
+            ):
+                connectors[key] = part["offPage"]
+                continue
         if group in inline and p["kind"] in inline[group]:
             if key not in used:
                 issues["isolated:" + group] += 1
@@ -362,9 +393,22 @@ def _dexpi(plant, records, token):
             objects[key] = row
     systems = {}
     sockets, members = _piping.index(plant)
-    identity = plant.get("pipingIdentity", {})
-    groups = identity.get("segments", {})
     pipes = {line["id"]: line for line in records["connections"]}
+
+    def add_inline(seg, key):
+        part = parts[key]
+        kind = connectors.get(key) or inline[part["drawing"]["group"]][part["kind"]]
+        row = obj(seg, "Items", "Piping." + kind, uid(key))
+        attribute = {
+            "SpringLoadedGlobeSafetyValve": "PositionNumber",
+            "BlindFlange": "PipingComponentNumber",
+        }.get(kind, "PipingComponentName")
+        tag = part["drawing"]["tag"]
+        if key not in connectors and not tag.startswith("TMP-"):
+            data(row, attribute, tag)
+        objects[key] = row
+
+    generated_nodes = []
     seen = set()
     for line in records["connections"]:
         group = line["group"]
@@ -397,9 +441,18 @@ def _dexpi(plant, records, token):
         )
         if sid:
             properties(seg, groups[sid])
+            for key in groups[sid].get("items", ()):
+                add_inline(seg, key)
         for pipe in chain:
             connection = (
-                obj(seg, "Connections", "Piping.Pipe", "line_" + uid(pipe["id"]))
+                obj(
+                    seg,
+                    "Connections",
+                    "Piping.DirectPipingConnection"
+                    if pipe.get("direct")
+                    else "Piping.Pipe",
+                    "line_" + uid(pipe["id"]),
+                )
                 if sid
                 else seg
             )
@@ -409,29 +462,46 @@ def _dexpi(plant, records, token):
                 ("end", "Target", "targetPort"),
             ]:
                 key = pipe[side]
-                part = parts[key]
-                if key not in objects:
-                    kind = inline[part["drawing"]["group"]][part["kind"]]
-                    row = obj(seg, "Items", "Piping." + kind, uid(key))
-                    data(row, "PipingComponentName", part["drawing"]["tag"])
-                    objects[key] = row
+                if key in pending:
+                    if (
+                        not sid
+                        or "items" not in groups[sid]
+                        or pipe["start"] in pending
+                        and pipe["end"] in pending
+                    ):
+                        raise ValueError("DEXPI_UNSUPPORTED: unscoped open endpoint")
+                    continue
+                if key in connectors and (side == "start") != (
+                    connectors[key] == "FlowInPipeOffPageConnector"
+                ):
+                    raise ValueError("DEXPI_UNSUPPORTED: reversed off-page connector")
+                if key not in objects and key not in contained:
+                    add_inline(seg, key)
                 socket = (key, edge[port])
                 node = sockets.get(socket, "node_" + prefix + "_" + uid(pipe["id"]))
                 if socket not in sockets:
-                    obj(objects[key], "Nodes", "Piping.PipingNode", node)
+                    generated_nodes.append((key, node))
                 targets = [connection]
                 if sid and pipe is (chain[0] if side == "start" else chain[-1]):
                     targets.append(seg)
                 for target in targets:
-                    for role, ref in [("Item", uid(key)), ("Node", node)]:
+                    ref_node = node
+                    if sid and target is seg:
+                        ref_node = groups[sid].get(prefix.lower() + "Node", node)
+                    for role, ref in [("Item", uid(key)), ("Node", ref_node)]:
                         ET.SubElement(
                             target,
                             "References",
                             property=prefix + role,
                             objects="#" + ref,
                         )
+    # An inline item may belong to a later segment than its first reference.
+    for key, node in generated_nodes:
+        obj(objects[key], "Nodes", "Piping.PipingNode", node)
     for socket in sorted(sockets):
         key, _ = socket
+        if key in pending:
+            continue
         if key not in objects:
             raise ValueError(f"DEXPI_UNSUPPORTED: node owner {key}")
         row = obj(objects[key], "Nodes", "Piping.PipingNode", sockets[socket])
@@ -537,7 +607,14 @@ def _standalone(plant, fmt):
                 "incomplete source segment"
             )
     top.add("pipingIdentity")
-    if fmt != "dexpi":
+    if fmt == "dexpi":
+        for uid, node in plant.get("pipingIdentity", {}).get("nodes", {}).items():
+            owner = plant["objects"][node["object"]]["drawing"]
+            if owner["group"] == "boundary" and owner.get("resolution") == "unresolved":
+                fields[f"/pipingIdentity/nodes/{uid}"] = (
+                    "local placeholder omitted at open end"
+                )
+    else:
         for table, entries in plant.get("pipingIdentity", {}).items():
             for key, record in entries.items():
                 path = f"/pipingIdentity/{table}/{key}"
@@ -584,6 +661,14 @@ def _standalone(plant, fmt):
         unmapped(path + "/drawing", d, mapped)
         if fmt == "dexpi":
             fields[_pointer("/sheets/D01", uid)] = "no diagram layer"
+            if group == "boundary":
+                fields[path + "/drawing/tag"] = "boundary label requires JSON"
+                if d.get("resolution") == "unresolved":
+                    fields[path] = "open end has no DEXPI item reference"
+            elif group in ("fitting", "valve", "junction") and d["tag"].startswith(
+                "TMP-"
+            ):
+                fields[path + "/drawing/tag"] = "temporary label omitted"
 
     for uid, stream in sorted(plant["streams"].items()):
         path = _pointer("/streams", uid)

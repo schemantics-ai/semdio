@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import subprocess
 from collections import Counter
 from copy import deepcopy
 from pathlib import Path
@@ -17,11 +18,17 @@ DIGEST = "acd39c74292aef3f6f00581fc78b05814acf2318815abd28c14ebefba12fdd94"
 # Only these concrete roles enter the edit probe. Even a named role can lose data.
 EQUIPMENT = {
     "Tank": "tank",
+    "ReciprocatingPump": "reciprocating_pump",
     "CentrifugalPump": "centrifugal_pump",
     "PlateHeatExchanger": "heat_exchanger",
     "TubularHeatExchanger": "heat_exchanger",
 }
 INLINE = {
+    "FlowInPipeOffPageConnector": ("pipe_boundary", "boundary"),
+    "FlowOutPipeOffPageConnector": ("pipe_boundary", "boundary"),
+    "SwingCheckValve": ("swing_check_valve", "valve"),
+    "SpringLoadedGlobeSafetyValve": ("spring_loaded_globe_safety_valve", "valve"),
+    "BlindFlange": ("blind_flange", "fitting"),
     "BallValve": ("ball_valve", "valve"),
     "ButterflyValve": ("butterfly_valve", "valve"),
     "GlobeValve": ("globe_valve", "valve"),
@@ -35,15 +42,13 @@ PARTIAL = {
     "TubularHeatExchanger": "Generic heat exchanger",
     "PipingNode": "No port mapped",
     "PipingNetworkSegment": "No mapped pipe",
-    "DirectPipingConnection": "Direct joints lack these endpoint classes",
+    "DirectPipingConnection": "Anonymous joint with a local line ID",
     "ControlledActuator": "Mounted drive without the system model",
     "InstrumentationLoopFunction": "Number only in this fixture",
     "ProcessInstrumentationFunction": "No unambiguous physical instrument kind",
     "SignalConveyingFunction": "Signal lines lack function endpoints",
     "FlowInPipeOffPageConnector": "Generic boundary",
     "FlowOutPipeOffPageConnector": "Generic boundary",
-    "SwingCheckValve": "Generic check valve",
-    "BlindFlange": "Generic flange",
     "AccessNozzle": "Generic nozzle",
     "InstrumentNozzle": "Generic nozzle",
 }
@@ -52,8 +57,6 @@ GAPS = {
     "TubeBundle",
     "Impeller",
     "Displacer",
-    "ReciprocatingPump",
-    "SpringLoadedGlobeSafetyValve",
     "ActuatingSystem",
     "OperatedValveReference",
     "ActuatingFunction",
@@ -121,7 +124,9 @@ def verify_properties(obj, record, row):
         expected[name] = (
             ref.attrib["data"] if ref is not None else data.findtext("String")
         )
-    require(record.get("properties") == expected, f"Property mismatch on {row['id']}")
+    require(
+        record.get("properties", {}) == expected, f"Property mismatch on {row['id']}"
+    )
     row["checked_fields"] = sorted(expected)
 
 
@@ -222,13 +227,24 @@ def compare_reader(raw, rows):
     require(refs == xml_refs, "Reference mismatch")
 
 
+CONNECTIONS = {"Pipe", "DirectPipingConnection"}
+
+
+def local_boundary(line, side):
+    return f"local_open_{line}_{side}"
+
+
 def project(nodes, parents, rows):
     d = Drawing.create("Reference subset")
     ports = {}
     segments = {}
     directions = {}
+    direct_sources = {}
     for row in rows.values():
-        if row["role"] == "Pipe":
+        if row["role"] == "DirectPipingConnection":
+            refs = dict(row["references"])
+            direct_sources[refs["TargetItem"]] = refs["SourceItem"]
+        if row["role"] in CONNECTIONS:
             for name, target in row["references"]:
                 if name in ("SourceNode", "TargetNode"):
                     directions[target] = "out" if name == "SourceNode" else "in"
@@ -250,9 +266,19 @@ def project(nodes, parents, rows):
             checked[key] = "TagName"
         elif cls in INLINE:
             symbol, group = INLINE[cls]
-            label = field(o, "PipingComponentName")
-            d.add(key, label or "TMP-" + key, symbol, 100 + i * 60, 350, group)
-            checked[key] = "PipingComponentName" if label else None
+            name = {
+                "SpringLoadedGlobeSafetyValve": "PositionNumber",
+                "BlindFlange": "PipingComponentNumber",
+            }.get(cls, "PipingComponentName")
+            label = field(o, name)
+            x = 100 + i * 60
+            if key in direct_sources:
+                # Synthetic contacts coincide without collapsing the two symbols.
+                x = d.position(direct_sources[key])[0] + 24
+            d.add(key, label or "TMP-" + key, symbol, x, 350, group)
+            if group == "boundary":
+                d.parts[key]["offPage"] = cls
+            checked[key] = name if label else None
         elif cls == "ProcessNozzle" and parents[o].get("id") in d.parts:
             owner = parents[o]
             slot = owner.findall("Components[@property='Nozzles']/Object").index(o)
@@ -264,108 +290,215 @@ def project(nodes, parents, rows):
             uid = node.get("id")
             socket = (
                 directions.get(uid)
-                if cls == "ProcessNozzle"
+                if cls
+                in (
+                    "ProcessNozzle",
+                    "FlowInPipeOffPageConnector",
+                    "FlowOutPipeOffPageConnector",
+                )
                 else ["in", "out", "branch"][j]
             )
             if uid and socket:
-                ports[uid] = {
-                    "object": key,
-                    "port": socket,
-                    "properties": properties(node, DIAMETER),
-                }
-    for o in nodes:
-        if kind(o) != "Pipe":
+                ports[uid] = {"object": key, "port": socket}
+                if node.find("Data") is not None:
+                    ports[uid]["properties"] = properties(node, DIAMETER)
+                checked[uid] = None
+    for i, o in enumerate(nodes):
+        if kind(o) not in CONNECTIONS:
             continue
-        key = o.get("id")
-        refs = dict(rows[key]["references"])
-        a, b = [refs.get(side + "Item") for side in ("Source", "Target")]
-        if a not in d.parts or b not in d.parts:
-            continue
+        segment = parents[o].get("id")
         group = parents[parents[o]]
         gid = group.get("id")
-        sockets = []
-        for side, owner in (("Source", a), ("Target", b)):
-            node = ports[refs[side + "Node"]]
+        row_key = o.get("id", f"@{i}")
+        row = rows[row_key]
+        direct = kind(o) == "DirectPipingConnection"
+        key = row["id"]
+        if direct:
+            require(key is None, "Expected anonymous joint")
+            key = row["local_line"] = "local_direct_" + segment
+        refs = dict(row["references"])
+        endpoints = []
+        for side, socket in (("Source", "out"), ("Target", "in")):
+            owner = refs.get(side + "Item")
+            uid = refs.get(side + "Node")
+            require(bool(owner) == bool(uid), "Incomplete source endpoint")
+            if not owner:
+                owner = local_boundary(key, side)
+                uid = owner + "_socket"
+                d.add(
+                    owner,
+                    "TMP-" + owner,
+                    "pipe_boundary",
+                    100 + i * 60,
+                    550,
+                    "boundary",
+                    resolution="unresolved",
+                )
+                ports[uid] = {"object": owner, "port": socket}
+            node = ports[uid]
             require(node["object"] == owner, "Port belongs to another asset")
-            sockets.append(node["port"])
-        segment = parents[o].get("id")
-        segments.setdefault(
+            endpoints.append(node)
+        entry = segments.setdefault(
             segment,
             {
                 "stream": gid,
                 "properties": properties(parents[o], SEGMENT_FIELDS),
+                "items": [
+                    item.attrib["id"]
+                    for item in parents[o].findall(
+                        "Components[@property='Items']/Object"
+                    )
+                ],
                 "lines": [],
                 "sourceCount": len(
                     parents[o].findall("Components[@property='Connections']/Object")
                 ),
             },
-        )["lines"].append(key)
+        )
+        for name, target in rows[segment]["references"]:
+            if name in ("SourceNode", "TargetNode"):
+                entry[name[0].lower() + name[1:]] = target
+        entry["lines"].append(key)
+        if direct:
+            entry.setdefault("direct", []).append(key)
+        a, b = endpoints
         d.connect(
             key,
-            a,
-            b,
+            a["object"],
+            b["object"],
             gid,
             field(group, "LineNumber"),
-            source=sockets[0],
-            target=sockets[1],
+            source=a["port"],
+            target=b["port"],
+            start_offset=(20, 0) if direct else (0, 0),
+            end_offset=(-4, 0) if direct else (0, 0),
         )
-        checked[key] = None
+        checked[row_key] = None
+        checked[segment] = None
         checked[gid] = "LineNumber"
     base = d
     d = base.with_piping_identity(ports, segments)
     require("pipingIdentity" not in base.plant, "Original drawing was changed")
-    checked.update(dict.fromkeys(ports.keys() | segments.keys()))
     d.validate()
     inspect_drawing(d.plant)
     return d, checked
 
 
+def verify_items(d, original, rows):
+    segments = d.plant["pipingIdentity"]["segments"]
+    for key, row in rows.items():
+        if row["role"] != "PipingNetworkSegment":
+            continue
+        expected = [
+            child.attrib["id"]
+            for group in original[key].findall("Components")
+            if group.get("property") == "Items"
+            for child in group.findall("Object")
+        ]
+        require(segments[key].get("items") == expected, "Wrong segment item ownership")
+        row["owned_items"] = expected
+
+
 def verify_piping(d, original, rows):
     registry = d.plant["pipingIdentity"]
+    records = d.piping_records()
+    actual = {r["id"]: r for r in records}
     expected = []
     for key, row in rows.items():
         if not row["projected"]:
             continue
         if row["role"] == "PipingNode":
             verify_properties(original[key], registry["nodes"][key], row)
-            require(
-                registry["nodes"][key]["object"] == row["parent"], "Wrong node owner"
-            )
-        if row["role"] == "Pipe":
+            socket = registry["nodes"][key]
+            require(socket["object"] == row["parent"], "Wrong node owner")
+            boundary_port = {
+                "FlowInPipeOffPageConnector": "out",
+                "FlowOutPipeOffPageConnector": "in",
+            }.get(rows[row["parent"]]["role"])
+            if boundary_port:
+                require(socket["port"] == boundary_port, "Reversed off-page socket")
+                require(
+                    d.parts[row["parent"]].get("offPage")
+                    == rows[row["parent"]]["role"],
+                    "Wrong off-page class",
+                )
+        if row["role"] in CONNECTIONS:
+            line = row["id"] or row["local_line"]
+            edge = d.plant["lines"][line]
+            item = {
+                "id": line,
+                "segment": row["parent"],
+                "stream": rows[row["parent"]]["parent"],
+            }
+            if row["role"] == "DirectPipingConnection":
+                require(len(d.route(line)) == 1, "Separated direct contacts")
+                item["direct"] = True
             refs = dict(row["references"])
-            expected.append(
-                {
-                    "id": key,
-                    "segment": row["parent"],
-                    "stream": rows[row["parent"]]["parent"],
-                    "sourceNode": refs["SourceNode"],
-                    "targetNode": refs["TargetNode"],
-                }
-            )
+            row["open_ends"] = []
+            for side, endpoint in (("Source", "start"), ("Target", "end")):
+                if side + "Item" in refs:
+                    require(
+                        edge[endpoint] == refs[side + "Item"], "Wrong physical endpoint"
+                    )
+                    node = refs[side + "Node"]
+                else:
+                    boundary = local_boundary(line, side)
+                    require(
+                        edge[endpoint] == boundary
+                        and d.parts[boundary].get("resolution") == "unresolved"
+                        and d.plant["objects"][boundary]["kind"] == "pipe_boundary",
+                        "Unmarked open end",
+                    )
+                    node = boundary + "_socket"
+                    row["open_ends"].append(side)
+                item[side.lower() + "Node"] = node
+            expected.append(item)
+            row["checked_references"] = sorted(refs)
         if row["role"] == "PipingNetworkSegment":
-            verify_properties(original[key], registry["segments"][key], row)
+            segment = registry["segments"][key]
+            verify_properties(original[key], segment, row)
             connections = original[key].findall(
                 "Components[@property='Connections']/Object"
             )
-            retained = [
-                item.get("id")
-                for item in connections
-                if item.get("id") and rows[item.get("id")]["projected"]
-            ]
-            require(
-                registry["segments"][key]["lines"] == retained, "Wrong segment members"
-            )
-            require(
-                registry["segments"][key]["sourceCount"] == len(connections),
-                "Changed source count",
-            )
+            retained = [item.get("id") or "local_direct_" + key for item in connections]
+            require(segment["lines"] == retained, "Wrong segment members")
+            require(segment["sourceCount"] == len(connections), "Changed source count")
             row["source_connections"] = len(connections)
-            row["bound_pipes"] = retained
-            row["partial_connections"] = len(retained) != len(connections)
+            row["bound_pipes"] = [
+                item.get("id") for item in connections if kind(item) == "Pipe"
+            ]
+            row["direct_joints"] = len(connections) - len(row["bound_pipes"])
+            row["partial_connections"] = len(segment["lines"]) != len(connections)
     require(
-        d.piping_records() == sorted(expected, key=lambda r: r["id"]),
+        records == sorted(expected, key=lambda r: r["id"]),
         "Source piping mismatch",
     )
+    verify_items(d, original, rows)
+    for key, segment in registry["segments"].items():
+        row = rows[key]
+        refs = dict(row["references"])
+        row["distinct_boundaries"] = {}
+        for side, index, endpoint in (("Source", 0, "start"), ("Target", -1, "end")):
+            line = segment["lines"][index]
+            field = side.lower() + "Node"
+            if side + "Node" not in refs:
+                require(
+                    field not in segment and side + "Item" not in refs,
+                    "Invented segment boundary",
+                )
+                continue
+            owner = d.plant["lines"][line][endpoint]
+            require(owner == refs[side + "Item"], "Wrong segment boundary item")
+            uid = segment.get(field)
+            require(uid == refs[side + "Node"], "Wrong segment boundary node")
+            require(registry["nodes"][uid]["object"] == owner, "Wrong boundary owner")
+            contact = actual[line][field]
+            if uid != contact:
+                row["distinct_boundaries"][side + "Node"] = {
+                    "boundary": uid,
+                    "contact": contact,
+                }
+        row["checked_references"] = sorted(refs)
 
 
 def piping_controls(d, original, rows):
@@ -389,6 +522,46 @@ def piping_controls(d, original, rows):
             require(str(exc) == problem, "Wrong piping control failure")
         else:
             raise ValueError("Missed swapped " + table)
+
+    for problem in (
+        "Unmarked open end",
+        "Wrong segment members",
+        "Reversed off-page socket",
+        "Wrong segment boundary node",
+        "Wrong segment item ownership",
+    ):
+        damaged = deepcopy(d.plant)
+        registry = damaged["pipingIdentity"]
+        if problem == "Unmarked open end":
+            key = damaged["lines"]["Pipe25"]["start"]
+            del damaged["objects"][key]["drawing"]["resolution"]
+            # A falsely resolved boundary needs an owner to pass structural checks.
+            registry["segments"]["PipingNetworkSegment20"]["items"].append(key)
+        elif problem == "Wrong segment members":
+            reversed_segment = registry["segments"]["PipingNetworkSegment13"]
+            reversed_segment["lines"].reverse()
+            # Keep each boundary on the first/last item after the reversal.
+            reversed_segment.update(
+                sourceNode="PipingNode35", targetNode="PipingNode34"
+            )
+        elif problem == "Wrong segment item ownership":
+            # Both segments touch the tee. Only segment 9 owns it in the XML.
+            segments = registry["segments"]
+            segments["PipingNetworkSegment9"]["items"].remove("PipeTee2")
+            segments["PipingNetworkSegment10"]["items"].insert(0, "PipeTee2")
+        elif problem == "Wrong segment boundary node":
+            # Both sockets belong to SwingCheckValve1. Pipe6 uses node 12.
+            registry["segments"]["PipingNetworkSegment4"]["targetNode"] = "PipingNode12"
+        else:
+            registry["nodes"]["PipingNode1"]["port"] = "in"
+            damaged["lines"]["Pipe1"]["sourcePort"] = "in"
+        changed = Drawing.from_json(json.dumps(damaged))
+        try:
+            verify_piping(changed, original, rows)
+        except ValueError as exc:
+            require(str(exc) == problem, f"Expected {problem}, got {exc}")
+        else:
+            raise ValueError(f"Missed {problem}")
 
     # All changes below satisfy the property schema. Compare with the source
     # to catch substitution of a different valid value or loss of an optional one.
@@ -439,9 +612,11 @@ def verify_projection(d, checked, original, rows, *, edited=False):
             row["pipe_endpoint"] = any(
                 key in (r["sourceNode"], r["targetNode"]) for r in records
             )
-            row["basis"] = "Node owner, socket and nominal diameter retained"
+            row["basis"] = "Node owner, socket and available properties retained"
         if row["role"] == "PipingNetworkSegment":
-            row["basis"] = "Stream, projected pipe IDs and selected properties retained"
+            row["basis"] = (
+                "Stream, ordered items, connections and selected properties retained"
+            )
         if label:
             source = field(original[key], label)
             if edited and key == "CentrifugalPump1":
@@ -454,17 +629,18 @@ def verify_projection(d, checked, original, rows, *, edited=False):
             row["checked_fields"] = [label]
         if row["role"] == "ProcessNozzle":
             require(d.parts[key]["owner"] == row["parent"], "Owner changed")
-        if row["role"] == "Pipe":
-            edge = d.plant["lines"][key]
-            source_refs = dict(row["references"])
-            for end, role in (("start", "SourceItem"), ("end", "TargetItem")):
-                require(edge[end] == source_refs[role], "Wrong physical endpoint")
-            row["checked_references"] = [
-                "SourceItem",
-                "TargetItem",
-                "SourceNode",
-                "TargetNode",
-            ]
+        if row["role"] in INLINE:
+            symbol, group = INLINE[row["role"]]
+            require(
+                d.plant["objects"][key]["kind"] == symbol
+                and d.parts[key]["group"] == group,
+                "Wrong inline role",
+            )
+        if row["role"] in EQUIPMENT:
+            require(
+                d.plant["objects"][key]["kind"] == EQUIPMENT[row["role"]],
+                "Wrong equipment role",
+            )
 
 
 def exercise(d, checked, nodes, rows):
@@ -504,6 +680,7 @@ def exercise(d, checked, nodes, rows):
         changed, _ = again.edit("update_piping", sid, {"PipingClassCode": "TEST-CLASS"})
         saved = Drawing.from_json(json.dumps(changed.plant))
         inspect_drawing(saved.plant, baseline=again.plant)
+        verify_items(saved, original, rows)
         expected = deepcopy(before)
         touched = 0
         for row in expected:
@@ -551,7 +728,69 @@ def negative_controls(raw):
             raise ValueError(f"Missed {problem}")
 
 
-def check(path):
+def compare_edits(d, executable):
+    """Replay the same real graph in both engines without sharing derived output."""
+    from stress import replay
+
+    base = [
+        {"id": "CentrifugalPump1", "op": "rename", "value": "P-NEW"},
+        {"id": "CentrifugalPump1", "op": "move", "value": [120, 160]},
+    ]
+    segments = d.plant["pipingIdentity"]["segments"]
+    cases = [base[:1], base]
+    cases.extend(
+        [
+            *base,
+            {
+                "id": sid,
+                "op": "update_piping",
+                "value": {"PipingClassCode": "TEST-CLASS"},
+            },
+        ]
+        for sid in segments
+    )
+    rejected = []
+    for segment in segments.values():
+        for uid in segment.get("direct", ()):
+            edge = d.plant["lines"][uid]
+            valve, blind = edge["start"], edge["end"]
+            x, y = d.position(valve)
+            move = {"id": valve, "op": "move", "value": [x + 8, y - 15]}
+            cases.append([*base, move])
+            rejected.append(
+                [*base, move, {"id": blind, "op": "move", "value": [10, 20]}]
+            )
+    with subprocess.Popen(
+        [str(executable.resolve())],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    ) as proc:
+        for commands in cases:
+            expected = d.transaction(commands)
+            ok, result = replay(proc, d.plant, commands)
+            require(ok, f"Rust rejected {commands}: {str(result)[:250]}")
+            actual = Drawing.from_json(json.dumps(result))
+            require(expected.plant == actual.plant, f"Rust graph mismatch {commands}")
+            for segment in segments.values():
+                for uid in segment.get("direct", ()):
+                    require(
+                        len(actual.route(uid)) == 1, "Detached direct joint after move"
+                    )
+        for commands in rejected:
+            try:
+                d.transaction(commands)
+            except ValueError:
+                pass
+            else:
+                raise ValueError("Python allowed a detached flange")
+            ok, _ = replay(proc, d.plant, commands)
+            require(not ok, "Rust allowed a detached flange")
+    require(proc.returncode == 0, "Replay process failed")
+    return {"accepted": len(cases), "rejected": len(rejected)}
+
+
+def check(path, replay_path=None):
     raw = path.read_bytes()
     require(
         hashlib.sha256(raw).hexdigest() == DIGEST,
@@ -577,19 +816,36 @@ def check(path):
         row["unverified_fields"] = list(
             (Counter(row["fields"]) - Counter(row["checked_fields"])).elements()
         )
+    require(
+        {k for k, row in rows.items() if row.get("distinct_boundaries")}
+        == {f"PipingNetworkSegment{i}" for i in (4, 5, 7, 9, 10, 11, 12, 14, 16)},
+        "Unexpected segment boundary evidence",
+    )
     counts = {
         "conceptual_objects": len(rows),
         "classes": len({r["type"] for r in rows.values()}),
         "source_ids": sum(r["id"] is not None for r in rows.values()),
         "direct_fields": sum(len(r["fields"]) for r in rows.values()),
         "local_refs": sum(len(r["references"]) for r in rows.values()),
-        "projected_ids": len(checked),
-        "projected_classes": len({rows[k]["role"] for k in checked}),
-        "nodes": len(d.plant["pipingIdentity"]["nodes"]),
+        "projected_ids": sum(rows[k]["id"] is not None for k in checked),
+        "projected_classes": len({rows[k]["role"] for k in checked if rows[k]["id"]}),
+        "anonymous_joints": sum(
+            rows[k]["role"] == "DirectPipingConnection" for k in checked
+        ),
+        "pipes": sum(rows[k]["role"] == "Pipe" for k in checked),
+        "open_ends": sum(len(r.get("open_ends", [])) for r in rows.values()),
+        "nodes": sum(rows[k]["role"] == "PipingNode" for k in checked),
         "bound_node_ends": len(
-            {r[k] for r in d.piping_records() for k in ("sourceNode", "targetNode")}
+            {
+                r[k]
+                for r in d.piping_records()
+                for k in ("sourceNode", "targetNode")
+                if r[k] in rows
+            }
         ),
         "segments": len(d.plant["pipingIdentity"]["segments"]),
+        "owned_items": sum(len(r.get("owned_items", [])) for r in rows.values()),
+        "empty_item_lists": sum(r.get("owned_items") == [] for r in rows.values()),
         "partial_connections": sum(
             r.get("partial_connections", False) for r in rows.values()
         ),
@@ -602,16 +858,44 @@ def check(path):
             if r["role"] == "PipingNetworkSegment"
         ),
         "checked_fields": sum(len(r["checked_fields"]) for r in rows.values()),
+        "segment_refs": sum(
+            len(r["checked_references"])
+            for r in rows.values()
+            if r["role"] == "PipingNetworkSegment"
+        ),
         "checked_refs": sum(
             len(r.get("checked_references", [])) for r in rows.values()
         ),
     }
     require(
         tuple(counts.values())
-        == (214, 38, 204, 781, 234, 120, 14, 49, 34, 14, 5, 196, 114, 341, 68),
+        == (
+            214,
+            38,
+            204,
+            781,
+            234,
+            165,
+            20,
+            2,
+            29,
+            4,
+            59,
+            58,
+            23,
+            21,
+            6,
+            0,
+            228,
+            187,
+            458,
+            84,
+            200,
+        ),
         f"Unexpected reference inventory {counts}",
     )
     return {
+        "edit_parity": compare_edits(d, replay_path) if replay_path else None,
         "sha256": DIGEST,
         "counts": counts,
         "source_issues": index["issues"],
@@ -625,8 +909,11 @@ if __name__ == "__main__":
     cli.add_argument(
         "--output", type=Path, help="Write a new per-occurrence JSON ledger"
     )
+    cli.add_argument(
+        "--replay", type=Path, help="Path to the compiled Rust replay example"
+    )
     args = cli.parse_args()
-    result = check(args.reference)
+    result = check(args.reference, args.replay)
     if args.output:
         with args.output.open("x", encoding="utf-8") as stream:
             json.dump(result, stream, indent=2, sort_keys=True)

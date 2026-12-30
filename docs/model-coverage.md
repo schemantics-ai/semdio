@@ -292,3 +292,43 @@ checks 25 values per file at export, after a class edit, move and retags,
 and after pyDEXPI changes the line number and saves the file. These are
 144 documents with one shared topology. The probe does not test every
 combination of size and equipment.
+
+### Direct connections and segment boundaries
+
+A terminal blind flange shares a contact point with its valve. The direct
+connection is a member of the segment. It has no pipe length. Both engines
+move the flange with the valve and reject an independent flange move.
+
+```python
+from semdio import Drawing
+
+d = Drawing.create("Terminal connection")
+d.add("v", "V-1", "swing_check_valve", 100, 100, "valve", width=40, height=24)
+d.add("f", "F-1", "blind_flange", 124, 100, "fitting", width=8, height=24)
+d.connect("j", "v", "f", "s", "Feed", start_offset=[20, 0], end_offset=[-4, 0])
+d = d.with_piping_identity(
+    nodes={"A": {"object": "v", "port": "out"}, "B": {"object": "f", "port": "in"}},
+    segments={"S": {"stream": "s", "lines": ["j"], "direct": ["j"], "items": ["v", "f"]}},
+)
+moved, _ = d.edit("move", "v", [200, 120])
+assert moved.position("f") == [224, 120]
+assert moved.route("j") == [[220, 120]]
+assert moved.piping_records()[0]["direct"]
+```
+
+- The `direct` list identifies valve-to-blind-flange joints. A joint must
+  have no bends. Endpoint coordinates must agree within 1e-7 sheet units
+  on each axis. CSV marks the connection mode as `direct` and DEXPI uses
+  `DirectPipingConnection`. A coincident route alone does not imply this type.
+- The optional `items` list gives an ordered set of inline objects owned
+  by a segment. Once any segment supplies it, every identified valve,
+  fitting, junction and resolved boundary must belong to exactly one
+  incident segment. Equipment owns its nozzles separately.
+- Segment `sourceNode` and `targetNode` default to the first and last
+  connection sockets on export. An explicit boundary must belong to the
+  same endpoint item. It can name a different socket on that item.
+  `piping_records()` returns the connection sockets.
+- An off-page boundary requires an explicit `offPage` class and direction.
+  With explicit item lists, an unresolved boundary is a local placeholder.
+  The DEXPI writer omits its object, node and endpoint references and reports
+  the loss. Keep the JSON to resume reviewing the open end.

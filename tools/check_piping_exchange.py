@@ -45,7 +45,7 @@ def check_properties(root, obj, expected):
             raise ValueError(f"{obj.id}.{key}: pyDEXPI returned {actual!r}")
 
 
-def check_file(path, schema, tags, diameter, segment_props):
+def check_file(path, schema, tags, diameter, segment_props, boundaries):
     if schema:
         validate_dexpi_schema(path.read_bytes(), schema)
     index = inspect_xml(path)
@@ -69,11 +69,16 @@ def check_file(path, schema, tags, diameter, segment_props):
         or last.targetItem is not segment.targetItem
     ):
         raise ValueError("Wrong boundary items")
-    if (
-        first.sourceNode is not segment.sourceNode
-        or last.targetNode is not segment.targetNode
+    for side, item, node, contact in (
+        ("sourceNode", segment.sourceItem, segment.sourceNode, first.sourceNode),
+        ("targetNode", segment.targetItem, segment.targetNode, last.targetNode),
     ):
-        raise ValueError("Wrong boundary nodes")
+        if node.id != boundaries.get(side, contact.id) or not any(
+            node is n for n in item.nodes
+        ):
+            raise ValueError(f"Wrong segment {side}")
+        if (node is contact) != (side not in boundaries):
+            raise ValueError(f"Segment {side} and pipe contact were conflated")
     for pipe, expected in [
         (first, ("line_id_6c", "Node1", "Node2")),
         (last, ("line_id_6f7574", "Node3", "Node4")),
@@ -114,6 +119,14 @@ def exercise(folder, schema):
             )
         }
 
+        # Each group of four cases covers default, source, target and both overrides.
+        boundaries = {}
+        if index & 1:
+            nodes["Node5"] = {"object": "n", "port": "in"}
+            boundaries["sourceNode"] = "Node5"
+        if index & 2:
+            nodes["Node6"] = {"object": "n2", "port": "out"}
+            boundaries["targetNode"] = "Node6"
         d = fixture(equipment, inline).with_piping_identity(
             nodes,
             {
@@ -122,6 +135,7 @@ def exercise(folder, schema):
                     "lines": ["l", "out"],
                     "sourceCount": 2,
                     "properties": segment_props.copy(),
+                    **boundaries,
                 }
             },
         )
@@ -146,14 +160,14 @@ def exercise(folder, schema):
             path = folder / "drawing.dexpi.xml"
             if open_drawing(path).plant != drawing.plant:
                 raise ValueError("Companion mismatch")
-            model = check_file(path, schema, tags, diameter, expected)
+            model = check_file(path, schema, tags, diameter, expected, boundaries)
         model.conceptualModel.pipingNetworkSystems[0].lineNumber = "External"
         saved = folder / "external.dexpi.xml"
         saved.write_bytes(DexpiXmlSerializer().export_to_bytes(model))
-        check_file(saved, schema, ("External", "V-43"), diameter, revised)
+        check_file(saved, schema, ("External", "V-43"), diameter, revised, boundaries)
     print(
         len(EQUIPMENT) * len(INLINE),
-        "grouped piping cases passed with 25 property values per file before and after edits and external saves",
+        "grouped piping cases passed with four boundary modes and 25 property values per file before and after edits and external saves",
     )
 
 

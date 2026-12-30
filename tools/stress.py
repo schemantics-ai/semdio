@@ -119,6 +119,7 @@ def run(proc, number, seed, *, vary_geometry=False):
             )
             d.connect("control", "pos", "drive", "signal", "Command", mode="signal")
         identified = vary_geometry and n % 4 == 1
+        terminated = identified and n % 8 == 1
         if identified:
             d.add("isolation", f"ISO-{n}", "ball_valve", 810, 150, "valve")
             d.connect(
@@ -159,6 +160,39 @@ def run(proc, number, seed, *, vary_geometry=False):
                     }
                 },
             )
+            identity = d.plant["pipingIdentity"]
+            segment = identity["segments"][f"Segment{n}"]
+            segment["sourceNode"] = "Source"
+            identity["nodes"]["Other"] = {"object": "isolation", "port": "out"}
+            segment["targetNode"] = "Other"
+            if terminated:
+                d.add(
+                    "cap",
+                    f"F-{n}",
+                    "blind_flange",
+                    834,
+                    150,
+                    "fitting",
+                    width=8,
+                    height=20,
+                )
+                d.connect(
+                    "joint",
+                    "isolation",
+                    "cap",
+                    "stream_0",
+                    "Supply",
+                    start_offset=[20, 0],
+                    end_offset=[-4, 0],
+                )
+                identity["nodes"]["Blind"] = {"object": "cap", "port": "in"}
+                segment.update(
+                    lines=["outlet", "joint"],
+                    direct=["joint"],
+                    targetNode="Blind",
+                    sourceCount=2,
+                )
+            expected = deepcopy(identity)
         original = deepcopy(d.plant)
         commands = []
         for i in range(100):
@@ -188,6 +222,22 @@ def run(proc, number, seed, *, vary_geometry=False):
                     "op": "mount_offset",
                     "id": "drive",
                     "value": [0, -rng.randint(25, 60)],
+                }
+            if identified and i in (7, 55):
+                code = f"R{n}-{i}"
+                cmd = {
+                    "op": "update_piping",
+                    "id": f"Segment{n}",
+                    "value": {"PipingClassCode": code},
+                }
+                expected["segments"][f"Segment{n}"]["properties"]["PipingClassCode"] = (
+                    code
+                )
+            if terminated and i in (13, 75):
+                cmd = {
+                    "op": "move",
+                    "id": "isolation",
+                    "value": [rng.randint(750, 850), rng.randint(120, 180)],
                 }
             commands.append(cmd)
             before = deepcopy(d.plant)
@@ -220,9 +270,13 @@ def run(proc, number, seed, *, vary_geometry=False):
                 assert d.parts["drive"]["tag"] == f"A-{n}"
                 assert d.parts["drive"]["displayFields"] == ["A", f"-{n}"]
             graph = inspect_drawing(d.plant)
-            assert len(graph["lines"]) == 1 + (i >= 60) + identified
+            assert len(graph["lines"]) == 1 + (i >= 60) + identified + terminated
             if identified:
-                assert d.plant["pipingIdentity"] == original["pipingIdentity"]
+                assert d.plant["pipingIdentity"] == expected
+                if terminated:
+                    x, y = d.position("isolation")
+                    assert d.position("cap") == [x + 24, y]
+                    assert d.route("joint") == [[x + 20, y]]
                 assert d.plant["lines"]["outlet"]["start"] == "valve"
                 assert d.plant["lines"]["outlet"]["end"] == "isolation"
             assert len(graph["components"]) == 1

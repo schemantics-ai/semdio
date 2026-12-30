@@ -69,6 +69,24 @@ class PipingExchange(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "removed"):
             inspect_drawing(original.plant, changed.plant)
 
+    def test_boundary_independent_of_last_pipe(self):
+        d = model()
+        d.plant["pipingIdentity"]["segments"]["S"].update(
+            sourceNode="N.out", targetNode="spare"
+        )
+        d.validate()
+        export_drawing(d, self.out, "dexpi")
+        segment = ET.parse(self.xml).find(".//Object[@id='S']")
+        self.assertEqual(
+            segment.find("References[@property='TargetNode']").get("objects"), "#spare"
+        )
+        last = segment.findall("Components[@property='Connections']/Object")[-1]
+        self.assertEqual(
+            last.find("References[@property='TargetNode']").get("objects"), "#N4"
+        )
+        self.assertFalse(inspect_xml(self.xml)["issues"])
+        self.assertEqual(open_drawing(self.xml).plant, d.plant)
+
     def test_segment_members(self):
         d = model()
         for drawing in (

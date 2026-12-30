@@ -17,6 +17,8 @@ VALVES = (
     "check_valve",
     "butterfly_valve",
     "angle_valve",
+    "swing_check_valve",
+    "spring_loaded_globe_safety_valve",
 )
 
 
@@ -324,6 +326,7 @@ class Drawing:
     def connections(self) -> list[dict]:
         """Return detached connection rows, excluding nozzle mounts."""
         rows = []
+        direct = _piping.direct_ids(self.plant)
         for uid, path in self.routes().items():
             e = self.plant["lines"][uid]
             stream = e["streams"][0]
@@ -340,11 +343,15 @@ class Drawing:
                     target=e["route"].get("targetName", e["targetPort"]),
                 )
             )
+            if uid in direct:
+                rows[-1]["direct"] = True
+                rows[-1]["vertices"] = path[:1]
         return deepcopy(rows)
 
     def with_piping_identity(self, nodes, segments):
         """Return a validated revision with an explicit node and segment registry."""
-        self.validate()
+        if "pipingIdentity" in self.plant:
+            self.validate()
         revision = Drawing(deepcopy(self.plant))
         revision.plant["pipingIdentity"] = deepcopy(
             {"nodes": nodes, "segments": segments}
@@ -357,6 +364,7 @@ class Drawing:
         self.validate()
         sockets, members = _piping.index(self.plant)
         rows = []
+        direct = _piping.direct_ids(self.plant)
         for uid, segment in sorted(members.items()):
             edge = self.plant["lines"][uid]
             rows.append(
@@ -368,6 +376,8 @@ class Drawing:
                     "targetNode": sockets[edge["end"], edge["targetPort"]],
                 }
             )
+            if uid in direct:
+                rows[-1]["direct"] = True
             if include_properties:
                 row = rows[-1]
                 registry = self.plant["pipingIdentity"]
@@ -926,7 +936,17 @@ class Drawing:
                 map(_finite, [x, y])
             ):
                 raise ValueError("Invalid move")
+            if objects[key]["kind"] == "blind_flange":
+                raise ValueError("Move the attached valve instead")
             loc[key][:2] = [x, y]
+            for uid in _piping.direct_ids(self.plant):
+                edge = self.plant["lines"][uid]
+                if edge["start"] == key:
+                    route = edge["route"]
+                    loc[edge["end"]][:2] = [
+                        coord + route["start"][i] - route["end"][i]
+                        for i, coord in enumerate((x, y))
+                    ]
             for uid, t in self.parts.items():
                 if t.get("owner") == key:
                     loc[uid][:2] = [x + t["offset"][0], y + t["offset"][1]]

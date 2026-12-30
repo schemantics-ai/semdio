@@ -177,4 +177,24 @@ SYMBOLS["actuator"] = {
     "source": "Semdio original · valve actuator",
     "ports": {"in": [0, 0], "out": [0, 0]},
 }
+# Distinct process types share the existing schematic port envelope.
+for _name, _family, _code, _path in (
+    ("reciprocating_pump", "pump", "RPMP", "M-20 -16H20V16H-20Z M-12 -16V16 M-12 0H12"),
+    ("swing_check_valve", "valve", "SCV", "M-18 -14V14L18 0Z M18 -14V14"),
+    (
+        "spring_loaded_globe_safety_valve",
+        "valve",
+        "SGSV",
+        SHAPES["valve"] + " M0 0V-7L-5 -10L5 -14L-5 -18L0 -21",
+    ),
+    ("blind_flange", "inline", "BLF", "M-24 0H-4 M-4 -14V14H4V-14Z"),
+):
+    SYMBOLS[_name] = {
+        "family": _family,
+        "code": _code,
+        "path": _path,
+        "source": "Semdio original · schematic piping",
+        "ports": {"in": [-24, 0], "out": [24, 0]},
+    }
+
 PACKAGES = {f + "-module": names.split()[:3] for f, names in FAMILIES.items()}

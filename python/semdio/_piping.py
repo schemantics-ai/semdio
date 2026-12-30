@@ -82,8 +82,19 @@ def _record(record, fields, key, *, segment=False):
         raise ValueError(f"{key}: invalid segment classification")
 
 
+def direct_ids(plant):
+    segments = plant.get("pipingIdentity", {}).get("segments", {})
+    return {uid for segment in segments.values() for uid in segment.get("direct", ())}
+
+
 def index(plant):
+    blinds = {
+        key for key, obj in plant["objects"].items() if obj["kind"] == "blind_flange"
+    }
+
     if "pipingIdentity" not in plant:
+        if blinds:
+            raise ValueError("Blind flange requires a direct connection")
         return {}, {}
     data = plant["pipingIdentity"]
     _fields(data, {"nodes", "segments"}, "pipingIdentity")
@@ -108,10 +119,16 @@ def index(plant):
         sockets[pair] = key
 
     members = {}
+    owners = {}
+    required = set()
+    explicit = any(isinstance(s, dict) and "items" in s for s in segments.values())
     for key, segment in segments.items():
         fields = {"stream", "lines"}
-        if isinstance(segment, dict) and "sourceCount" in segment:
-            fields.add("sourceCount")
+        if isinstance(segment, dict):
+            fields.update(
+                segment.keys()
+                & {"sourceCount", "direct", "sourceNode", "targetNode", "items"}
+            )
         _record(segment, fields, key, segment=True)
         group = _ref(segment["stream"], plant["streams"], key)
         lines = segment["lines"]
@@ -120,6 +137,7 @@ def index(plant):
         count = segment.get("sourceCount", len(lines))
         if type(count) is not int or not len(lines) <= count <= 2**31 - 1:
             raise ValueError(f"{key}: invalid source connection count")
+        touched = set()
         for uid in lines:
             edge = plant["lines"][_ref(uid, plant["lines"], key)]
             if uid in members or edge["mode"] != "pipe" or edge["streams"] != [group]:
@@ -127,5 +145,73 @@ def index(plant):
             for side, port in (("start", "sourcePort"), ("end", "targetPort")):
                 if (edge[side], edge[port]) not in sockets:
                     raise ValueError(f"{key}: missing {side} node for {uid}")
+                if explicit:
+                    item = edge[side]
+                    part = plant["objects"][item]["drawing"]
+                    if part["group"] in ("valve", "fitting", "junction") or (
+                        part["group"] == "boundary"
+                        and part.get("resolution") != "unresolved"
+                    ):
+                        touched.add(item)
             members[uid] = key
+        required.update(touched)
+        items = segment.get("items", [])
+        if not isinstance(items, list) or not all(
+            isinstance(item, str) and item for item in items
+        ):
+            raise ValueError(f"{key}: expected item IDs")
+        for item in items:
+            if item not in touched or item in owners:
+                raise ValueError(f"{key}: invalid segment item")
+            owners[item] = key
+        for role, line, side in (
+            ("sourceNode", lines[0], "start"),
+            ("targetNode", lines[-1], "end"),
+        ):
+            if role in segment:
+                node = nodes[_ref(segment[role], nodes, key)]
+                if node["object"] != plant["lines"][line][side]:
+                    raise ValueError(f"{key}: wrong boundary owner for {role}")
+        if "direct" in segment:
+            joints = segment["direct"]
+            if (
+                not isinstance(joints, list)
+                or not joints
+                or not all(isinstance(uid, str) for uid in joints)
+                or len(set(joints)) != len(joints)
+                or not set(joints) <= set(lines)
+            ):
+                raise ValueError(f"{key}: invalid direct connection list")
+            for uid in joints:
+                edge = plant["lines"][uid]
+                if (
+                    plant["objects"][edge["start"]]["drawing"]["group"] != "valve"
+                    or edge["end"] not in blinds
+                    or edge["targetPort"] != "in"
+                    or plant["objects"][edge["end"]]["drawing"]["group"] != "fitting"
+                ):
+                    raise ValueError(f"{uid}: expected valve to blind flange")
+                sheet = plant["sheets"]["D01"]
+                route = edge["route"]
+                if route["via"] or any(
+                    abs(
+                        (sheet[edge["start"]][i] + route["start"][i])
+                        - (sheet[edge["end"]][i] + route["end"][i])
+                    )
+                    > 1e-7
+                    for i in (0, 1)
+                ):
+                    raise ValueError(f"{uid}: detached direct connection")
+    if owners.keys() != required:
+        raise ValueError("Missing segment item owner")
+    if blinds:
+        joints = direct_ids(plant)
+        attached = set()
+        for uid, edge in plant["lines"].items():
+            if edge["start"] in blinds or (edge["end"] in blinds and uid not in joints):
+                raise ValueError(f"{uid}: blind flange requires a terminal joint")
+            if uid in joints:
+                attached.add(edge["end"])
+        if attached != blinds or len(joints) != len(blinds):
+            raise ValueError("Each blind flange requires one direct connection")
     return sockets, members

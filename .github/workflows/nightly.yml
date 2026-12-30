@@ -34,3 +34,4 @@ jobs:
           python tools/check_reader.py
           python tools/check_loop_exchange.py
           python tools/check_piping_exchange.py
+          python tools/check_joint_exchange.py

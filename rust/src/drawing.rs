@@ -2,7 +2,7 @@
 use crate::{fx::FxHashMap, rules::drawing_checks, value::Map, Error, Value};
 use std::collections::{BTreeMap, BTreeSet};
 type Result<T> = std::result::Result<T, Error>;
-const VALVES: [&str; 7] = [
+const VALVES: [&str; 9] = [
     "control_valve",
     "gate_valve",
     "ball_valve",
@@ -10,6 +10,8 @@ const VALVES: [&str; 7] = [
     "check_valve",
     "butterfly_valve",
     "angle_valve",
+    "swing_check_valve",
+    "spring_loaded_globe_safety_valve",
 ];
 fn invalid(path: &str, reason: &str) -> Error {
     Error::Findings(vec![Value::Object(Map::from([
@@ -86,7 +88,26 @@ struct PortRef<'a> {
 struct Segment<'a> {
     ends: [PortRef<'a>; 2],
 }
+struct BlindJoint<'a> {
+    line: &'a str,
+    valve: &'a str,
+    start: Point,
+    end: Point,
+}
+
+impl BlindJoint<'_> {
+    fn check(&self, valve: Point, flange: Point) -> Result<()> {
+        let a = valve.plus(self.start);
+        let b = flange.plus(self.end);
+        if (a.0 - b.0).abs() <= 1e-7 && (a.1 - b.1).abs() <= 1e-7 {
+            return Ok(());
+        }
+        Err(invalid(self.line, "Detached blind flange contact"))
+    }
+}
+
 struct Graph<'a> {
+    flanges: BTreeMap<&'a str, BlindJoint<'a>>,
     sheet: &'a Value,
     large_offsets: BTreeMap<&'a str, Vec<Point>>,
     segments: BTreeMap<&'a str, Segment<'a>>,
@@ -180,9 +201,33 @@ fn check_piping_properties(id: &str, value: &Value, segment: bool) -> Result<()>
     Ok(())
 }
 
+/// Explicit containment is opt-in for the whole overlay. A shared inline
+/// object must occur on its owning segment, but may also touch other segments.
+fn item_owners(segments: &Map) -> Result<Option<BTreeMap<&str, &str>>> {
+    let mut owners = None;
+    for (id, segment) in segments {
+        if let Some(items) = map(segment)?.get("items") {
+            let table = owners.get_or_insert_with(BTreeMap::new);
+            for item in items.as_array().ok_or(Error::Structure)? {
+                let key = item.as_str().ok_or(Error::Structure)?;
+                if key.is_empty() || table.insert(key, id.as_str()).is_some() {
+                    return Err(invalid(id, "Invalid or repeated piping item"));
+                }
+            }
+        }
+    }
+    Ok(owners)
+}
+
 /// The identity overlay references existing sockets and physical lines. Never
 /// infer replacement IDs after topology edits: a dangling binding rejects the edit.
-fn check_piping_identity(p: &Value, objects: &Value, identity: &Value) -> Result<()> {
+/// Return each terminal blind flange and its sole permitted connection.
+fn check_piping_identity<'a>(
+    p: &'a Value,
+    objects: &Value,
+    identity: &'a Value,
+) -> Result<BTreeMap<&'a str, BlindJoint<'a>>> {
+    let mut flanges = BTreeMap::new();
     let nodes = map(field(identity, "nodes")?)?;
     let segments = map(field(identity, "segments")?)?;
     if map(identity)?.len() != 2 {
@@ -224,12 +269,14 @@ fn check_piping_identity(p: &Value, objects: &Value, identity: &Value) -> Result
 
     let lines = field(p, "lines")?;
     let mut assigned = BTreeSet::new();
+    let owners = item_owners(segments)?;
+    let mut contained = BTreeSet::new();
     for (id, segment) in segments {
         let stream = text(segment, "stream")?;
         let members = field(segment, "lines")?
             .as_array()
             .ok_or(Error::Structure)?;
-        let expected = match map(segment)?.get("sourceCount") {
+        let mut expected = match map(segment)?.get("sourceCount") {
             None => 2,
             Some(Value::Int(count))
                 if *count >= members.len() as i64 && *count <= i32::MAX as i64 =>
@@ -238,11 +285,48 @@ fn check_piping_identity(p: &Value, objects: &Value, identity: &Value) -> Result
             }
             _ => return Err(invalid(id, "Invalid source connection count")),
         };
+        expected += usize::from(map(segment)?.contains_key("items"));
         let properties = map(segment)?.get("properties");
         if let Some(props) = properties {
             check_piping_properties(id, props, true)?;
         }
-        if map(segment)?.len() != expected + usize::from(properties.is_some())
+        let mut direct = BTreeSet::new();
+        if let Some(list) = map(segment)?.get("direct") {
+            for entry in list.as_array().ok_or(Error::Structure)? {
+                if !direct.insert(entry.as_str().ok_or(Error::Structure)?) {
+                    return Err(invalid(id, "Repeated direct connection"));
+                }
+            }
+            if direct.is_empty() {
+                return Err(invalid(id, "Empty direct connection list"));
+            }
+        }
+        // A source document may name another socket on the same component.
+        // Preserve its endpoint reference independently of the physical port.
+        for (key, member, side) in [
+            ("sourceNode", members.first(), "start"),
+            ("targetNode", members.last(), "end"),
+        ] {
+            if let Some(reference) = map(segment)?.get(key) {
+                let node = reference
+                    .as_str()
+                    .and_then(|uid| nodes.get(uid))
+                    .ok_or_else(|| invalid(id, "Unknown piping endpoint node"))?;
+                let line = field(
+                    lines,
+                    member.and_then(Value::as_str).ok_or(Error::Structure)?,
+                )?;
+                if text(node, "object")? != text(line, side)? {
+                    return Err(invalid(
+                        id,
+                        "Piping endpoint node belongs to another object",
+                    ));
+                }
+                expected += 1;
+            }
+        }
+        if map(segment)?.len()
+            != expected + usize::from(properties.is_some()) + usize::from(!direct.is_empty())
             || stream.is_empty()
             || stream == "mount"
             || !map(field(p, "streams")?)?.contains_key(stream)
@@ -269,9 +353,56 @@ fn check_piping_identity(p: &Value, objects: &Value, identity: &Value) -> Result
             {
                 return Err(invalid(id, "Invalid or repeated piping segment member"));
             }
+            if let Some(owners) = &owners {
+                for endpoint in [text(line, "start")?, text(line, "end")?] {
+                    let d = part(objects, endpoint)?;
+                    let group = text(d, "group")?;
+                    if matches!(group, "valve" | "fitting" | "junction")
+                        || (group == "boundary"
+                            && map(d)?.get("resolution").and_then(Value::as_str)
+                                != Some("unresolved"))
+                    {
+                        let owner = owners
+                            .get(endpoint)
+                            .ok_or_else(|| invalid(endpoint, "Missing piping item owner"))?;
+                        if *owner == id {
+                            contained.insert(endpoint);
+                        }
+                    }
+                }
+            }
+            if direct.remove(key) {
+                let target = text(line, "end")?;
+                let route = field(line, "route")?;
+                let joint = BlindJoint {
+                    line: key,
+                    valve: text(line, "start")?,
+                    start: Point::pair(field(route, "start")?)?,
+                    end: Point::pair(field(route, "end")?)?,
+                };
+                if text(part(objects, joint.valve)?, "group")? != "valve"
+                    || text(field(objects, target)?, "kind")? != "blind_flange"
+                    || text(line, "targetPort")? != "in"
+                    || !field(route, "via")?.as_array().is_some_and(Vec::is_empty)
+                    || flanges.insert(target, joint).is_some()
+                {
+                    return Err(invalid(key, "Invalid direct blind flange connection"));
+                }
+            }
+        }
+        if !direct.is_empty() {
+            return Err(invalid(id, "Direct connection outside segment"));
         }
     }
-    Ok(())
+    if let Some(owners) = owners {
+        if let Some(item) = owners.keys().find(|item| !contained.contains(**item)) {
+            return Err(invalid(
+                item,
+                "Item is not an inline endpoint of its owner segment",
+            ));
+        }
+    }
+    Ok(flanges)
 }
 
 fn leader(row: &Value) -> Result<Option<Point>> {
@@ -396,8 +527,15 @@ impl<'a> Graph<'a> {
             return Err(invalid("sheets", "Expected single sheet D01"));
         }
         let sheet = field(sheets, "D01")?;
-        if let Some(identity) = map(p)?.get("pipingIdentity") {
-            check_piping_identity(p, objects, identity)?;
+        let flanges = match map(p)?.get("pipingIdentity") {
+            Some(identity) => check_piping_identity(p, objects, identity)?,
+            None => BTreeMap::new(),
+        };
+        for (id, joint) in &flanges {
+            joint.check(
+                Point::read(field(sheet, joint.valve)?)?,
+                Point::read(field(sheet, id)?)?,
+            )?;
         }
         let registry = map(p)?.get("controlLoops").map(map).transpose()?;
         if let Some(loops) = registry {
@@ -562,6 +700,12 @@ impl<'a> Graph<'a> {
                     vacant.insert((k.as_str(), port.as_str()));
                 }
             }
+            if kind == "blind_flange" && (group != "fitting" || !flanges.contains_key(k.as_str())) {
+                return Err(invalid(
+                    k,
+                    "Blind flange requires a direct fitting connection",
+                ));
+            }
             if VALVES.contains(&kind) != (group == "valve")
                 || (group == "nozzle" && kind != "nozzle")
                 || (kind == "nozzle" && !matches!(group, "nozzle" | "fitting"))
@@ -611,6 +755,11 @@ impl<'a> Graph<'a> {
             let stream = stream.as_str().ok_or(Error::Structure)?;
             let a = text(line, "start")?;
             let b = text(line, "end")?;
+            if !flanges.is_empty()
+                && (flanges.contains_key(a) || flanges.get(b).is_some_and(|joint| joint.line != k))
+            {
+                return Err(invalid(k, "Blind flange has an extra connection"));
+            }
             if stream == "mount" {
                 if !mounts
                     .remove(k)
@@ -710,6 +859,7 @@ impl<'a> Graph<'a> {
             return Err(invalid(k, "Missing nozzle attachment"));
         }
         Ok(Self {
+            flanges,
             sheet,
             large_offsets,
             actuators,
@@ -977,6 +1127,13 @@ fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
     for (&id, &(owner, offset)) in &graph.actuators {
         owned.entry(ObjectId(owner)).or_default().push((id, offset));
     }
+    let mut by_valve = BTreeMap::<_, Vec<_>>::new();
+    for (&flange, joint) in &graph.flanges {
+        by_valve
+            .entry(joint.valve)
+            .or_default()
+            .push((flange, joint));
+    }
     let mut updates = BTreeMap::new();
     let mut sockets = BTreeSet::new();
     for cmd in commands {
@@ -985,6 +1142,7 @@ fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
         if !map(graph.sheet)?.contains_key(k)
             || graph.nozzles.contains_key(&id)
             || graph.actuators.contains_key(k)
+            || graph.flanges.contains_key(k)
             || streams.contains_key(k)
             || k == "mount"
         {
@@ -998,6 +1156,15 @@ fn move_batch(p: &mut Value, commands: &[Value]) -> Result<()> {
             }
         }
         updates.insert(k.to_owned(), pos);
+        if let Some(joints) = by_valve.get(k) {
+            for &(child, joint) in joints {
+                // Keep the same operation order as the route endpoint calculation.
+                let point = pos.plus(joint.start).plus(joint.end.scaled(-1.));
+                check_position(child, point)?;
+                joint.check(pos, point)?;
+                updates.insert(child.to_owned(), point);
+            }
+        }
         if let Some(children) = owned.get(&id) {
             sockets.clear();
             for &(child, offset) in children {

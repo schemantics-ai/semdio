@@ -274,6 +274,20 @@ class PipingParity(unittest.TestCase):
         segments["spare"] = segments.pop("S")
         self.compare(d, valid=False)
 
+    def test_segment_boundary(self):
+        d = model()
+        segment = d.plant["pipingIdentity"]["segments"]["S"]
+        segment.update(sourceNode="N.out", targetNode="spare")
+        self.compare(d, MOVE)
+        for name, value in [
+            ("targetNode", "N-in"),
+            ("sourceNode", "unknown"),
+            ("targetNode", None),
+        ]:
+            bad = deepcopy(d.plant)
+            bad["pipingIdentity"]["segments"]["S"][name] = value
+            self.compare(Drawing(bad), valid=False)
+
     def test_source_count(self):
         for count in (2, 3, 2**31 - 1, 0, 1, 2**31, False, None, 2.0, "2"):
             with self.subTest(count=count):

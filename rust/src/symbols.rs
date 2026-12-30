@@ -12,10 +12,16 @@ pub struct Symbol {
 }
 
 static INDEX: LazyLock<HashMap<&'static str, Symbol>> = LazyLock::new(|| {
-    const ACTUATOR: (&str, &str, &[&str]) = ("actuator", "instrument", &["in", "out"]);
+    const EXTRA: &[(&str, &str, &[&str])] = &[
+        ("actuator", "instrument", &["in", "out"]),
+        ("reciprocating_pump", "pump", &["in", "out"]),
+        ("swing_check_valve", "valve", &["in", "out"]),
+        ("spring_loaded_globe_safety_valve", "valve", &["in", "out"]),
+        ("blind_flange", "inline", &["in", "out"]),
+    ];
     SYMBOLS
         .iter()
-        .chain([&ACTUATOR])
+        .chain(EXTRA)
         .map(|(kind, family, ports)| (*kind, Symbol { family, ports }))
         .collect()
 });
