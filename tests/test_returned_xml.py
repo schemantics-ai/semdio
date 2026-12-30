@@ -52,6 +52,27 @@ class ReturnedXML(unittest.TestCase):
         self.assertIn(b">N4<", out)
         self.assertEqual(retag_many_xml(out, [(k, b, a) for k, a, b in edits]), raw)
 
+    def test_mixed_owner_order_cannot_hide_a_bound_label(self):
+        valve = piping("OperatedValve", "PipingComponentName", "V1")
+        edits = [("p", "P10", "P20"), ("v", "V1", "V2")]
+        for name, tag in [("ValveLabel", "V1"), ("EquipmentTagNameLabel", "P10")]:
+            for owner in ("#p #v", "#v #p"):
+                body = label(name, owner, data("Text", tag))
+                split = body.replace(
+                    owner,
+                    '" /><References property="Represents" objects="'.join(
+                        owner.split()
+                    ),
+                )
+                for group_xml in (body, split):
+                    raw = dexpi(valve + group_xml)
+                    for batch in (edits, edits[::-1]):
+                        with (
+                            self.subTest(name=name, owner=owner, batch=batch),
+                            self.assertRaisesRegex(ValueError, "Ambiguous label owner"),
+                        ):
+                            retag_many_xml(raw, batch)
+
     def test_uncertain_labels(self):
         for kind, fields in [
             ("EquipmentTagNameLabel", [data("Text", "P10")] * 2),

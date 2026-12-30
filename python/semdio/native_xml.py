@@ -487,11 +487,16 @@ def retag_many_xml(raw, edits):
             fields[key] = _PIPING_NAMES[kind]
         else:
             raise ValueError("Expected a process equipment ID or supported piping ID")
+    # A tag can be displayed even when its owner has no addressable ID.
+    # Reserve every declared value, including conflicting duplicate fields.
+    reserved = set(fields.values())
     occupied = {
-        (field, obj.findtext(f"Data[@property='{field}']/String"))
-        for field in set(fields.values())
-        for key, obj in objects.items()
-        if key not in targets
+        (data.get("property"), value.text)
+        for obj in root.iter("Object")
+        if obj.get("id") not in targets
+        for data in obj.findall("Data")
+        if data.get("property") in reserved
+        for value in data.findall("String")
     }
     changes = {}
     for object_id, (expected, replacement) in targets.items():
@@ -516,27 +521,26 @@ def retag_many_xml(raw, edits):
             )
             changes[parts[1]] = _sequence(prefix, number, suffix, expected, replacement)
 
-    def target(refs):
-        return next(
-            (
-                token[1:]
-                for ref in refs
-                for token in ref.get("objects", "").split()
-                if token.startswith("#") and token[1:] in targets
-            ),
-            None,
+    def referenced_targets(refs):
+        return (
+            token[1:]
+            for ref in refs
+            for token in ref.get("objects", "").split()
+            if token.startswith("#") and token[1:] in targets
         )
 
-    # Some writers bind literal equipment labels through the enclosing group.
+    # A group may refer to several kinds of equipment. Looking at only the
+    # first edited ID can silently skip a valve label after an equipment ID.
     for group in root.findall(".//Object[@type='Core/Diagram.RepresentationGroup']"):
         refs = group.findall("References[@property='Represents']")
-        object_id = target(refs)
-        if object_id is None:
+        owners = {fields[key]: key for key in referenced_targets(refs)}
+        if not owners:
             continue
-        expected, replacement = targets[object_id]
         for label in group.findall("Components/Object"):
-            if _LABEL_FIELDS.get(label.get("type")) != fields[object_id]:
+            object_id = owners.get(_LABEL_FIELDS.get(label.get("type")))
+            if object_id is None:
                 continue
+            expected, replacement = targets[object_id]
             if len(refs) != 1 or refs[0].get("objects") != "#" + object_id:
                 raise ValueError("Ambiguous label owner")
             for current in _literal_label(label, expected, replacement):
@@ -548,7 +552,7 @@ def retag_many_xml(raw, edits):
         )
         for fragment in fragments:
             refs = fragment.findall("References[@property='Object']")
-            object_id = target(refs)
+            object_id = next(referenced_targets(refs), None)
             if object_id is None:
                 continue
             expected, replacement = targets[object_id]
@@ -574,7 +578,7 @@ def retag_many_xml(raw, edits):
             ref not in matched
             and ref.findtext("Data[@property='AttributeName']/String")
             in ("TagName", "TagNameSequenceNumber", "PipingComponentName", "LineNumber")
-            and target(ref.findall("References[@property='Object']")) is not None
+            and any(referenced_targets(ref.findall("References[@property='Object']")))
         ):
             raise ValueError("Unsupported label template")
     if any(node not in spans for node in changes):

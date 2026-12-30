@@ -57,8 +57,12 @@ A stale value, a repeated target ID, a conflicting final name or an
 unsupported binding raises `ValueError` before any output bytes are
 returned. The caller controls file writes. Name checks follow the same
 scope as single edits. Proteus checks the element type, while DEXPI
-checks each edited field name across indexed objects. Existing unrelated duplicates
-remain untouched. Sequence-only restrictions and unbound label limits
+checks each edited field name across objects. Objects without IDs still
+reserve their tags. Proteus checks both the displayed TagName attribute
+and supported generic assignments. A DEXPI group with several owners
+cannot identify which owner supplies a matching typed label. Semdio
+rejects that edit regardless of reference order. Existing unrelated
+duplicates remain untouched. Sequence-only restrictions and unbound label limits
 still apply. See the [batch checks and timings](agent-batch-tags.md).
 
 ## Support boundaries

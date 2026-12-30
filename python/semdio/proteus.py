@@ -209,11 +209,19 @@ def retag(raw, root, offsets, targets):
     audit = _inspect(root, index=index, collect_references=False)
     if any(i["reason"] != "unresolved" for i in audit["issues"]):
         raise ValueError("Invalid Proteus references or numbers")
-    occupied = {
-        (obj.tag, audit["objects"][key]["tag"])
-        for key, obj in objects.items()
-        if key not in targets
-    }
+    # A conflicting assignment must not hide a visible TagName, and
+    # objects without IDs still occupy their tags.
+    occupied = set()
+    for obj in root.iter():
+        if obj.tag not in roles or obj.get("ID") in targets:
+            continue
+        occupied.add((obj.tag, obj.get("TagName")))
+        for attr in obj.findall("GenericAttributes/GenericAttribute"):
+            if attr.get("Name", "").removesuffix("AssignmentClass") in (
+                "TagName",
+                roles[obj.tag],
+            ):
+                occupied.add((obj.tag, attr.get("Value")))
     changes = {}
 
     def patch(el, attr, old, new):

@@ -57,6 +57,44 @@ class RetagMany(unittest.TestCase):
             self.assertEqual(expected.count(b"P103"), 2)
             self.assertEqual(expected.count(b"P5"), 2)
 
+    def test_reserve_tags_without_an_id_and_secondary_names(self):
+        for raw in sheets():
+            if raw.startswith(b"<PlantModel"):
+                extra = [
+                    b'<Equipment TagName="P30"/>',
+                    (
+                        b'<Equipment ID="s" TagName="P30"><GenericAttributes>'
+                        b'<GenericAttribute Name="TagNameAssignmentClass" Value="P40"/>'
+                        b"</GenericAttributes></Equipment>"
+                    ),
+                ]
+            else:
+                tag = b'<Data property="TagName"><String>P30</String></Data>'
+                extra = [
+                    b'<Object type="Plant/ProcessEquipment.Pump">' + tag + b"</Object>",
+                    b'<Object id="s" type="Plant/ProcessEquipment.Pump">'
+                    + tag.replace(b"P30", b"P40")
+                    + tag
+                    + b"</Object>",
+                ]
+            for unit in extra:
+                page = raw.replace(b"<!--", unit + b"<!--")
+                with (
+                    self.subTest(unit=unit, version=page[:60]),
+                    self.assertRaisesRegex(ValueError, "Duplicate tag"),
+                ):
+                    retag_many_xml(page, [("q", "P20", "P50"), ("p", "P10", "P30")])
+
+    def test_unrelated_attribute_does_not_reserve_a_tag(self):
+        page = proteus("""
+        <Equipment ID="p" TagName="P10"/>
+        <Equipment TagName="P20"><GenericAttributes>
+          <GenericAttribute Name="Description" Value="P30"/>
+        </GenericAttributes></Equipment>""")
+        self.assertEqual(
+            retag_xml(page, "p", "P10", "P30"), page.replace(b"P10", b"P30")
+        )
+
     def test_reject_batch(self):
         first = ("p", "P10", "P111")
         for raw in sheets():
