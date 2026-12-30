@@ -63,7 +63,7 @@ def check(page, folder):
         )
     ) == {"isoA", "pumpA", "outA", "inA", "runA0", "runA1", "runA2", "runA3"}
     page.screenshot(path=folder / "trace.png")
-    page.locator('[data-id="ctlA"] circle').click()
+    page.locator('[data-id="ctlA"]').click()
     page.get_by_text("Signal", exact=True).click()
     assert {r["id"] for r in page.evaluate('semdio.trace("ctlA","signal")')} == {
         "ctlA",

@@ -19,10 +19,21 @@ def points(vertices):
     return " ".join(pair(p) for p in vertices)
 
 
+# DXF TEXT specifies the cap height. SVG font-size specifies the em square.
+# Both Arial Unicode MS and Arial use 1466 design units for H in a 2048 em.
+FONT_FAMILY = "Arial Unicode MS,Arial,sans-serif"
+
+
 def text(group, at, value, height, angle=0, width=1, *, center=False):
-    attrs = {"fill": "currentColor", "stroke": "none", "font-size": number(height)}
+    attrs = {
+        "fill": "currentColor",
+        "stroke": "none",
+        "font-size": number(height * 2048 / 1466),
+        "data-cap-height": number(height),
+    }
     if center:
-        attrs.update({"text-anchor": "middle", "dominant-baseline": "central"})
+        # The local baseline is half a cap below the insertion point, before rotation.
+        attrs.update({"text-anchor": "middle", "y": number(height / 2)})
     transform = (
         f"translate({pair(at)}) rotate({number(angle)}) scale({number(width)} 1)"
     )
@@ -112,7 +123,7 @@ def render_scene(scene, view_box, *, stroke=0.25):
             "stroke": "currentColor",
             "stroke-width": number(stroke),
             "fill": "none",
-            "font-family": "sans-serif",
+            "font-family": FONT_FAMILY,
         },
     )
     for uid, obj in scene["objects"].items():

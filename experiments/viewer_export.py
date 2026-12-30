@@ -59,6 +59,7 @@ def package(scene, view_box, *, stroke=0.5):
     ]
     return {
         "viewBox": root.get("viewBox"),
+        "fontFamily": root.get("font-family"),
         "stroke": stroke,
         "groups": groups,
         "objects": objects,

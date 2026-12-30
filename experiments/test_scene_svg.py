@@ -64,9 +64,13 @@ class SceneSVG(unittest.TestCase):
             self.assertGreaterEqual(score, 0.99)
             self.assertLess(f1(actual, reference(not revised)[0]), 0.99)
             texts = ET.fromstring(svg).findall(".//{*}text")
+            for t in texts:
+                height = float(t.get("data-cap-height"))
+                self.assertAlmostEqual(float(t.get("font-size")) * 1466 / 2048, height)
+                self.assertEqual(float(t.get("y")), height / 2)
             self.assertCountEqual(
                 [
-                    (t.text, t.get("transform"), float(t.get("font-size")))
+                    (t.text, t.get("transform"), float(t.get("data-cap-height")))
                     for t in texts
                 ],
                 [

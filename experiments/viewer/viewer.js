@@ -9,7 +9,7 @@ function build([tag, attrs, value, children]) {
   const node = document.createElementNS(NS, tag);
   for (const [name, v] of Object.entries(attrs)) {
     if (
-      !/^(data-[a-z-]+|points|d|cx|cy|r|transform|font-size|text-anchor|dominant-baseline|stroke-width|stroke-dasharray|stroke|fill)$/.test(
+      !/^(data-[a-z-]+|points|d|y|cx|cy|r|transform|font-size|text-anchor|dominant-baseline|stroke-width|stroke-dasharray|stroke|fill)$/.test(
         name,
       ) ||
       (["stroke", "fill"].includes(name) &&
@@ -202,6 +202,7 @@ function apply(snapshot, rebuild = false) {
   if (snapshot.viewBox !== current?.viewBox)
     sheet.setAttribute("viewBox", snapshot.viewBox);
   sheet.setAttribute("stroke-width", snapshot.stroke);
+  sheet.setAttribute("font-family", snapshot.fontFamily);
   previous = next;
   records = index;
   edges = graph;
