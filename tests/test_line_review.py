@@ -39,6 +39,7 @@ class LineReview(unittest.TestCase):
             {
                 "edits": [("a", "PB", "33")],
                 "unchecked_systems": ["a", "b"],
+                "interior_nodes_compared": False,
                 "missing_text": {"D-33-PB000": 1, "D-PB-PB000": 1},
                 "extra_text": {"P10": 1},
                 "missing_line_bindings": [{"system": "a", "label": "D-33-PB000"}],
@@ -89,21 +90,15 @@ class LineReview(unittest.TestCase):
 
 
 def networks():
-    source = (
-        example()
-        .replace(
-            b"</PipingNetworkSystem>",
-            b"""<PipingNetworkSegment ID="run">
+    source = example().replace(
+        b"</PipingNetworkSystem>",
+        b"""<PipingNetworkSegment ID="run">
         <Connection FromID="valve" FromNode="1"/>
-        </PipingNetworkSegment></PipingNetworkSystem>""",
-            1,
-        )
-        .replace(
-            b"</PlantModel>",
-            b"""<PipingComponent ID="valve"><ConnectionPoints>
-    <Node/><Node ID="in" Type="process"/><Node ID="out" Type="process"/>
-    </ConnectionPoints></PipingComponent></PlantModel>""",
-        )
+        <PipingComponent ID="valve" ComponentClass="OperatedValve"><ConnectionPoints>
+        <Node/><Node ID="in" Type="process"/><Node ID="out" Type="process"/>
+        </ConnectionPoints></PipingComponent>
+        <CenterLine/></PipingNetworkSegment></PipingNetworkSystem>""",
+        1,
     )
     converted = returned().replace(
         b'<Object id="v" type="Plant/Piping.PipingNetworkSystem">',
@@ -111,6 +106,10 @@ def networks():
         <Components property="Segments"><Object id="run" type="Plant/Piping.PipingNetworkSegment">
         <References property="SourceItem" objects="#valve"/>
         <References property="SourceNode" objects="#in"/>
+        <Components property="Connections"><Object id="edge" type="Plant/Piping.Pipe">
+        <References property="SourceItem" objects="#valve"/>
+        <References property="SourceNode" objects="#out"/>
+        </Object></Components>
         <Components property="Items"><Object id="valve" type="Plant/Piping.OperatedValve">
         <Components property="Nodes"><Object type="Plant/Piping.PipingNode" id="in"/>
         <Object type="Plant/Piping.PipingNode" id="out"/></Components></Object></Components>
@@ -168,3 +167,90 @@ class BoundaryCheck(unittest.TestCase):
         ]:
             with self.subTest(new=new), self.assertRaises(ValueError):
                 review_line_numbers(raw.replace(old, new), doc, id_map=IDS)
+
+
+class InteriorCheck(unittest.TestCase):
+    def test_baseline_tracks_port_not_generated_edge_id(self):
+        source, doc = networks()
+        baseline = doc.replace(b">33<", b">PB<").replace(
+            b'id="edge"', b'id="generated"'
+        )
+        self.assertTrue(
+            review_line_numbers(source, doc, id_map=IDS, baseline=baseline)[
+                "interior_nodes_compared"
+            ]
+        )
+        rerouted = doc.replace(b'objects="#out"', b'objects="#in"')
+        self.assertFalse(
+            review_line_numbers(source, rerouted, id_map=IDS)["interior_nodes_compared"]
+        )
+        with self.assertRaisesRegex(ValueError, "Interior node"):
+            review_line_numbers(source, rerouted, id_map=IDS, baseline=baseline)
+        for invalid in (source, doc, baseline.replace(b'id="w"', b'id="wrong"')):
+            with self.assertRaises(ValueError):
+                review_line_numbers(source, doc, id_map=IDS, baseline=invalid)
+
+    def test_changed_path_or_component_rejected(self):
+        source, doc = networks()
+        for old, new in [
+            (b"Plant/Piping.OperatedValve", b"Plant/Piping.BallValve"),
+            (b'property="Connections"', b'property="Removed"'),
+            (
+                b'type="Plant/Piping.Pipe"',
+                b'type="Plant/Piping.DirectPipingConnection"',
+            ),
+            (b'<References property="SourceNode" objects="#out"/>', b""),
+            (b'objects="#out"', b'objects="external"'),
+            (
+                b'property="Connections">',
+                b'property="Connections"><Object type="Plant/Piping.Pipe"><References property="SourceItem" objects="#valve"/><References property="SourceNode" objects="#out"/></Object>',
+            ),
+        ]:
+            with self.subTest(new=new), self.assertRaises(ValueError):
+                review_line_numbers(source, doc.replace(old, new), id_map=IDS)
+        with self.assertRaisesRegex(ValueError, "consecutive"):
+            review_line_numbers(
+                source.replace(b"<CenterLine/>", b"<CenterLine/><CenterLine/>"),
+                doc,
+                id_map=IDS,
+            )
+        direct = doc.replace(
+            b'type="Plant/Piping.Pipe"', b'type="Plant/Piping.DirectPipingConnection"'
+        )
+        self.assertTrue(
+            review_line_numbers(
+                source.replace(b"<CenterLine/>", b""), direct, id_map=IDS
+            )["edits"]
+        )
+
+    def test_component_can_be_the_declared_end(self):
+        raw, doc = networks()
+        raw = raw.replace(b'FromID="valve" FromNode="1"', b'ToID="valve" ToNode="1"')
+        raw = raw.replace(b"<CenterLine/>", b"").replace(
+            b"<PipingComponent ", b"<CenterLine/><PipingComponent "
+        )
+        doc = doc.replace(b'property="Source', b'property="Target')
+        self.assertEqual(
+            review_line_numbers(raw, doc, id_map=IDS)["edits"], [("a", "PB", "33")]
+        )
+        with self.assertRaisesRegex(ValueError, "Segment outside"):
+            review_line_numbers(
+                raw.replace(
+                    b"<PipingNetworkSegment ", b"<Wrapper><PipingNetworkSegment "
+                ).replace(
+                    b"</PipingNetworkSegment>", b"</PipingNetworkSegment></Wrapper>"
+                ),
+                doc,
+                id_map=IDS,
+            )
+        with self.assertRaisesRegex(ValueError, "Expected Proteus"):
+            review_line_numbers(doc, doc, id_map=IDS)
+        with self.assertRaisesRegex(ValueError, "Baseline systems"):
+            review_line_numbers(
+                raw,
+                doc,
+                id_map=IDS,
+                baseline=doc.replace(b'id="w"', b'id="wrong"').replace(
+                    b'#w"', b'#wrong"'
+                ),
+            )

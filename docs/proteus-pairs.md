@@ -170,6 +170,8 @@ from semdio.line_review import review_line_numbers
 from semdio.native_xml import retag_many_xml
 
 original = Path("out/pairs/C03V04-VER.EX02.xml").read_bytes()
+# Keep the untouched DEXPI export of this same source separately.
+baseline = Path("before-edit.xml").read_bytes()
 returned = Path("returned.xml").read_bytes()
 mapping = {
     "PipingNetworkSystem-1": "PipingNetworkSystem_1",
@@ -183,13 +185,16 @@ contacts = {
     "FlowOutPipeOffPageConnector-1": [1],
 }
 keys = [f"PipingNetworkSegment-{i}" for i in range(1, 6)] + list(contacts)
+keys += ["BlindFlange-1", "Flange-1", "Flange-3", "RestrictionOrifice-1"]
 keys += [f"{obj}-Node-{n}" for obj, slots in contacts.items() for n in slots]
 aliases = {k: k.replace("-", "_") for k in keys}
-report = review_line_numbers(original, returned, id_map=mapping, boundary_ids=aliases)
+report = review_line_numbers(original, returned, id_map=mapping, boundary_ids=aliases,
+                             baseline=baseline)
 print(report)
 # Example approval for one specific change. Leave all other updates pending.
 approved = [("PipingNetworkSystem-1", "13L37014A", "93L37014A")]
-if not report["unchecked_systems"] and all(edit in report["edits"] for edit in approved):
+if (report["interior_nodes_compared"] and not report["unchecked_systems"]
+        and all(edit in report["edits"] for edit in approved)):
     revision = retag_many_xml(original, approved)
 ```
 
@@ -203,7 +208,17 @@ unsupported source edits raise an error. The review checks segment membership an
 and process node IDs. The origin at Proteus node index zero is never a
 process contact. An open end must remain open. IDs must match exactly
 unless a reviewed alias is supplied in `boundary_ids`. Older callers
-with rewritten segment or contact IDs must now provide those aliases.
+with rewritten segment, inline component or contact IDs must provide those aliases.
+
+For these drawings the ordered Proteus components and centerlines distinguish
+pipe runs from direct joins. The review checks component classes, directed
+connections and the presence and ownership of each process node. A node
+cannot serve two connections. Proteus does not always specify which port
+on an inline component faces upstream. Supply a trusted, unedited DEXPI
+export as `baseline` to compare those port assignments. Generated connection
+IDs and serialization order can change. Without this file a swap between
+valid ports on the same component can pass and `interior_nodes_compared`
+is false. The comparison cannot detect a port error shared by both exports.
 
 Systems with no segments in either document appear in `unchecked_systems`.
 Review these identities separately before approving any proposed edits.
@@ -213,7 +228,11 @@ pipe routing, changed properties or the correctness of the original design.
 At `e2c1dd5`, swapping any two system IDs on the same sheet produced
 incorrect proposals in all 64 trials. The updated probe rejected all
 64 swaps and each of 69 independent node-reference deletions across
-37 segments. The five open ends remained open. No valid proposal was lost.
+37 segments. Further trials rejected 41 changed component classes, 51
+changes between pipe runs and direct joins, and 97 deleted interior node
+references. Comparing against the initial export caught 42 port swaps.
+All 364 single faults were rejected. The five open ends remained open.
+No valid proposal was lost.
 
 The probe independently checked 289 graph records after ID remapping and
 again after replay on the source. Applying all 15 proposals to the original

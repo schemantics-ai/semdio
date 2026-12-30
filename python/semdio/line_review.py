@@ -5,6 +5,67 @@ from collections import Counter
 from .native_xml import _audit, _field, _index, _parse, _profile, retag_many_xml
 
 
+def _path(segment, link, mapped):
+    """Read an ordered Proteus segment. Adjacent items are direct joints."""
+    items = {}
+    edges = Counter()
+    previous = link.get("FromID")
+    pipe = False
+
+    def connect(next_id):
+        kind = "Pipe" if pipe else "DirectPipingConnection"
+        source = "#" + mapped(previous) if previous else None
+        target = "#" + mapped(next_id) if next_id else None
+        edges["Plant/Piping." + kind, source, target] += 1
+
+    for element in segment:
+        if element.tag == "CenterLine":
+            if pipe:
+                raise ValueError("Ambiguous consecutive centerlines")
+            pipe = True
+        elif element.tag in ("PipingComponent", "PipeOffPageConnector"):
+            key = element.get("ID")
+            items[mapped(key)] = "Plant/Piping." + element.get("ComponentClass", "")
+            if previous != key or pipe:
+                connect(key)
+            previous, pipe = key, False
+    end = link.get("ToID")
+    if previous != end or pipe:
+        connect(end)
+    return items, edges
+
+
+def _interior(segment, target, link, mapped, occupied, contacts):
+    items, expected = _path(segment, link, mapped)
+    members = target.findall("Components[@property='Items']/Object")
+    if items != {obj.get("id"): obj.get("type") for obj in members}:
+        raise ValueError("Inline item membership or type changed")
+    actual = Counter()
+    for edge in target.findall("Components[@property='Connections']/Object"):
+        ends = []
+        for side in ("Source", "Target"):
+            item = edge.find(f"References[@property='{side}Item']")
+            pin = edge.find(f"References[@property='{side}Node']")
+            if item is None and pin is None:
+                ends.append((None, None))
+                continue
+            if (
+                item is None
+                or pin is None
+                or not pin.get("objects", "").startswith("#")
+                or pin.get("objects") in occupied
+            ):
+                raise ValueError("Missing or reused pipe contact")
+            # _audit has checked that a pin belongs to its single owner.
+            occupied.add(pin.get("objects"))
+            ends.append((item.get("objects"), pin.get("objects")))
+        a, b = ends
+        actual[edge.get("type"), a[0], b[0]] += 1
+        contacts[target.get("id"), edge.get("type"), a, b] += 1
+    if actual != expected:
+        raise ValueError("Interior pipe path or connection type changed")
+
+
 def _check_boundaries(systems, converted, objects, mapping, aliases):
     """Compare segment membership and directed contacts without using tag values."""
     identities = {v: k for k, v in mapping.items()}
@@ -16,6 +77,8 @@ def _check_boundaries(systems, converted, objects, mapping, aliases):
         return dest
 
     unchecked = []
+    contacts = Counter()
+    occupied = set()
     for key, system in systems.items():
         before = system.findall("PipingNetworkSegment")
         after = converted[mapping[key]].findall(
@@ -64,30 +127,49 @@ def _check_boundaries(systems, converted, objects, mapping, aliases):
                 ]
                 if actual != wanted:
                     raise ValueError(f"Segment contact changed for {key} at {side}")
-    return unchecked
+            _interior(segment, target, links[0], mapped, occupied, contacts)
+    return unchecked, contacts
 
 
-def review_line_numbers(source, returned, *, id_map, boundary_ids=None):
+def _external_systems(external):
+    if not _profile(external).startswith("DEXPI ") or _audit(
+        external, *_index(external, False), False
+    ):
+        raise ValueError("Invalid returned XML references or fields")
+    if set(
+        external.findall(".//Object[@type='Plant/Piping.PipingNetworkSegment']")
+    ) != set(
+        external.findall(
+            ".//Object[@type='Plant/Piping.PipingNetworkSystem']/Components[@property='Segments']/Object[@type='Plant/Piping.PipingNetworkSegment']"
+        )
+    ):
+        raise ValueError("Segment outside its system")
+    return {
+        obj.get("id"): obj
+        for obj in external.iter("Object")
+        if obj.get("type") == "Plant/Piping.PipingNetworkSystem"
+    }
+
+
+def review_line_numbers(source, returned, *, id_map, boundary_ids=None, baseline=None):
     """Propose number edits only. Never replace the source with the converted file.
 
     Supply a reviewed bijection of piping system IDs. The report compares
     displayed strings and explicit line bindings against a trial edit of the
     source. Segment, endpoint and process node IDs must match or have reviewed
-    aliases in boundary_ids. Interior routing and other changes are not merged.
+    aliases in boundary_ids. Pass an unedited DEXPI conversion as baseline
+    to verify interior node assignments across the external edit.
     """
     if not isinstance(id_map, dict) or not all(
         isinstance(v, str) for v in id_map.values()
     ):
         raise ValueError("Expected an ID dictionary")
     original = _parse(source)[0]
-    external = _parse(returned)[0]
-    if not _profile(original).startswith("Proteus ") or not _profile(
-        external
-    ).startswith("DEXPI "):
-        raise ValueError("Expected Proteus source and DEXPI return")
+    if not _profile(original).startswith("Proteus "):
+        raise ValueError("Expected Proteus source")
     objects, _ = _index(original, True)
-    if _audit(external, *_index(external, False), False):
-        raise ValueError("Invalid returned XML references or fields")
+    external = _parse(returned)[0]
+    converted = _external_systems(external)
     if boundary_ids is None:
         boundary_ids = {}
     if not isinstance(boundary_ids, dict) or not all(
@@ -95,11 +177,6 @@ def review_line_numbers(source, returned, *, id_map, boundary_ids=None):
     ):
         raise ValueError("Expected a boundary ID dictionary")
     systems = {obj.get("ID"): obj for obj in original.iter("PipingNetworkSystem")}
-    converted = {
-        obj.get("id"): obj
-        for obj in external.iter("Object")
-        if obj.get("type") == "Plant/Piping.PipingNetworkSystem"
-    }
     if (
         not systems
         or None in systems
@@ -114,15 +191,20 @@ def review_line_numbers(source, returned, *, id_map, boundary_ids=None):
     # as a system with no segment data.
     if set(original.iter("PipingNetworkSegment")) != set(
         original.findall(".//PipingNetworkSystem/PipingNetworkSegment")
-    ) or set(
-        external.findall(".//Object[@type='Plant/Piping.PipingNetworkSegment']")
-    ) != set(
-        external.findall(
-            ".//Object[@type='Plant/Piping.PipingNetworkSystem']/Components[@property='Segments']/Object[@type='Plant/Piping.PipingNetworkSegment']"
-        )
     ):
         raise ValueError("Segment outside its system")
-    unchecked = _check_boundaries(systems, converted, objects, id_map, boundary_ids)
+    unchecked, contacts = _check_boundaries(
+        systems, converted, objects, id_map, boundary_ids
+    )
+    if baseline is not None:
+        prior = _external_systems(_parse(baseline)[0])
+        if prior.keys() != converted.keys():
+            raise ValueError("Baseline systems differ")
+        _, original_contacts = _check_boundaries(
+            systems, prior, objects, id_map, boundary_ids
+        )
+        if original_contacts != contacts:
+            raise ValueError("Interior node assignment changed")
     edits = []
     for key, obj in systems.items():
         fields = obj.findall(
@@ -137,6 +219,10 @@ def review_line_numbers(source, returned, *, id_map, boundary_ids=None):
         ):
             raise ValueError(f"Missing or ambiguous line number on {key}")
         old = fields[0].get("Value")
+        if baseline is not None:
+            number = _field(prior[id_map[key]], "LineNumber")
+            if number is None or number.text != old:
+                raise ValueError("Baseline line number differs from source")
         if old != new.text:
             edits.append((key, old, new.text))
 
@@ -181,6 +267,7 @@ def review_line_numbers(source, returned, *, id_map, boundary_ids=None):
     return {
         "edits": edits,
         "unchecked_systems": unchecked,
+        "interior_nodes_compared": baseline is not None and bool(contacts),
         "missing_text": dict(expected - actual),
         "extra_text": dict(actual - expected),
         "missing_line_bindings": missing,

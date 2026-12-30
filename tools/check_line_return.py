@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from itertools import combinations
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -40,10 +40,12 @@ def reader_labels(model):
     return labels
 
 
-def check_mutations(raw, converted, mapping, aliases):
-    def reject(doc, proposed, reason):
+def check_mutations(raw, converted, mapping, aliases, control):
+    def reject(doc, proposed, reason, baseline=None):
         try:
-            review_line_numbers(raw, doc, id_map=proposed, boundary_ids=aliases)
+            review_line_numbers(
+                raw, doc, id_map=proposed, boundary_ids=aliases, baseline=baseline
+            )
         except ValueError as exc:
             if reason not in str(exc):
                 raise
@@ -58,8 +60,47 @@ def check_mutations(raw, converted, mapping, aliases):
         swaps += 1
     root = ET.fromstring(converted)
     segments = root.findall(".//Object[@type='Plant/Piping.PipingNetworkSegment']")
-    contacts = 0
+    contacts = types = pins = items = 0
+    by_owner = defaultdict(list)
     for segment in segments:
+        for member in segment.findall("Components[@property='Items']/Object"):
+            original = member.get("type")
+            member.set(
+                "type",
+                "Plant/Piping.BallValve"
+                if original != "Plant/Piping.BallValve"
+                else "Plant/Piping.OperatedValve",
+            )
+            reject(ET.tostring(root, encoding="utf-8"), mapping, "Inline item")
+            member.set("type", original)
+            items += 1
+        for edge in segment.findall("Components[@property='Connections']/Object"):
+            original = edge.get("type")
+            edge.set(
+                "type",
+                "Plant/Piping.Pipe"
+                if original.endswith("DirectPipingConnection")
+                else "Plant/Piping.DirectPipingConnection",
+            )
+            reject(ET.tostring(root, encoding="utf-8"), mapping, "Interior pipe path")
+            edge.set("type", original)
+            types += 1
+            for side in ("Source", "Target"):
+                pin = edge.find(f"References[@property='{side}Node']")
+                if pin is not None:
+                    owner = edge.find(f"References[@property='{side}Item']").get(
+                        "objects"
+                    )
+                    by_owner[owner].append(pin)
+                    pos = list(edge).index(pin)
+                    edge.remove(pin)
+                    reject(
+                        ET.tostring(root, encoding="utf-8"),
+                        mapping,
+                        "Missing or reused",
+                    )
+                    edge.insert(pos, pin)
+                    pins += 1
         for side in ("Source", "Target"):
             pin = segment.find(f"References[@property='{side}Node']")
             if pin is None:
@@ -71,7 +112,26 @@ def check_mutations(raw, converted, mapping, aliases):
             reject(ET.tostring(root, encoding="utf-8"), mapping, "Segment contact")
             segment.insert(pos, pin)
             contacts += 1
+    rewired = 0
+    for group in by_owner.values():
+        for a, b in combinations(group, 2):
+            x, y = a.get("objects"), b.get("objects")
+            a.set("objects", y)
+            b.set("objects", x)
+            reject(
+                ET.tostring(root, encoding="utf-8"),
+                mapping,
+                "Interior node assignment",
+                control,
+            )
+            a.set("objects", x)
+            b.set("objects", y)
+            rewired += 1
     return {
+        "swapped_contacts": rewired,
+        "changed_inline_types": items,
+        "changed_connection_types": types,
+        "dropped_interior_nodes": pins,
         "swaps_rejected": swaps,
         "segments": len(segments),
         "dropped_nodes_rejected": contacts,
@@ -140,8 +200,14 @@ def verify(folder, schema, i):
     compare(normalized, external_graph)
     if any(external_names[mapping[k]] != new for k, _, new in edits):
         raise ValueError("Incorrect external line number on reopen")
-    report = review_line_numbers(raw, converted, id_map=mapping, boundary_ids=aliases)
-    if report["unchecked_systems"] or sorted(report["edits"]) != sorted(edits):
+    report = review_line_numbers(
+        raw, converted, id_map=mapping, boundary_ids=aliases, baseline=control
+    )
+    if (
+        not report["interior_nodes_compared"]
+        or report["unchecked_systems"]
+        or sorted(report["edits"]) != sorted(edits)
+    ):
         raise ValueError("Line proposals differ")
     recovered = retag_many_xml(raw, report["edits"])
     if recovered != expected:
@@ -159,7 +225,7 @@ def verify(folder, schema, i):
         raise ValueError("Missing loss or recovered number")
     return {
         "file": name,
-        **check_mutations(raw, converted, mapping, aliases),
+        **check_mutations(raw, converted, mapping, aliases, control),
         "control_missing_bindings": len(initial["missing_line_bindings"]),
         "source": source_labels.total(),
         "imported": labels.total(),
