@@ -437,7 +437,9 @@ def _dexpi(plant, records, token):
             ):
                 connectors[key] = part["offPage"]
                 continue
-        if group in inline and p["kind"] in inline[group]:
+        if _instrumentation.flow_element(p) or (
+            group in inline and p["kind"] in inline[group]
+        ):
             if key not in used:
                 issues["isolated:" + group] += 1
         elif group == "nozzle":
@@ -596,16 +598,36 @@ def _dexpi(plant, records, token):
 
     def add_inline(seg, key):
         part = parts[key]
-        kind = connectors.get(key) or inline[part["drawing"]["group"]][part["kind"]]
+        if _instrumentation.flow_element(part):
+            kind = (
+                "VenturiTube" if part["kind"] == "venturi" else "FlowMeasuringElement"
+            )
+        else:
+            kind = connectors.get(key) or inline[part["drawing"]["group"]][part["kind"]]
         row = obj(seg, "Items", "Piping." + kind, uid(key))
         attribute = {
             "SpringLoadedGlobeSafetyValve": "PositionNumber",
             "BlindFlange": "PipingComponentNumber",
+            "FlowMeasuringElement": "PipingComponentNumber",
+            "VenturiTube": "PipingComponentNumber",
         }.get(kind, "PipingComponentName")
         tag = part["drawing"]["tag"]
         if key not in connectors and not tag.startswith("TMP-"):
             data(row, attribute, tag)
-        properties(row, {"properties": registry.get("components", {}).get(key, {})})
+        props = registry.get("components", {}).get(key, {})
+        if _instrumentation.flow_element(part):
+            if attribute in props and (
+                props[attribute] != tag or tag.startswith("TMP-")
+            ):
+                raise ValueError(
+                    f"DEXPI_UNSUPPORTED: conflicting component number {key}"
+                )
+            props = {
+                name: value
+                for name, value in props.items()
+                if name not in (attribute, "PipingClassCode")
+            }
+        properties(row, {"properties": props})
         objects[key] = row
 
     generated_nodes = []
@@ -852,6 +874,13 @@ def _standalone(plant, fmt):
                     "engineering data requires JSON"
                 )
     if fmt == "dexpi":
+        for uid, props in plant.get("engineering", {}).get("components", {}).items():
+            if "PipingClassCode" in props and _instrumentation.flow_element(
+                plant["objects"][uid]
+            ):
+                fields[
+                    _pointer("/engineering/components", uid) + "/PipingClassCode"
+                ] = "inline measuring element has no PipingClassCode"
         for uid, node in plant.get("pipingIdentity", {}).get("nodes", {}).items():
             owner = plant["objects"][node["object"]]["drawing"]
             if owner["group"] == "boundary" and owner.get("resolution") == "unresolved":
@@ -900,6 +929,14 @@ def _standalone(plant, fmt):
                     fields[path + "/kind"] = (
                         "ProcessInstrumentationFunction omits instrument subtype"
                     )
+            elif (
+                fmt == "dexpi"
+                and _instrumentation.flow_element(obj)
+                and obj["kind"] == "orifice"
+            ):
+                fields[path + "/kind"] = (
+                    "FlowMeasuringElement omits the physical subtype"
+                )
             elif obj["kind"] in ("vertical_vessel", "horizontal_vessel"):
                 fields[path + "/kind"] = "Vessel omits orientation"
             elif obj["kind"] == "control_valve":

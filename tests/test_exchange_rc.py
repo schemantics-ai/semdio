@@ -258,7 +258,7 @@ class Exchange(unittest.TestCase):
                     (row,) = csv.DictReader(f)
                     self.assertEqual(json.loads(row["loop_ids"]), ["L"])
                 with self.assertRaisesRegex(
-                    ValueError, "DEXPI_UNSUPPORTED: fitting:" + kind
+                    ValueError, "DEXPI_UNSUPPORTED: isolated:fitting"
                 ):
                     export_drawing(d, path / "xml", formats="dexpi")
                 self.assertFalse((path / "xml" / "drawing.dexpi.xml").exists())

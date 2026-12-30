@@ -4,10 +4,62 @@ A Semdio control loop has a stable ID, an optional tag and a set of members.
 The standalone DEXPI projection preserves instrument membership. Keep the
 Semdio JSON companion when a valve or other equipment belongs to the loop.
 
-Explicit FE orifices and venturis retain their loop IDs in Semdio JSON and
-the object and loop CSV files. The current DEXPI 2.0.1 exporter rejects these
-fittings with `DEXPI_UNSUPPORTED` before writing XML. A companion cannot
-enable an unsupported export.
+## A physical flow element and a loop
+
+A pipe can pass through a flow element. The loop can refer to a process
+function that senses at that element. Model the function and the sensing
+link only when the source records them. This small example uses a venturi
+with two pipe connections and an explicit indicator.
+
+```python
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from semdio import Drawing
+from semdio.exchange import export_drawing, open_drawing
+
+d = Drawing.create("Flow example")
+for uid, x, side in (("a", 100, 1), ("b", 500, -1)):
+    d.add(uid, f"T-{x}", "tank", x, 100, "equipment", width=80, height=100)
+    d.nozzle("n" + uid, uid, "N1", [40 * side, 0], side < 0)
+
+d.add("fe", "FE-12", "venturi", 300, 100, "fitting", function="FE")
+d.connect("feed", "na", "fe", "s", "Feed")
+d.connect("out", "fe", "nb", "s", "Feed")
+d.add("fi", "12", "process_function", 300, 40, "instrument")
+d = d.transaction([
+    {"op": "define_loop", "id": "loop", "value": "F-12"},
+    {"op": "set_loops", "id": "fi", "value": ["loop"]},
+])
+d = d.with_instrumentation(
+    functions={"fi": {"location": "Field", "category": "F", "functions": "I"}},
+    generators={"g": {"function": "fi", "number": "G-12", "sensing": "fe"}},
+    signals={"measure": {"source": "g", "target": "fi"}},
+)
+with TemporaryDirectory() as folder:
+    result = export_drawing(d, folder, formats=["dexpi", "csv", "loops"])
+    print(result["losses"]["dexpi"])
+    reopened = open_drawing(Path(folder) / "drawing.dexpi.xml")
+    assert reopened.control_paths()[0]["inputs"][0]["sensing"] == "fe"
+    assert reopened.loop_records()[0]["members"] == ["fi"]
+```
+
+The example reopens the XML with its matching JSON. For a standalone test,
+[check_reader.py](../tools/check_reader.py) reads and edits the XML with
+pyDEXPI, then checks the pipe sockets, sensing reference and loop again.
+
+| Explicit input | Standalone DEXPI 2.0.1 output |
+| --- | --- |
+| Connected venturi with FE function | [VenturiTube](https://dexpi.org/wp-content/uploads/2026/09/DEXPI_Specification_2.0.1.pdf#page=413) |
+| Connected orifice with FE function | [FlowMeasuringElement](https://dexpi.org/wp-content/uploads/2026/09/DEXPI_Specification_2.0.1.pdf#page=323). The orifice subtype requires JSON. A restriction duty cannot be inferred. |
+| Physical tag | [PipingComponentNumber](https://dexpi.org/wp-content/uploads/2026/09/DEXPI_Specification_2.0.1.pdf#page=333). A conflicting component number stops export. |
+| Generator sensing at the fitting | [SensingLocation](https://dexpi.org/wp-content/uploads/2026/09/DEXPI_Specification_2.0.1.pdf#page=286) points to that physical item. |
+| Loop membership on the physical fitting | Preserved in Semdio JSON and CSV. The standalone [loop references](https://dexpi.org/wp-content/uploads/2026/09/DEXPI_Specification_2.0.1.pdf#page=258) carry process functions only. |
+
+Review the loss report for the original FE field, a component-level
+`PipingClassCode`, physical membership, drawing geometry and subtype.
+No process function is created from a tag or physical membership.
+An isolated fitting or an orifice or venturi without explicit FE function
+raises `DEXPI_UNSUPPORTED`. This mapping applies only to DEXPI 2.0.1.
 
 ## What crosses the boundary
 

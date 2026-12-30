@@ -3,6 +3,13 @@
 use super::{at, field, identity_id, invalid, map, part, text, Map, Result, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub(super) fn flow_element(obj: &Value) -> Result<bool> {
+    let d = field(obj, "drawing")?;
+    Ok(text(d, "group")? == "fitting"
+        && matches!(text(obj, "kind")?, "venturi" | "orifice")
+        && map(d)?.get("function").and_then(Value::as_str) == Some("FE"))
+}
+
 fn printable(s: &str) -> bool {
     (1..=128).contains(&s.len()) && s.trim() == s && s.bytes().all(|b| (32..=126).contains(&b))
 }
@@ -127,7 +134,8 @@ pub(super) fn validate(objects: &Value, registry: &Value) -> Result<()> {
         let sensing = text(row, "sensing")?;
         if !functions.contains_key(function)
             || (text(part(objects, sensing)?, "group")? != "nozzle"
-                && text(field(objects, sensing)?, "kind")? != "blind_flange")
+                && text(field(objects, sensing)?, "kind")? != "blind_flange"
+                && !flow_element(field(objects, sensing)?)?)
         {
             return Err(invalid(id, "Invalid signal generator"));
         }

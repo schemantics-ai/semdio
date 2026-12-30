@@ -8,6 +8,14 @@ TABLES = ("functions", "systems", "actuations", "generators", "signals", "nozzle
 FAIL = {"FailOpen": "F.O.", "FailClose": "F.C."}
 
 
+def flow_element(part):
+    return (
+        part["drawing"]["group"] == "fitting"
+        and part["kind"] in ("orifice", "venturi")
+        and part["drawing"].get("function") == "FE"
+    )
+
+
 def validate(plant):
     if "instrumentation" not in plant:
         return
@@ -67,7 +75,11 @@ def validate(plant):
         _fields(row, {"function", "number", "sensing"}, key)
         code(row["number"], key)
         point = objects[_ref(row["sensing"], objects, key)]
-        if point["drawing"]["group"] != "nozzle" and point["kind"] != "blind_flange":
+        if (
+            point["drawing"]["group"] != "nozzle"
+            and point["kind"] != "blind_flange"
+            and not flow_element(point)
+        ):
             raise ValueError(f"{key}: invalid sensing location")
         required.add((key, _ref(row["function"], functions, key)))
     for key, row in registry["actuations"].items():

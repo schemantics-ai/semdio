@@ -77,7 +77,12 @@ def identities(
         raise ValueError("Broken segment adjacency")
     if type(valve).__name__ != inline:
         raise ValueError("Wrong inline type")
-    if valve.pipingComponentName != component_tag:
+    identifier = (
+        valve.pipingComponentNumber
+        if inline in ("VenturiTube", "FlowMeasuringElement")
+        else valve.pipingComponentName
+    )
+    if identifier != component_tag:
         raise ValueError("Stale inline tag")
     if [len(i.nodes) for i in (inlet, valve, outlet)] != [1, 2, 1]:
         raise ValueError("Drawing origin counted as a process node")
@@ -207,6 +212,80 @@ def instruments(folder):
     print("Instrument projection classes:", [type(f).__name__ for f in functions])
 
 
+def flow_elements(folder, schema):
+    """Follow actual XML object references through a second writer."""
+    for kind, expected in (
+        ("venturi", "VenturiTube"),
+        ("orifice", "FlowMeasuringElement"),
+    ):
+        d = fixture(inline=kind)
+        d.parts["v"]["function"] = "FE"
+        d = d.edit("rename", "v", "FE-101")[0]
+        d.add("fi", "101", "process_function", 300, 30, "instrument")
+        d = d.transaction(
+            [
+                {"op": "define_loop", "id": "loop", "value": "F-101"},
+                {"op": "set_loops", "id": "fi", "value": ["loop"]},
+            ]
+        )
+        d = d.with_engineering(
+            components={
+                "v": {
+                    "FluidCode": "W",
+                    "PipingClassCode": "SS",
+                    "InsulationType": "Hot",
+                }
+            }
+        )
+        d = d.with_instrumentation(
+            functions={"fi": {"location": "Field", "category": "F", "functions": "I"}},
+            generators={
+                "sensor": {"function": "fi", "number": "G-101", "sensing": "v"}
+            },
+            signals={"measurement": {"source": "sensor", "target": "fi"}},
+        )
+        destination = folder / kind
+        report = export_drawing(d, destination, formats="dexpi")
+        if "/engineering/components/v/PipingClassCode" not in report["losses"]["dexpi"]:
+            raise ValueError("Missing class loss")
+        path = destination / "drawing.dexpi.xml"
+        original = None
+        for index, tag in enumerate(("FE-101", "FE-102", "FE-103")):
+            if schema:
+                validate_dexpi_schema(path.read_bytes(), schema)
+            model = read(path)
+            ids = identities(model, inline=expected, tags=("T-101", tag, "Feed"))
+            plant = model.conceptualModel
+            (loop,) = plant.instrumentationLoopFunctions
+            (function,) = plant.processInstrumentationFunctions
+            (member,) = loop.processInstrumentationFunctions
+            (generator,) = function.processSignalGeneratingFunctions
+            element = generator.sensingLocation
+            if (
+                member is not function
+                or element.id != ids["inline"]
+                or element.fluidCode != "W"
+                or element.insulationType != "Hot"
+            ):
+                raise ValueError("Broken function or sensing reference")
+            snapshot = (ids, loop.id, function.id, generator.id)
+            if original is None:
+                original = snapshot
+            elif snapshot != original:
+                raise ValueError("Flow element identity changed")
+            if index == 0:
+                element.pipingComponentNumber = "FE-102"
+                path = destination / "external.xml"
+                path.write_bytes(DexpiXmlSerializer().export_to_bytes(model))
+            elif index == 1:
+                raw = retag_xml(path.read_bytes(), ids["inline"], tag, "FE-103")
+                path = destination / "retagged.xml"
+                path.write_bytes(raw)
+        print(
+            kind, "pipe sockets, explicit sensing location and loop survived both edits"
+        )
+
+
 def check(folder, schema=None):
     d = fixture()
     edited = d.transaction(
@@ -244,6 +323,7 @@ def check(folder, schema=None):
             fmt, len(EQUIPMENT) * len(INLINE), "external edits and DEXPI rereads passed"
         )
     instruments(folder / "functions")
+    flow_elements(folder / "flow", schema)
 
 
 if __name__ == "__main__":

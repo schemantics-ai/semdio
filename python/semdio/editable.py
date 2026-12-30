@@ -682,11 +682,7 @@ class Drawing:
                 if (
                     (
                         t["group"] not in ("instrument", "control", "valve", "actuator")
-                        and not (
-                            t["group"] == "fitting"
-                            and obj["kind"] in ("venturi", "orifice")
-                            and t.get("function") == "FE"
-                        )
+                        and not _instrumentation.flow_element(obj)
                     )
                     or not isinstance(loops, list)
                     or not loops

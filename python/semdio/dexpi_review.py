@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 from ._atomic import publish_set
+from ._instrumentation import flow_element
 from ._integrity import inspect_drawing
 from .editable import Drawing
 from .exchange import _dexpi, _json, _sha
@@ -59,7 +60,11 @@ def _project(drawing):
     for key, part in parts.items():
         group = part["group"]
         kind = plant["objects"][key]["kind"]
-        if group not in ("instrument", "nozzle") and kind not in _KINDS.get(group, ()):
+        if (
+            group not in ("instrument", "nozzle")
+            and kind not in _KINDS.get(group, ())
+            and not flow_element(plant["objects"][key])
+        ):
             blocked[key].add(group + ":" + kind)
         if part.get("resolution") in ("unresolved", "inferred"):
             blocked[key].add("resolution:" + part["resolution"])
@@ -116,6 +121,7 @@ def _project(drawing):
         "limitations": [
             "Diagnostic subset only. Check all omissions before use.",
             "No graphics, routing, named ports, review history or signal connectivity.",
+            "FlowMeasuringElement omits the orifice subtype. No FE loop membership is projected.",
             "Instrument functions retain their label only. Control functions, loops, engineering data and source piping identities omitted. No plant identity inferred.",
             "Conceptual profile only. Third-party interoperability unverified.",
         ],

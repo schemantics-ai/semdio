@@ -124,7 +124,11 @@ def _tag(obj, legacy):
         return obj.get("TagName")
     if obj.get("type") == "Plant/Piping.SpringLoadedGlobeSafetyValve":
         fields = ("PositionNumber", *fields)
-    if obj.get("type") == "Plant/Piping.BlindFlange":
+    if obj.get("type") in (
+        "Plant/Piping.BlindFlange",
+        "Plant/Piping.FlowMeasuringElement",
+        "Plant/Piping.VenturiTube",
+    ):
         fields = ("PipingComponentNumber", *fields)
     for key in fields:
         value = obj.findtext(f"Data[@property='{key}']/String")
@@ -216,6 +220,30 @@ def _audit(root, objects, parents, legacy):
                         key
                     ] != parents.get(owner):
                         error("wrong_chamber_owner", target=key)
+        if (
+            not legacy
+            and node.get("type")
+            == "Plant/Instrumentation.ProcessSignalGeneratingFunction"
+        ):
+            locations = node.findall("References[@property='SensingLocation']")
+            if locations:
+                targets = locations[0].get("objects", "").split()
+                if len(locations) != 1 or len(targets) != 1:
+                    error("ambiguous_sensing_location")
+                elif targets[0].startswith("#"):
+                    target = targets[0][1:]
+                    # Only reject known category mistakes. Vendor extensions may
+                    # also be sensing locations. Dangling IDs are checked below.
+                    if target in objects and objects[target].get("type") in (
+                        "Plant/Piping.PipingNode",
+                        "Plant/Piping.Pipe",
+                        "Plant/Piping.PipingNetworkSystem",
+                        "Plant/ProcessEquipment.Tank",
+                        "Plant/Instrumentation.InstrumentationLoopFunction",
+                        "Plant/Instrumentation.ProcessInstrumentationFunction",
+                        "Plant/Instrumentation.ProcessSignalGeneratingFunction",
+                    ):
+                        error("wrong_sensing_location_type", target=target)
         if not legacy and node.tag == "References":
             for ref in node.get("objects", "").split():
                 if ref.startswith("#") and ref[1:] not in objects:
@@ -388,6 +416,8 @@ def _sequence(prefix, number, suffix, expected, replacement):
 
 _PIPING_NAMES = {
     "Plant/Piping.OperatedValve": "PipingComponentName",
+    "Plant/Piping.FlowMeasuringElement": "PipingComponentNumber",
+    "Plant/Piping.VenturiTube": "PipingComponentNumber",
     "Plant/Piping.PipingNetworkSystem": "LineNumber",
 }
 _LABEL_FIELDS = {
@@ -536,6 +566,11 @@ def retag_many_xml(raw, edits):
         owners = {fields[key]: key for key in referenced_targets(refs)}
         if not owners:
             continue
+        if (
+            "PipingComponentNumber" in owners
+            and group.find(".//Object[@type='Core/Diagram.Text']") is not None
+        ):
+            raise ValueError("Unsupported graphical flow element label")
         for label in group.findall("Components/Object"):
             object_id = owners.get(_LABEL_FIELDS.get(label.get("type")))
             if object_id is None:
@@ -577,7 +612,13 @@ def retag_many_xml(raw, edits):
         if (
             ref not in matched
             and ref.findtext("Data[@property='AttributeName']/String")
-            in ("TagName", "TagNameSequenceNumber", "PipingComponentName", "LineNumber")
+            in (
+                "TagName",
+                "TagNameSequenceNumber",
+                "PipingComponentName",
+                "PipingComponentNumber",
+                "LineNumber",
+            )
             and any(referenced_targets(ref.findall("References[@property='Object']")))
         ):
             raise ValueError("Unsupported label template")

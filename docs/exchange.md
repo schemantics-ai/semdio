@@ -203,6 +203,8 @@ release.
   centrifugal pump, horizontal and vertical vessel, filter and heat exchanger.
   Supported valve kinds are gate, ball, check, globe, butterfly and control.
   Explicit couplings and reducers in the fitting group map to piping items.
+  [Flow elements](loop-exchange.md#a-physical-flow-element-and-a-loop)
+  require an explicit FE function. An orifice loses its subtype.
   Unclassified boundaries and junctions remain unsupported. A junction
   inferred from line geometry alone does not establish a physical tee.
   Unsupported kinds, isolated inline items, signals and endpoints other than
