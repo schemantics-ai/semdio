@@ -1,4 +1,6 @@
 //! Editable single-sheet projection over Semdio JSON. Keep unknown fields intact.
+#[path = "document.rs"]
+mod document;
 #[path = "engineering.rs"]
 mod engineering;
 #[path = "instrumentation.rs"]
@@ -536,6 +538,9 @@ impl<'a> Graph<'a> {
             return Err(invalid("sheets", "Expected single sheet D01"));
         }
         let sheet = field(sheets, "D01")?;
+        if let Some(document) = map(p)?.get("document") {
+            document::validate(objects, document)?;
+        }
         if let Some(registry) = map(p)?.get("instrumentation") {
             instrumentation::validate(objects, registry)?;
         }
@@ -1132,6 +1137,7 @@ fn apply(p: &mut Value, cmd: &Value) -> Result<()> {
                     .filter(|(_, n)| n.owner == id)
                     .map(|(child, n)| (child.0.to_owned(), n.name.to_owned()))
                     .collect();
+                document::rename(p, k, tag)?;
                 set_tag(p, k, tag)?;
                 for (child, name) in children {
                     set_tag(p, &child, &format!("{tag}-{name}"))?;

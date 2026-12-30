@@ -274,10 +274,23 @@ def run(proc, number, seed, *, vary_geometry=False):
                 nozzles={"probe": "InstrumentNozzle"},
             )
             sensing, fail = "probe", "FailClose"
+        documented = vary_geometry and n % 5 == 0
+        if documented:
+            d = d.with_document(
+                f"meta_{n}",
+                {
+                    "BlockName": None,
+                    "DrawingSubTitle": {"en": "Feed", "ko": "공급"},
+                    "TotalNumberOfSheets": 1,
+                },
+                {"tank": ["T-", str(n), ""]},
+            )
         original = deepcopy(d.plant)
         commands = []
         for i in range(100):
             cmd = command(d, rng, i, vary_geometry=vary_geometry)
+            if documented and cmd["op"] == "rename" and cmd["id"] == "tank":
+                cmd["value"] = f"T-{i:04d}"
             if "drive" in d.parts and i in (5, 35, 65, 85):
                 cmd = {
                     "op": "move",
@@ -368,6 +381,10 @@ def run(proc, number, seed, *, vary_geometry=False):
                 )
                 assert d.parts["drive"]["tag"] == f"A-{n}"
                 assert d.parts["drive"]["displayFields"] == ["A", f"-{n}"]
+            if documented:
+                doc = d.plant["document"]
+                assert doc["properties"] == original["document"]["properties"]
+                assert doc["tagParts"]["tank"] == ["T-", d.parts["tank"]["tag"][2:], ""]
             if engineering:
                 assert d.plant["engineering"] == expected_engineering
             if controlled:

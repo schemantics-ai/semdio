@@ -84,6 +84,38 @@ records by ID without asserting that the loop is complete or functional.
 Neither relationship requires a tag naming convention. Keep the JSON
 when exchanging these records with other tools.
 
+### Document properties
+
+```python
+from semdio import Drawing
+
+sheet = Drawing.create("Feed sheet")
+sheet.add("tank", "T-007A", "tank", 100, 100, "equipment", width=80, height=100)
+sheet = sheet.with_document(
+    "meta_1",
+    {"ProjectName": "North", "DrawingSubTitle": {"en": "Feed", "ko": "공급"},
+     "BlockName": None, "TotalNumberOfSheets": 1},
+    {"tank": ["T-", "007", "A"]},
+    model_id="model_1",
+)
+edited, _ = sheet.edit("rename", "tank", "T-012A")
+assert edited.plant["document"]["tagParts"]["tank"] == ["T-", "012", "A"]
+```
+
+`with_document` replaces the entire document on a copy. A missing property,
+an explicit undefined value (`None`) and an empty string remain distinct.
+The [field list](../python/semdio/_document.py) accepts two-letter lowercase
+language codes for translated fields and the classification
+`ConfidentialInformation`. DEXPI uses the declared project name. When the
+local drawing name differs, the projection report flags `/name`. Other
+standalone formats flag `/document` for recovery from Semdio JSON.
+
+Equipment tag components concatenate exactly. Renaming keeps the declared
+prefix and suffix and changes the nonempty middle string. A change of
+boundaries requires a new declaration. The standalone native XML retag
+operation is more restrictive and accepts numeric sequence edits only.
+This API does not update literal title block text in a source graphic.
+
 ### Instrumentation paths
 
 The [pressure control fixture](../tests/test_instrumentation.py) uses

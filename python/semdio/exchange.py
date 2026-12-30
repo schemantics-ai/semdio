@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
-from . import _engineering, _instrumentation, _piping
+from . import _document, _engineering, _instrumentation, _piping
 from ._atomic import publish_set
 from ._integrity import inspect_drawing
 from .editable import Drawing
@@ -274,8 +274,47 @@ def _dexpi(plant, records, token):
         ("Version", "1"),
     ]:
         data(eng, "OriginatingSystem" + field, value)
-    model = obj(eng, "ConceptualModel", "PlantModel", "plant")
-    data(obj(model, "MetaData", "Diagram.PlantMetaData"), "ProjectName", plant["name"])
+    doc = plant.get("document")
+    model = obj(
+        eng, "ConceptualModel", "PlantModel", doc["modelId"] if doc else "plant"
+    )
+    if doc:
+        meta = obj(model, "MetaData", "Diagram.PlantMetaData", doc["id"])
+        for name, value in sorted(doc["properties"].items()):
+            item = ET.SubElement(meta, "Data", property=name)
+            if value is None:
+                ET.SubElement(item, "Undefined")
+            elif isinstance(value, dict):
+                multi = ET.SubElement(
+                    item,
+                    "AggregatedDataValue",
+                    type="Core/DataTypes.MultiLanguageString",
+                )
+                entries = ET.SubElement(multi, "Data", property="SingleLanguageStrings")
+                for lang, text in sorted(value.items()):
+                    entry = ET.SubElement(
+                        entries,
+                        "AggregatedDataValue",
+                        type="Core/DataTypes.SingleLanguageString",
+                    )
+                    data(entry, "Language", lang)
+                    data(entry, "Value", text)
+            elif name == "Confidentiality":
+                ET.SubElement(
+                    item,
+                    "DataReference",
+                    data="Core/Diagram.ConfidentialityClassification." + value,
+                )
+            elif name == "TotalNumberOfSheets":
+                ET.SubElement(item, "Integer").text = str(value)
+            else:
+                ET.SubElement(item, "String").text = value
+    else:
+        data(
+            obj(model, "MetaData", "Diagram.PlantMetaData"),
+            "ProjectName",
+            plant["name"],
+        )
 
     def uid(key):
         return "id_" + key.encode().hex()
@@ -370,6 +409,11 @@ def _dexpi(plant, records, token):
                 uid(key),
             )
             data(row, "TagName", d["tag"])
+            if doc and key in doc["tagParts"]:
+                for name, value in zip(
+                    _document.TAG_FIELDS, doc["tagParts"][key], strict=True
+                ):
+                    data(row, name, value)
             properties(row, spec)
             objects[key] = row
         elif d["group"] == "instrument":
@@ -612,7 +656,9 @@ def _dexpi(plant, records, token):
             raise ValueError(f"DEXPI_UNSUPPORTED: node owner {key}")
         row = obj(objects[key], "Nodes", "Piping.PipingNode", sockets[socket])
         properties(row, identity["nodes"][sockets[socket]])
-    raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    raw = ET.tostring(root, encoding="utf-8", xml_declaration=True).replace(
+        b"\r", b"&#13;"
+    )
     ET.fromstring(raw)
     return raw
 
@@ -706,7 +752,12 @@ def _standalone(plant, fmt):
 
     top = {"version", "objects", "lines", "streams", "sheets", "controlLoops"}
     if fmt == "dexpi":
-        top.add("name")
+        top.add("document")
+        if (
+            "document" not in plant
+            or plant["document"]["properties"].get("ProjectName") == plant["name"]
+        ):
+            top.add("name")
     for sid, segment in plant.get("pipingIdentity", {}).get("segments", {}).items():
         if segment.get("sourceCount", len(segment["lines"])) != len(segment["lines"]):
             fields[f"/pipingIdentity/segments/{sid}/sourceCount"] = (

@@ -19,7 +19,7 @@ from check_piping_exchange import check_properties
 from check_reader import read
 from pydexpi.loaders.xml_serializer import DexpiXmlSerializer
 from semdio.exchange import export_drawing, open_drawing
-from semdio.native_xml import inspect_xml, validate_dexpi_schema
+from semdio.native_xml import inspect_xml, retag_xml, validate_dexpi_schema
 
 
 def uid(key):
@@ -109,6 +109,80 @@ def quantity(data):
     return float(number.text), unit.get("data")
 
 
+def metadata_value(value):
+    """Keep missing, explicitly undefined and empty strings distinct."""
+    if value.tag == "Undefined":
+        return None
+    if value.tag == "String":
+        return value.text or ""
+    if value.tag == "Integer":
+        return int(value.text)
+    if value.tag == "DataReference":
+        return value.attrib["data"]
+    require(
+        value.tag == "AggregatedDataValue"
+        and value.get("type") == "Core/DataTypes.MultiLanguageString",
+        "Unexpected metadata value",
+    )
+    (entries,) = value.findall("Data[@property='SingleLanguageStrings']")
+    translations = []
+    for entry in entries:
+        require(
+            entry.tag == "AggregatedDataValue"
+            and entry.get("type") == "Core/DataTypes.SingleLanguageString",
+            "Unexpected translation type",
+        )
+        (language,) = entry.findall("Data[@property='Language']/String")
+        (text,) = entry.findall("Data[@property='Value']/String")
+        translations.append((language.text, text.text or ""))
+    return sorted(translations)
+
+
+def verify_metadata(root, original, plant):
+    (container,) = (s for s in original if kind(s) == "PlantModel")
+    (written_model,) = root.findall(
+        "./Object/Components[@property='ConceptualModel']/Object"
+    )
+    require(
+        container.get("id") == written_model.get("id") == plant.id,
+        "Changed plant identity",
+    )
+    (source,) = (s for s in original if kind(s) == "PlantMetaData")
+    (element,) = root.findall(
+        "./Object/Components[@property='ConceptualModel']/Object/Components[@property='MetaData']/Object"
+    )
+    obj = plant.metaData
+    require(
+        source.get("id") == element.get("id") == obj.id
+        and source.get("type") == element.get("type")
+        and type(obj).__name__ == "PlantMetaData",
+        "Changed document metadata identity",
+    )
+    require(
+        len(source.findall("Data")) == len(element.findall("Data")) == 49,
+        "Unexpected metadata inventory",
+    )
+    for data in source.findall("Data"):
+        name = data.get("property")
+        (expected,) = data
+        (prop,) = element.findall(f"Data[@property='{name}']")
+        (written,) = prop
+        wanted = metadata_value(expected)
+        require(
+            written.tag == expected.tag and metadata_value(written) == wanted,
+            f"Wrong metadata XML for {name}",
+        )
+        actual = getattr(obj, name[0].lower() + name[1:])
+        if expected.tag == "Undefined":
+            require(type(actual).__name__ == "Undefined", f"Missing undefined {name}")
+            continue
+        if expected.tag == "AggregatedDataValue":
+            actual = sorted((s.language, s.value) for s in actual.singleLanguageStrings)
+        elif expected.tag == "DataReference":
+            actual = f"Core/Diagram.{type(actual).__name__}.{actual.value}"
+        require(actual == wanted, f"Wrong typed metadata for {name}")
+
+
 def verify_values(root, original, by_id, edited):
     checked = quantities = links = 0
     for source in original:
@@ -156,6 +230,23 @@ def verify_values(root, original, by_id, edited):
                 "TagNameSuffix",
                 "TagNameSequenceNumber",
             ):
+                wanted = data.findtext("String")
+                if (
+                    edited
+                    and key == "CentrifugalPump1"
+                    and name == "TagNameSequenceNumber"
+                ):
+                    wanted = "-NEW"
+                (prop,) = element.findall(f"Data[@property='{name}']")
+                (value,) = prop
+                require(
+                    value.tag == "String"
+                    and (value.text or "")
+                    == wanted
+                    == getattr(obj, name[0].lower() + name[1:]),
+                    f"Wrong tag part for {key}.{name}",
+                )
+                checked += 1
                 continue
             if data[0].tag == "AggregatedDataValue":
                 wanted = quantity(data)
@@ -188,7 +279,7 @@ def verify_values(root, original, by_id, edited):
         if expected:
             check_properties(root, obj, expected)
     require(
-        (checked, quantities, links) == (673, 60, 9),
+        (checked, quantities, links) == (688, 60, 9),
         f"Unexpected values {checked}, quantities {quantities}, links {links}",
     )
 
@@ -423,8 +514,71 @@ def verify(path, schema, original, *, edited, external=False):
     )
     # Independently decode each supported value from the source XML. Avoid
     # comparing the generated model with itself or counting repeated reads.
+    verify_metadata(root, original, plant)
     verify_values(root, original, by_id, edited)
     return model
+
+
+def reject_document_drift(output, model, original):
+    """Verify sensitivity to valid-looking substitutions in standalone XML."""
+    plant = model.conceptualModel
+    by_id = {o.id: o for o in objects(plant)}
+    raw = output.read_bytes()
+    for name, value in [
+        ("RevisionNumber", "changed"),
+        ("TotalNumberOfSheets", "8"),
+        ("BlockName", ""),
+        ("DrawingSubTitle", "changed"),
+        ("Confidentiality", "Core/Diagram.ConfidentialityClassification.Other"),
+        ("TagNamePrefix", "X"),
+        ("TagNameSequenceNumber", "0072"),
+        ("TagNameSuffix", "B"),
+    ]:
+        root = ET.fromstring(raw)
+        if name.startswith("TagName"):
+            target = uid("CentrifugalPump1")
+            error = f"Wrong tag part for CentrifugalPump1.{name}"
+        else:
+            target = plant.metaData.id
+            error = f"Wrong metadata XML for {name}"
+        (prop,) = root.findall(f".//Object[@id='{target}']/Data[@property='{name}']")
+        if name == "DrawingSubTitle":
+            prop.find(".//Data[@property='Value']/String").text = value
+        elif name == "Confidentiality":
+            prop[0].set("data", value)
+        elif name == "BlockName":
+            prop[0].tag = "String"
+        else:
+            prop[0].text = value
+        try:
+            verify_metadata(root, original, plant)
+            verify_values(root, original, by_id, False)
+        except ValueError as exc:
+            if str(exc) != error:
+                raise
+        else:
+            raise ValueError(f"Undetected XML drift in {name}")
+
+
+def external_revisions(model, raw, folder, schema):
+    # Change fields in the external model and check against a separate XML tree.
+    expected, _, _ = inventory(raw)
+    meta = next(o for o in expected if kind(o) == "PlantMetaData")
+    pump = next(o for o in expected if o.get("id") == "CentrifugalPump1")
+    plant = model.conceptualModel
+    target = next(o for o in objects(plant) if o.id == uid("CentrifugalPump1"))
+    target.tagName = "P0072"
+    target.tagNameSequenceNumber = "0072"
+    plant.metaData.revisionNumber = "R-02"
+    meta.find("Data[@property='RevisionNumber']/String").text = "R-02"
+    output = folder / "external-edit.dexpi.xml"
+    output.write_bytes(DexpiXmlSerializer().export_to_bytes(model))
+    for tag, number in (("P0072", "0072"), ("P0084", "0084")):
+        pump.find("Data[@property='TagName']/String").text = tag
+        pump.find("Data[@property='TagNameSequenceNumber']/String").text = number
+        if tag == "P0084":
+            output.write_bytes(retag_xml(output.read_bytes(), target.id, "P0072", tag))
+        verify(output, schema, expected, edited=False, external=True)
 
 
 def exercise(path, folder, schema):
@@ -463,11 +617,14 @@ def exercise(path, folder, schema):
         output = folder / "drawing.dexpi.xml"
         require(open_drawing(output).plant == drawing.plant, "Companion mismatch")
         model = verify(output, schema, original, edited=drawing is edited)
+        if drawing is d:
+            reject_document_drift(output, model, original)
+            external_revisions(model, raw, folder, schema)
     saved = folder / "external.dexpi.xml"
     saved.write_bytes(DexpiXmlSerializer().export_to_bytes(model))
     verify(saved, schema, original, edited=True, external=True)
     print(
-        "Three public topology checks passed: 23 segments, 31 connections, 21 items, 200 piping references, 11 internals, 9 chamber links, 25 instrumentation references, 717 values (60 quantities) and four open pipe ends per file"
+        "Five public topology checks passed: 23 segments, 31 connections, 21 items, 200 piping references, 11 internals, 9 chamber links, 25 instrumentation references, 781 values (60 quantities, 49 metadata fields, 15 tag parts) and four open pipe ends per file"
     )
 
 

@@ -5,7 +5,7 @@ import re
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from . import _engineering, _instrumentation, _piping, check
+from . import _document, _engineering, _instrumentation, _piping, check
 from ._strict import parse_strict
 from .core import add, connect, load_data, new
 
@@ -386,6 +386,19 @@ class Drawing:
         self.validate()
         return _instrumentation.paths(self.plant)
 
+    def with_document(self, identifier, properties, tag_parts=None, *, model_id="plant"):
+        """Replace the sheet metadata and declared equipment tag parts on a copy."""
+        self.validate()
+        revision = Drawing(deepcopy(self.plant))
+        revision.plant["document"] = {
+            "id": identifier,
+            "modelId": model_id,
+            "properties": deepcopy(properties),
+            "tagParts": {} if tag_parts is None else deepcopy(tag_parts),
+        }
+        revision.validate()
+        return revision
+
     def with_engineering(
         self,
         *,
@@ -730,6 +743,7 @@ class Drawing:
                 raise ValueError(f"Invalid route {k}")
 
         _piping.index(self.plant)
+        _document.validate(self.plant)
         _engineering.validate(self.plant)
         _instrumentation.validate(self.plant)
 
@@ -1062,6 +1076,7 @@ class Drawing:
             else:
                 if self.parts[key]["group"] == "nozzle":
                     raise ValueError("Use nozzle name")
+                _document.rename(self.plant, key, value)
                 self.parts[key]["tag"] = value
                 for t in self.parts.values():
                     if t["group"] == "nozzle" and t.get("owner") == key:

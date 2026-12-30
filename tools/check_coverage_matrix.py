@@ -36,8 +36,6 @@ INLINE = {
     "PipeReducer": ("reducer", "fitting"),
 }
 PARTIAL = {
-    "PlantModel": "Container outside the editable subset",
-    "PlantMetaData": "Metadata outside the editable subset",
     "PlateHeatExchanger": "Exact engineering subtype, generic drawing symbol",
     "TubularHeatExchanger": "Exact engineering subtype, generic drawing symbol",
     "PipingNode": "No port mapped",
@@ -152,6 +150,110 @@ def verify_properties(obj, record, row):
     row["checked_fields"] = sorted(expected)
 
 
+TAG_PARTS = ("TagNamePrefix", "TagNameSequenceNumber", "TagNameSuffix")
+
+
+def attach_document(d, nodes, checked):
+    (metadata,) = (n for n in nodes if kind(n) == "PlantMetaData")
+    key = metadata.attrib["id"]
+    fields = {}
+    for data in metadata.findall("Data"):
+        name = data.attrib["property"]
+        require(name not in fields and len(data) == 1, f"Ambiguous metadata {name}")
+        value = data[0]
+        if value.tag == "Undefined":
+            fields[name] = None
+        elif value.tag == "Integer":
+            fields[name] = int(value.text)
+        elif value.tag == "String":
+            fields[name] = value.text or ""
+        elif value.tag == "DataReference":
+            fields[name] = value.attrib["data"].removeprefix(
+                "Core/Diagram.ConfidentialityClassification."
+            )
+        else:
+            require(
+                value.get("type") == "Core/DataTypes.MultiLanguageString",
+                f"Unexpected metadata type on {name}",
+            )
+            translations = {}
+            for item in value.findall(
+                "Data[@property='SingleLanguageStrings']/AggregatedDataValue"
+            ):
+                language = field(item, "Language")
+                require(language not in translations, "Duplicate metadata language")
+                translations[language] = field(item, "Value")
+            fields[name] = translations
+    parts = {
+        n.attrib["id"]: [field(n, name) for name in TAG_PARTS]
+        for n in nodes
+        if kind(n) in EQUIPMENT
+    }
+    checked[key] = None
+    (model,) = (n.get("id") for n in nodes if kind(n) == "PlantModel")
+    checked[model] = None
+    return d.with_document(key, fields, parts, model_id=model)
+
+
+def reader_document(model, rows):
+    # Build the expected values independently from pyDEXPI's typed objects.
+    (meta,) = (o for o in model if type(o).__name__ == "PlantMetaData")
+    fields = {}
+    for name in rows[meta.id]["fields"]:
+        value = getattr(meta, name[0].lower() + name[1:])
+        if type(value).__name__ == "Undefined":
+            value = None
+        elif type(value).__name__ == "MultiLanguageString":
+            value = {item.language: item.value for item in value.singleLanguageStrings}
+        elif name == "Confidentiality":
+            value = value.value
+        fields[name] = value
+    parts = {
+        o.id: [o.tagNamePrefix, o.tagNameSequenceNumber, o.tagNameSuffix]
+        for o in model
+        if type(o).__name__ in EQUIPMENT
+    }
+    (container,) = (o for o in model if type(o).__name__ == "PlantModel")
+    return {
+        "modelId": container.id,
+        "id": meta.id,
+        "properties": fields,
+        "tagParts": parts,
+    }
+
+
+def verify_document(d, expected, rows):
+    require(d.plant.get("document") == expected, "Document mismatch")
+    rows[expected["id"]]["checked_fields"] = sorted(expected["properties"])
+    for key in expected["tagParts"]:
+        row = rows[key]
+        row["checked_fields"] = sorted(set(row["checked_fields"]).union(TAG_PARTS))
+
+
+def document_controls(d, expected, rows):
+    # The same displayed tag can hide different field boundaries. An explicit
+    # undefined value is also different from the absence of its property.
+    for case in ("translation", "undefined", "parts", "sheet count"):
+        damaged = deepcopy(d.plant)
+        doc = damaged["document"]
+        props = doc["properties"]
+        if case == "translation":
+            del props["DrawingSubTitle"]["de"]
+        elif case == "undefined":
+            del props["BlockName"]
+        elif case == "parts":
+            doc["tagParts"]["CentrifugalPump1"] = ["P4", "711", ""]
+        else:
+            props["TotalNumberOfSheets"] += 1
+        changed = Drawing.from_json(json.dumps(damaged))
+        try:
+            verify_document(changed, expected, rows)
+        except ValueError as exc:
+            require(str(exc) == "Document mismatch", "Wrong document control failure")
+        else:
+            raise ValueError(f"Missed document drift in {case}")
+
+
 def attach_engineering(d, nodes, rows, checked):
     equipment, internals, nozzles, systems, components = {}, {}, {}, {}, {}
     for obj in nodes:
@@ -234,12 +336,7 @@ def verify_engineering(d, original, rows, *, edit=None):
             if table == "internals":
                 require(record["owner"] == row["parent"], f"Wrong owner on {key}")
             else:
-                for name in (
-                    "TagName",
-                    "TagNamePrefix",
-                    "TagNameSequenceNumber",
-                    "TagNameSuffix",
-                ):
+                for name in ("TagName", *TAG_PARTS):
                     expected.pop(name, None)
             actual = record["properties"]
         else:
@@ -291,6 +388,8 @@ def inventory(raw):
             | NOZZLES
             | INSTRUMENTATION
             | {
+                "PlantModel",
+                "PlantMetaData",
                 "ProcessNozzle",
                 "Pipe",
                 "PipingNetworkSystem",
@@ -362,6 +461,7 @@ def compare_reader(raw, rows):
         for name, uid in r["references"]
     )
     require(refs == xml_refs, "Reference mismatch")
+    return reader_document(model, rows)
 
 
 CONNECTIONS = {"Pipe", "DirectPipingConnection"}
@@ -752,6 +852,7 @@ def project(nodes, parents, rows):
     base = d
     d = base.with_piping_identity(ports, segments)
     require("pipingIdentity" not in base.plant, "Original drawing was changed")
+    d = attach_document(d, nodes, checked)
     d = attach_engineering(d, nodes, rows, checked)
     d = attach_instrumentation(d, nodes, rows, checked)
     d.validate()
@@ -1098,13 +1199,15 @@ def engineering_controls(d, original, rows):
             raise ValueError(f"Missed engineering drift on {key}")
 
 
-def exercise(d, checked, nodes, rows):
+def exercise(d, checked, nodes, rows, document):
     reopened = Drawing.from_json(json.dumps(d.plant))
     require(reopened.plant == d.plant, "Round-trip changed the graph")
     original = dict(zip(rows, nodes, strict=True))
     for key, row in rows.items():
         row["projected"] = key in checked
     verify_projection(reopened, checked, original, rows)
+    verify_document(reopened, document, rows)
+    document_controls(reopened, document, rows)
     piping_controls(reopened, original, rows)
     engineering_controls(reopened, original, rows)
     instrument_controls(reopened, original, rows)
@@ -1113,6 +1216,9 @@ def exercise(d, checked, nodes, rows):
     )
     renamed = Drawing.from_json(json.dumps(renamed.plant))
     verify_projection(renamed, checked, original, rows, edited=True)
+    revised_document = deepcopy(document)
+    revised_document["tagParts"]["CentrifugalPump1"] = ["P", "-NEW", ""]
+    verify_document(renamed, revised_document, rows)
     require(renamed.route("Pipe2") == d.route("Pipe2"), "Rename changed route")
     moved = renamed.transaction(
         [{"id": "CentrifugalPump1", "op": "move", "value": [120, 160]}]
@@ -1130,6 +1236,7 @@ def exercise(d, checked, nodes, rows):
         "Changed piping registry",
     )
     inspect_drawing(again.plant, baseline=d.plant)
+    verify_document(again, revised_document, rows)
     exercise_instruments(again, original, rows)
     for command in engineering_edits(again):
         expected_plant = deepcopy(again.plant)
@@ -1138,6 +1245,7 @@ def exercise(d, checked, nodes, rows):
         revised = again.transaction([command])
         saved = Drawing.from_json(json.dumps(revised.plant))
         require(saved.plant == expected_plant, "Unexpected engineering edit scope")
+        verify_document(saved, revised_document, rows)
         verify_instrumentation(saved, original, rows)
         verify_engineering(saved, original, rows, edit=command)
         verify_engineering(again, original, rows)
@@ -1149,6 +1257,7 @@ def exercise(d, checked, nodes, rows):
         saved = Drawing.from_json(json.dumps(changed.plant))
         inspect_drawing(saved.plant, baseline=again.plant)
         verify_items(saved, original, rows)
+        verify_document(saved, revised_document, rows)
         verify_instrumentation(saved, original, rows)
         verify_engineering(saved, original, rows)
         expected = deepcopy(before)
@@ -1222,6 +1331,8 @@ def compare_edits(d, executable):
         for sid in segments
     )
     rejected = [
+        [{"id": "CentrifugalPump1", "op": "rename", "value": "P"}],
+        [{"id": "CentrifugalPump1", "op": "rename", "value": "X4711"}],
         [
             *base,
             {
@@ -1282,7 +1393,7 @@ def check(path, replay_path=None):
         "Expected pinned public DEXPI reference_pid.xml",
     )
     nodes, parents, rows = inventory(raw)
-    compare_reader(raw, rows)
+    document = compare_reader(raw, rows)
     index = inspect_xml(path)
     for key, row in rows.items():
         if row["id"]:
@@ -1290,7 +1401,7 @@ def check(path, replay_path=None):
                 index["objects"][key]["kind"] == row["type"], "Native index mismatch"
             )
     d, checked = project(nodes, parents, rows)
-    exercise(d, checked, nodes, rows)
+    exercise(d, checked, nodes, rows, document)
     negative_controls(raw)
     for node, row in zip(nodes, rows.values(), strict=True):
         row["checked_quantities"] = sorted(
@@ -1310,6 +1421,12 @@ def check(path, replay_path=None):
         row["unverified_fields"] = list(
             (Counter(row["fields"]) - Counter(row["checked_fields"])).elements()
         )
+    require(
+        all(
+            Counter(r["fields"]) == Counter(r["checked_fields"]) for r in rows.values()
+        ),
+        "Field ledger differs from source",
+    )
     require(
         {k for k, row in rows.items() if row.get("distinct_boundaries")}
         == {f"PipingNetworkSegment{i}" for i in (4, 5, 7, 9, 10, 11, 12, 14, 16)},
@@ -1387,8 +1504,8 @@ def check(path, replay_path=None):
             204,
             781,
             234,
-            202,
-            33,
+            204,
+            35,
             10,
             44,
             25,
@@ -1405,7 +1522,7 @@ def check(path, replay_path=None):
             190,
             198,
             60,
-            717,
+            781,
             9,
             84,
             234,

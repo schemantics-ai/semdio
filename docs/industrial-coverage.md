@@ -2,7 +2,7 @@
 
 On the [DEXPI 2.0.1 reference P&ID](https://dexpi.org/specification/2.0.1/html/_static/reference_pid.xml),
 the [coverage probe](../tools/check_coverage_matrix.py) locates **204 source IDs**
-in the conceptual model. It constructs a bounded editable graph using **202**
+in the conceptual model. It constructs a bounded editable graph using **all 204**
 of them, plus all ten anonymous objects. It checks **234 of 234** explicit
 references, including 25 instrumentation links. All **29 pipes** and both
 direct connections survive a pump rename and move. Four pipe ends have no
@@ -16,10 +16,10 @@ graphics, catalogues and the surrounding engineering model are excluded.
 
 | Measure | Source inventory | Evidence in the editable subset |
 | --- | ---: | --- |
-| Object occurrences | 214 across 38 classes | 212 occurrences in 36 classes, including 202 source IDs in 33 classes |
-| Explicit IDs | 204 | All 204 IDs and types found by Semdio's native XML index. The plant model and metadata container remain outside the editable subset. |
+| Object occurrences | 214 across 38 classes | 214 occurrences in 38 classes, including 204 source IDs in 35 classes |
+| Explicit IDs | 204 | All 204 IDs and types found by Semdio's native XML index. The document retains the plant and metadata IDs. |
 | Anonymous objects | 10 | All ten checked by containment or local identity. No local IDs count toward the source ID total. |
-| Direct data properties | 781 | 717 values checked, including 60 quantities with units. 64 remain unverified. |
+| Direct data properties | 781 | 781 values checked, including 60 quantities with units. |
 | Local object references | 234 | 116 connection references, 84 segment boundary references, 9 chamber links and 25 instrumentation references verified. |
 
 The field count uses direct `Data` children. A nested value with units
@@ -41,6 +41,7 @@ the unchanged far end.
 
 | Exercised records | Count | Limits |
 | --- | ---: | --- |
+| Document | 2 | Plant model and metadata identity, including 49 metadata fields. |
 | Tanks and pumps | 3 | One tank, one centrifugal pump and one reciprocating pump. Tags and kinds checked. |
 | Plate and tubular heat exchangers | 2 | Both use a generic drawing symbol. The engineering registry retains the two distinct equipment types. |
 | Process nozzles | 17 | Owner and nozzle name checked. Eight explicit chamber links retained. |
@@ -152,8 +153,9 @@ Every segment retains all its `Connections` children in order.
 
 ### Which values survive
 
-The 717 checked fields comprise 45 names and identifiers, 240 node properties,
-190 segment properties, 198 engineering fields and 44 instrumentation fields.
+The 781 checked fields comprise 45 names and identifiers, 240 node properties,
+190 segment properties, 198 engineering fields, 44 instrumentation fields,
+49 document properties and 15 equipment tag components.
 The probe counts each XML property once, regardless of how often it reopens the drawing. A physical
 quantity must retain both its numeric value and its full
 `Core/PhysicalQuantities.` unit identifier. The ledger lists these fields in
@@ -177,9 +179,10 @@ quantity must retain both its numeric value and its full
 
 - **Topology.** Resolve off-page links and verify item ownership across
   linked sheets before claiming network equivalence.
-- **Equipment and metadata.** The five full equipment tags are checked.
-  The 15 separate prefix, sequence and suffix fields and the 49 plant
-  metadata fields remain unverified. Keep the original XML for these values.
+- **Equipment and metadata.** The [document profile](model-coverage.md#document-properties)
+  checks the five source tags and their declared boundaries. It covers only
+  the field types and confidentiality classification tested on this sheet.
+  Source graphics and literal title block labels remain separate.
 - **Instrumentation.** This sheet supports checks against four anonymous
   loop occurrences. Local IDs cannot establish identity across unrelated
   revisions. The [loop exchange test](loop-exchange.md) also exercises an
@@ -190,21 +193,23 @@ quantity must retain both its numeric value and its full
 The Rust replay probe accepted 37 transactions with the same reopened
 model as Python. These include the pump rename and move, four engineering
 updates, one class change per segment, six instrumentation changes and two
-valve moves. Both engines rejected four commands. Two would detach blind
-flanges. The others select a tank as a sensing location or use an unknown
-fail action.
+valve moves. Both engines rejected six commands. Two would detach blind
+flanges. Two remove the tag sequence or change the declared prefix. The
+others select a tank as a sensing location or use an unknown fail action.
 
-The [standalone XML probe](../tools/check_public_topology.py) reads three
-DEXPI files using pyDEXPI 2.3.0. It checks the initial projection, the
-edited projection and an external save. For each file it checks 11 systems,
+The [standalone XML probe](../tools/check_public_topology.py) checks five
+DEXPI revisions using pyDEXPI 2.3.0. It checks the initial projection, the
+edited projection and an external save. A separate branch changes the revision
+number and pump tag to `P0072` in pyDEXPI, then uses Semdio's native XML
+editor to change the pump to `P0084`. Both retain the leading zeroes. For each file it checks 11 systems,
 23 segments, 31 ordered connections, 21 owned items, 59 nodes referenced
 by the piping network, 11 equipment internals, 200 piping references,
-9 chamber links, 25 instrumentation references and 717 field values
+9 chamber links, 25 instrumentation references and 781 field values
 including 60 quantities. It also checks for exactly four open ends.
 The local run included the pinned DEXPI XSD. The open ends remain visible
 to Semdio's XML audit. Coordinates are tested in the Semdio revision only.
-The exported graph uses encoded IDs for components and lines. The original
-source file is still needed for the other 64 properties.
+The exported graph uses encoded IDs for components and lines. Keep the
+source for its presentation, catalogues and engineering model envelope.
 
 ## Reproduce
 
@@ -234,6 +239,11 @@ contact for the segment boundary on the same swing check valve. These altered gr
 still open and fail the source comparison as expected. An ownership control
 moves `PipeTee2` from segment 9 to segment 10. Both touch the tee, so the
 graph remains valid. The XML comparison detects the transfer.
+
+Document controls remove a translation or an explicit undefined field,
+shift a tag boundary without changing the label, or change the sheet count.
+The XML probe independently corrupts five metadata values and all three
+equipment tag components, one at a time. Each must fail at its own field.
 
 Engineering controls substitute another chamber on the same equipment for
 one nozzle and the tube bundle. They also change the pump head, insulation

@@ -92,6 +92,10 @@ def _fixed(p):
         piping,
         ownership,
         registry.get("nozzles", {}),
+        p.get("document", {}).get("id"),
+        p.get("document", {}).get("modelId"),
+        p.get("document", {}).get("properties"),
+        {key: (parts[0], parts[2]) for key, parts in p.get("document", {}).get("tagParts", {}).items()},
         {
             table: {
                 key: (
