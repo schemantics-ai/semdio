@@ -3,6 +3,7 @@
 import math
 import re
 from collections import Counter, defaultdict
+from collections.abc import Mapping, Set
 from copy import deepcopy
 from sys import float_info
 
@@ -22,6 +23,13 @@ VALVES = (
     "swing_check_valve",
     "spring_loaded_globe_safety_valve",
 )
+
+
+def _ordered(values):
+    # Never interpret map keys, arbitrary set order or encoded bytes as geometry.
+    if isinstance(values, (Mapping, Set, str, bytes, bytearray, memoryview)):
+        raise ValueError("Expected ordered route coordinates")
+    return list(values)
 
 
 def _loop_id(value):
@@ -236,11 +244,12 @@ class Drawing:
         if parent is None or parent["group"] != "equipment":
             raise ValueError("Expected equipment")
         if (
-            not _loop_tag(name)
+            not isinstance(inlet, bool)
+            or not _loop_tag(name)
             or not isinstance(offset, (tuple, list))
             or not _point(list(offset))
         ):
-            raise ValueError("Expected nozzle name and offset")
+            raise ValueError("Expected nozzle name, offset and boolean inlet")
         binding = "bind_" + key
         if binding in self.plant["lines"]:
             raise ValueError("DUPLICATE_ID")
@@ -299,11 +308,9 @@ class Drawing:
         g = self.groups.get(group, {"tag": tag, "mode": mode, "review": ""})
         if (g["tag"], g["mode"]) != (tag, mode):
             raise ValueError("Inconsistent group")
-        if via is None or isinstance(via, (str, bytes, dict)):
-            raise ValueError("Expected a sequence of route points")
         try:
-            start, end = list(start_offset), list(end_offset)
-            points = list(map(list, via))
+            start, end = _ordered(start_offset), _ordered(end_offset)
+            points = list(map(_ordered, _ordered(via)))
         except TypeError as exc:
             raise ValueError("Expected route coordinates") from exc
         if not _point(start) or not _point(end) or not all(map(_point, points)):

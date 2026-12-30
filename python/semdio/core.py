@@ -111,7 +111,7 @@ def connect(
     object b (at target_port when b is equipment)."""
     if uid in p["lines"]:
         raise ValueError("DUPLICATE_ID")
-    if sensing and mode != "signal":
+    if not isinstance(sensing, bool) or (sensing and mode != "signal"):
         raise ValueError("INVALID")
     p["lines"][uid] = dict(
         start=a,

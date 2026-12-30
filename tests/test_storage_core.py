@@ -24,6 +24,10 @@ class CoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "INVALID"):
             core.connect(p, "L", "sensor", "tank", sensing=True)
         self.assertFalse(p["lines"])
+        for flag in ("false", "true", 1, 0, None):
+            with self.assertRaisesRegex(ValueError, "INVALID"):
+                core.connect(p, "L", "sensor", "tank", mode="signal", sensing=flag)
+            self.assertFalse(p["lines"])
         core.connect(p, "L", "sensor", "tank", mode="signal", sensing=True)
         with self.assertRaisesRegex(ValueError, "DUPLICATE_ID"):
             core.connect(p, "L", "tank", "sensor")

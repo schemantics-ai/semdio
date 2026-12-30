@@ -44,6 +44,12 @@ class BuilderAtomic(unittest.TestCase):
             {"a": "stop", "source": "in"},
             {"via": ""},
             {"via": {}},
+            {"via": {(350, 80), (390, 80)}},
+            {"via": [{350: 0, 80: 1}]},
+            {"via": [bytes([11, 12])]},
+            {"start_offset": {1: 30, 2: 40}},
+            {"end_offset": {1, 2}},
+            {"end_offset": bytearray([11, 12])},
             {"via": [[330, 80], None]},
             {"via": [[330, 80], [380, float("inf")]]},
             {"start_offset": [0]},
@@ -82,6 +88,8 @@ class BuilderAtomic(unittest.TestCase):
         self.rejected(d.actuator, "drive", "missing", "A1", [0, -20])
         self.rejected(d.add, "bad id", "A1", "gate_valve", 50, 50, "valve")
         self.rejected(d.add, "v", "A1", "gate_valve", float("nan"), 50, "valve")
+        for flag in ("false", "true", 1, 0, None):
+            self.rejected(d.nozzle, "n", "tank", "N2", (-30, 0), inlet=flag)
         d.nozzle("n", "tank", "N2", (-30, 0), inlet=True)
         self.assertEqual(d.plant["objects"]["n"]["tag"], "T-1-N2")
         d.add("alias", "V-1", "gate_valve", 500, 100, "valve")

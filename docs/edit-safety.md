@@ -39,6 +39,12 @@ Registered direct blind-flange connections have their own validation.
 
 ## Building and editing
 
+Use Python booleans for nozzle direction (`inlet`), signal sensing
+(`sensing`) and point contacts (`joint`). A string such as `"false"`
+would otherwise reverse the intended direction or enable sensing.
+Pass ordered coordinate pairs for route offsets and waypoints. Mapping
+keys, sets and binary buffers cannot specify route geometry.
+
 The Python builder is incremental. A failed `connect` with a missing
 endpoint, unknown port or malformed coordinates leaves the line and
 stream tables unchanged. A successful builder call can still be part of
