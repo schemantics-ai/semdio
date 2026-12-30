@@ -4,6 +4,8 @@ import base64
 import csv
 import hashlib
 import json
+import unicodedata
+import warnings
 from collections import Counter
 from itertools import pairwise
 from pathlib import Path
@@ -71,6 +73,23 @@ def _xdata(row):
     return [(1000, data[i : i + 240]) for i in range(0, len(data), 240)]
 
 
+def _tag_origin(d):
+    """Describe the text's origin without implying engineering approval."""
+    if d.get("untagged"):
+        return "internal_id"
+    if d["group"] == "nozzle":
+        name = "".join(unicodedata.normalize("NFKC", d["name"]).split()).upper()
+        if name.startswith(("?", "TMP")):
+            return "placeholder"
+        if d.get("generated") or (
+            d.get("observedContact") and d.get("sourceTag") != d["tag"]
+        ):
+            return "derived"
+        if d.get("sourceTag") == d["tag"]:
+            return "source"
+    return "declared"
+
+
 def _csv(folder, records, loop_rows, formats):
     def safe(value):
         if isinstance(value, list):
@@ -101,6 +120,7 @@ def _csv(folder, records, loop_rows, formats):
                 d.get("loopIds", []),
                 d.get("positionsValve", ""),
                 part["binding"],
+                _tag_origin(d),
             ]
         )
     cols = [
@@ -132,6 +152,7 @@ def _csv(folder, records, loop_rows, formats):
                 "loop_ids",
                 "positions_valve",
                 "binding",
+                "tag_origin",
             ],
             objects,
         ),
@@ -265,7 +286,7 @@ def _dxf(path, records, token):
     doc.saveas(path)
 
 
-def _dexpi(plant, records, token):
+def _dexpi(plant, records, token, *, legacy_tags=False):
     """Conceptual model only. Strictly reject unsupported native mappings."""
     root = ET.Element("Model", name="SemdioPlant", uri="urn:semdio:1:" + token)
     for key in ("Core", "Plant"):
@@ -294,6 +315,9 @@ def _dexpi(plant, records, token):
         ET.SubElement(
             ET.SubElement(parent, "Data", property=key), "String"
         ).text = value
+
+    def has_tag(d):
+        return legacy_tags or _tag_origin(d) in ("declared", "source")
 
     def properties(parent, record):
         for name, value in sorted(record.get("properties", {}).items()):
@@ -464,7 +488,8 @@ def _dexpi(plant, records, token):
                 "ProcessEquipment." + spec.get("type", equipment[p["kind"]]),
                 uid(key),
             )
-            data(row, "TagName", d["tag"])
+            if has_tag(d):
+                data(row, "TagName", d["tag"])
             if doc and key in doc["tagParts"]:
                 for name, value in zip(
                     _document.TAG_FIELDS, doc["tagParts"][key], strict=True
@@ -479,7 +504,8 @@ def _dexpi(plant, records, token):
                 "Instrumentation.ProcessInstrumentationFunction",
                 uid(key),
             )
-            data(row, "ProcessInstrumentationFunctionNumber", d["tag"])
+            if has_tag(d):
+                data(row, "ProcessInstrumentationFunctionNumber", d["tag"])
             objects[key] = row
 
     def reference(parent, name, target):
@@ -505,7 +531,8 @@ def _dexpi(plant, records, token):
         drive = obj(
             system, "ControlledActuator", "Instrumentation.ControlledActuator", uid(aid)
         )
-        data(drive, "SubTagName", actuator["tag"])
+        if has_tag(actuator):
+            data(drive, "SubTagName", actuator["tag"])
         data(drive, "DeviceTypeName", spec["device"])
         classification(drive, "FailAction", spec["fail"])
         data(drive, "FailActionRepresentation", _instrumentation.FAIL[spec["fail"]])
@@ -573,7 +600,8 @@ def _dexpi(plant, records, token):
                 + controls.get("nozzles", {}).get(key, "ProcessNozzle"),
                 uid(key),
             )
-            data(row, "SubTagName", d["name"])
+            if has_tag(d):
+                data(row, "SubTagName", d["name"])
             objects[key] = row
     for key, record in sorted(registry.get("internals", {}).items()):
         cls = record["type"]
@@ -612,12 +640,18 @@ def _dexpi(plant, records, token):
             "VenturiTube": "PipingComponentNumber",
         }.get(kind, "PipingComponentName")
         tag = part["drawing"]["tag"]
-        if key not in connectors and not tag.startswith("TMP-"):
+        if (
+            key not in connectors
+            and not tag.startswith("TMP-")
+            and has_tag(part["drawing"])
+        ):
             data(row, attribute, tag)
         props = registry.get("components", {}).get(key, {})
         if _instrumentation.flow_element(part):
             if attribute in props and (
-                props[attribute] != tag or tag.startswith("TMP-")
+                props[attribute] != tag
+                or tag.startswith("TMP-")
+                or not has_tag(part["drawing"])
             ):
                 raise ValueError(
                     f"DEXPI_UNSUPPORTED: conflicting component number {key}"
@@ -768,7 +802,13 @@ def open_drawing(path):
     inspect_drawing(d.plant)
     if path.suffix == ".xml":
         if raw != _dexpi(d.plant, d.records(), token):
-            raise ValueError("CONFLICT: XML")
+            if raw != _dexpi(d.plant, d.records(), token, legacy_tags=True):
+                raise ValueError("CONFLICT: XML")
+            warnings.warn(
+                "Legacy XML includes internal tags. Check source identities before reuse.",
+                UserWarning,
+                stacklevel=2,
+            )
     else:
         import io
 
@@ -946,7 +986,11 @@ def _standalone(plant, fmt):
         unmapped(path + "/drawing", d, mapped)
         if fmt == "dexpi":
             fields[_pointer("/sheets/D01", uid)] = "no diagram layer"
-            if group == "boundary":
+            if _tag_origin(d) not in ("declared", "source"):
+                fields[path + "/drawing/tag"] = "internal or unconfirmed tag omitted"
+                if group == "nozzle":
+                    fields[path + "/drawing/name"] = "no source nozzle subtag"
+            elif group == "boundary":
                 fields[path + "/drawing/tag"] = "boundary label requires JSON"
                 if d.get("resolution") == "unresolved":
                     fields[path] = "open end has no DEXPI item reference"
