@@ -1,5 +1,23 @@
 # A checked DXF command
 
+### Build a model from observations
+
+Start with [author_sheet.py](author_sheet.py). It writes two revisions in
+a new folder with matching JSON and editable DXF. Run from the checkout.
+
+```sh
+PYTHONPATH=python uv run --no-project --python 3.12 --with "./python[exchange]" python experiments/author_sheet.py transfer
+```
+
+Use IDs for endpoints. Define every object and nozzle before connecting it.
+Nozzles have one physical pipe contact. Use a pipe tee only for a verified
+pipe branch. Keep uncertain signal paths separate. A blind flange requires
+a direct connection. Use `displayFields` only when the strings concatenate
+to the tag. For detached annotations, [review the links](README.md#check-standalone-tags-after-an-edit)
+before exporting a change.
+
+### Render existing JSON
+
 For a new symbol, save this as `symbols.json`. Each primitive uses local
 CAD coordinates relative to the insert, with positive Y pointing up.
 
