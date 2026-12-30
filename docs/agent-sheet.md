@@ -102,3 +102,5 @@ For pipe contact at an instrument, specify a side or explicitly select
 
 For instruments the JSON adapter accepts either `function` or
 `process_function` as a field name. Using both is an error.
+
+[Draw vessel heads, nozzles and instrument labels](../experiments/PROFILES.md)

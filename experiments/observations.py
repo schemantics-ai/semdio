@@ -91,7 +91,7 @@ def _endpoint(ref, objects, junctions, *, signal):
 
 
 def _link(row, where, ids, objects, junctions, connect, signal):
-    _keys(row, where, "id from to", "via group tag pending observed")
+    _keys(row, where, "id from to", "via group tag pending observed crossbar")
     _record(row, where, ids)
     if "observed" in row:
         _rows(row, "observed")
@@ -149,7 +149,12 @@ def build(data):
         ):
             row = dict(row)
             row["function"] = row.pop("process_function")
-        _keys(row, where, "id kind at", "tag size function pending label shape")
+        _keys(
+            row,
+            where,
+            "id kind at",
+            "tag size function pending label shape profile head notes",
+        )
         if row["kind"] in ("tee", "boundary", "pipe_tee", "pipe_boundary"):
             junctions.add(_text(row["id"], where))
             if row.get("tag") is None or row.get("tag") == "":
@@ -167,10 +172,14 @@ def build(data):
             params["shape"] = local[shape]
         if "size" in row:
             params["size"] = _pair(row["size"], where, positive=True)
-        objects[row["id"]] = sheet.add(**params)
+        params.pop("notes", None)
+        obj = objects[row["id"]] = sheet.add(**params)
+        for j, note in enumerate(_rows(row, "notes")):
+            _keys(note, f"{where}.notes[{j}]", "text offset", "height angle")
+            obj.note(**note)
     for index, row in enumerate(_rows(data, "nozzles")):
         where = f"nozzles[{index}]"
-        _keys(row, where, "id owner name offset", "inlet")
+        _keys(row, where, "id owner name", "inlet offset cap")
         _record(row, where, ids)
         owner = _text(row["owner"], where)
         if owner not in objects:
@@ -179,10 +188,13 @@ def build(data):
             raise ValueError(
                 f"{where}: {owner!r} is not equipment. Connect a valve or fitting directly at a side."
             )
+        if ("cap" in row) == ("offset" in row):
+            raise ValueError(f"{where}: choose exactly one of cap and offset")
         objects[row["id"]] = objects[owner].nozzle(
             row["name"],
             id=row["id"],
-            offset=row["offset"],
+            offset=row.get("offset"),
+            cap=row.get("cap"),
             inlet=row.get("inlet", False),
         )
         junctions.add(row["id"])
@@ -232,7 +244,7 @@ def build(data):
     return sheet, edit, notes
 
 
-def run(path, folder, *, replace=False):
+def run(path, folder, *, replace=False, strict=False):
     path, folder = Path(path), Path(folder)
     for name in _OUTPUTS:
         out = folder / name
@@ -244,21 +256,25 @@ def run(path, folder, *, replace=False):
     sheet, edit, notes = build(data)
     with TemporaryDirectory(dir=folder) as tmp:
         tmp = Path(tmp)
-        sheet.write(tmp / "model.json", tmp / "sheet.dxf")
+        sheet.write(tmp / "model.json", tmp / "sheet.dxf", strict=strict)
         revised = Sheet.load(tmp / "model.json")
         if edit is not None:
             revised[edit["id"]].move(dx=edit["dx"]).rename(edit["tag"])
-            revised.export(tmp / "edit.dxf")
+            revised.export(tmp / "edit.dxf", strict=strict)
         elif (folder / "edit.dxf").exists():
             raise FileExistsError("Prior edit.dxf would be stale. Use a fresh folder.")
         pending = {"notes": notes, "items": sheet.pending}
+        if review := sheet.review_connections():
+            pending["review"] = review
+        if edit is not None and (updated := revised.review_connections()) != review:
+            pending["editReview"] = updated
         (tmp / "pending.json").write_text(
             json.dumps(pending, allow_nan=False, indent=2) + "\n", encoding="utf-8"
         )
         for name in _OUTPUTS:
             if name != "edit.dxf" or edit is not None:
                 (tmp / name).replace(folder / name)
-    if notes or sheet.pending:
+    if notes or sheet.pending or "review" in pending or pending.get("editReview"):
         print("Review pending.json before using this drawing", file=sys.stderr)
     return pending
 
@@ -269,8 +285,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--replace", action="store_true", help="Replace prior output files"
     )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Stop before writing when connection review is needed",
+    )
     args = parser.parse_args()
     try:
-        run(args.input, Path.cwd(), replace=args.replace)
+        run(args.input, Path.cwd(), replace=args.replace, strict=args.strict)
     except (TypeError, ValueError, OSError, OverflowError, KeyError) as error:
         parser.error(str(error))

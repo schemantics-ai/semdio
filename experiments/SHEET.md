@@ -43,3 +43,5 @@ In a separate empty directory, save input.json and run `python -m observations i
 Keep model.json alongside sheet.dxf. The CLI reopens the original for edit.dxf. Review pending.json separately. Explicit null means untagged. The core stores the ID as a hidden placeholder.
 
 [Trial results and limits](../docs/agent-sheet.md)
+
+[Profiles and connection review](PROFILES.md)

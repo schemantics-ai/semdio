@@ -51,6 +51,13 @@ def check_contacts(drawing):
         if part.get("generated"):
             if midpoints.get(part["name"]) != part["offset"]:
                 raise ValueError(f"Detached generated nozzle {uid}")
+        elif owner.get("profile") == "vessel":
+            from profiles import vessel_offset
+
+            # Only straight walls and points on the actual curved heads count.
+            cap_y = abs(vessel_offset(2 * w, 2 * h, owner.get("head"), x, "top")[1])
+            if not (x == w and y <= cap_y or abs(y - cap_y) <= 1e-9):
+                raise ValueError(f"Off-profile observed nozzle {uid}")
         elif not ((x == w and y <= h) or (y == h and x <= w)):
             raise ValueError(f"Off-edge observed nozzle {uid}")
         # Same side convention as Drawing.nozzle, including corner ties.

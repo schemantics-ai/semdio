@@ -99,7 +99,9 @@ def block_cli(overrides=None, *, argv=None):
 def _sources(drawing, shapes):
     for uid, part in drawing.parts.items():
         name = part.get("shape", drawing.plant["objects"][uid]["kind"])
-        if name in shapes:
+        if "profile" in part:
+            yield uid, "outline"
+        elif name in shapes:
             yield uid, "custom"
         elif part.get("outline"):
             yield uid, "outline"
@@ -174,7 +176,10 @@ def _instances(drawing, library, modern):
         if not isfinite(angle):
             raise ValueError("Non-finite rotation")
         key = name
-        if modern and name not in library:
+        if "profile" in part:
+            name = part["profile"]
+            key = ("profile", name, part["width"], part["height"], part.get("head"))
+        elif modern and name not in library:
             key = (
                 name,
                 kind,
@@ -191,7 +196,13 @@ def _instances(drawing, library, modern):
                 uid if part.get("outline") else None,
             )
         if key not in blocks:
-            symbol = library.get(name)
+            if "profile" in part:
+                from profiles import geometry
+                from symbol_json import parse_shapes
+
+                symbol = parse_shapes({name: geometry(*key[1:])})[name]
+            else:
+                symbol = library.get(name)
             if modern and symbol is None:
                 symbol = _symbol(
                     dict(part, kind=kind, mounted=uid in mounted), x, y, angle
@@ -397,6 +408,10 @@ def _layout(scene, drawing, extras):
         x, y = obj["position"]
         part = drawing.parts[uid]
         items = obj["annotations"]
+        for j, (dx, dy, height, text, angle) in enumerate(
+            part.get("attachedNotes", [])
+        ):
+            owned(label(x + dx, y + dy, height, text, angle), uid, "object-note", j)
         for l, t, r, b in part.get("underlines", []):
             owned(path([(l, t), (r, b)]), uid, "underline", len(items))
         callout = part.get("callout")
@@ -412,6 +427,9 @@ def _layout(scene, drawing, extras):
             owned(circle(x + u, y + v, callout["width"] / 2), uid, "callout")
             if callout.get("leader"):
                 owned(leader(callout["leader"], x, y), uid, "leader")
+        if part.get("profile") == "capsule" and "function" in part:
+            h = part["height"]
+            owned(label(x, y - h / 10, h / 6, part["function"]), uid, "function")
         fields = part.get("displayFields", [])
         slots = part.get("fieldLayout", [])
         span = max(part.get("width", 16), part.get("height", 16))
@@ -446,6 +464,28 @@ def _layout(scene, drawing, extras):
         if route.get("color") == "red":
             row["color"] = "red"
         if row["mode"] == "signal":
+            if "crossbar" in route:
+                length = route["crossbar"]
+                if len(points) < 2 or not _finite(length) or length <= 0:
+                    raise ValueError("Invalid crossbar on a signal")
+                # Use the longest segment. An elbow added by a later move
+                # must not turn a symbol mark into a pipe or extra vertices.
+                (x, y), (u, v) = max(
+                    itertools.pairwise(points),
+                    key=lambda pair: hypot(
+                        pair[1][0] - pair[0][0], pair[1][1] - pair[0][1]
+                    ),
+                )
+                span = hypot(u - x, v - y)
+                if not span:
+                    raise ValueError("A crossbar requires a nonzero segment")
+                mx, my = (x + u) / 2, (y + v) / 2
+                dx, dy = (v - y) / span * length / 2, (x - u) / span * length / 2
+                owned(
+                    path([(mx - dx, my - dy), (mx + dx, my + dy)]),
+                    row["id"],
+                    "crossbar",
+                )
             style = route.get("style")
             if style in ("dashed", "pneumatic"):
                 row["dash"] = dash.copy()
@@ -555,9 +595,9 @@ def _write(source, shapes, extras, require_artwork=False):
                 entity = space.add_solid([(x, -y) for x, y in item["points"]])
             else:
                 raise ValueError(f"Unsupported annotation {op}")
-            if item["role"] == "data":
+            if item["role"] in ("data", "crossbar"):
                 entity.dxf.layer = "SIGNAL"
-            elif item["owner"] is not None and item["role"] != "underline":
+            if item["owner"] is not None and item["role"] not in ("data", "underline"):
                 _metadata(
                     entity, item["owner"], item["role"], str(item["index"]), app=DISPLAY
                 )
@@ -623,7 +663,7 @@ def restyle(plant, uid, shape):
     updated.validate()
     part = updated.parts[uid]
     part["shape"] = shape
-    for key in ("outline", "outlineOrigin", "outerSideWalls"):
+    for key in ("outline", "outlineOrigin", "outerSideWalls", "profile", "head"):
         part.pop(key, None)
     updated.validate()
     return updated

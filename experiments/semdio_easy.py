@@ -2,12 +2,14 @@
 
 import json
 import math
+import warnings
 from copy import deepcopy
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
 from easy_contacts import check_contacts
+from profiles import geometry, vessel_offset
 from semdio import Drawing
 from semdio.editable import VALVES, _loop_tag, _ordered, _point
 from semdio.library import SYMBOLS
@@ -144,6 +146,21 @@ def _function_matches(code, kind):
     )
 
 
+def _crossbar(mode, width):
+    if mode != "signal" or type(width) not in (int, float) or not 0 < width <= 2**53:
+        raise ValueError("Expected positive crossbar width on a signal")
+
+
+def _validate_profile(part):
+    if "profile" not in part:
+        if "head" in part:
+            raise ValueError("A head requires a vessel profile")
+        return
+    if any(field in part for field in ("shape", "outline")) or part.get("angle", 0):
+        raise ValueError("A profile requires an unrotated part without other artwork")
+    geometry(part["profile"], part["width"], part["height"], part.get("head"))
+
+
 def _check_extensions(d):
     """Validate facade-specific review records outside the core schema."""
     check_contacts(d)
@@ -155,6 +172,14 @@ def _check_extensions(d):
     unresolved = set()
     for uid, part in d.parts.items():
         _inside(size, d.position(uid), uid)
+        _validate_profile(part)
+        notes = part.get("attachedNotes", [])
+        if not isinstance(notes, list):
+            raise TypeError("Invalid attached notes")
+        for row in notes:
+            if not isinstance(row, list) or len(row) != 5 or not _loop_tag(row[3]):
+                raise ValueError("Invalid object note")
+            _placement([*row[:3], row[4]])
         if "untagged" in part and (
             part["untagged"] is not True
             or part["tag"] != uid
@@ -180,6 +205,8 @@ def _check_extensions(d):
 
     seen = set()
     for line in d.plant["lines"].values():
+        if "crossbar" in line.get("route", {}):
+            _crossbar(line["mode"], line["route"]["crossbar"])
         for end, field in (("start", "sourceName"), ("end", "targetName")):
             uid = line[end]
             if uid in unresolved:
@@ -261,6 +288,16 @@ class Part:
     def position(self):
         return tuple(self.sheet.drawing.position(self.id))
 
+    def note(self, text, *, offset, height=4, angle=0):
+        """Keep a visible annotation relative to this object, independent of its tag."""
+        if not _loop_tag(text):
+            raise ValueError("Expected printable note text")
+        x, y, h, a = _placement([*_pair(offset), height, angle])
+        self.sheet.drawing.parts[self.id].setdefault("attachedNotes", []).append(
+            [x, y, h, text, a]
+        )
+        return self
+
     def _mounted(self, group):
         return tuple(
             self.sheet[k]
@@ -291,8 +328,21 @@ class Part:
             raise AttributeError(name)
         return Port(self, name)
 
-    def nozzle(self, name, *, offset, inlet=False, id=None):
-        """Declare an observed nozzle at a relative point on the equipment box."""
+    def nozzle(self, name, *, offset=None, cap=None, inlet=False, id=None):
+        """Declare an observed nozzle by local offset or (cap side, local x)."""
+        if cap is not None:
+            parent = self.sheet.drawing.parts[self.id]
+            if (
+                offset is not None
+                or parent.get("profile") != "vessel"
+                or not isinstance(cap, (list, tuple))
+                or len(cap) != 2
+            ):
+                raise ValueError("Expected a vessel cap and no offset")
+            side, x = cap
+            offset = vessel_offset(
+                parent["width"], parent["height"], parent.get("head"), x, side
+            )
         uid = f"{self.id}_{name}" if id is None else id
         draft = Drawing(deepcopy(self.sheet.drawing.plant))
         if draft.parts[self.id].get("pending"):
@@ -462,6 +512,8 @@ class Sheet:
         pending=False,
         label=None,
         shape=None,
+        profile=None,
+        head=None,
     ):
         if type(pending) is not bool:
             raise ValueError("Expected boolean pending")
@@ -497,7 +549,17 @@ class Sheet:
             raise ValueError("Expected positive finite dimensions")
         if tag == "" and kind in ("pipe_tee", "pipe_boundary"):
             tag = None
+        if profile is not None or head is not None:
+            if profile is None or shape is not None:
+                raise ValueError("Specify a profile without custom shape")
+            geometry(profile, w, h, head)
+        if profile == "capsule" and tag is not None and label is None:
+            label = (0, h / 10, h / 6, 0)
         uid, fields = self._appearance(id, tag, h, label, shape)
+        if profile is not None:
+            fields["profile"] = profile
+        if head is not None:
+            fields["head"] = head
         if function is not None:
             fields["function"] = function
         if pending:
@@ -537,6 +599,7 @@ class Sheet:
         via=(),
         pending=False,
         observed=None,
+        crossbar=None,
     ):
         if type(pending) is not bool:
             raise ValueError("Expected boolean pending")
@@ -571,7 +634,11 @@ class Sheet:
             tag = self.drawing.groups.get(group, {}).get("tag", group)
         if observed is not None and not pending:
             raise ValueError("Use pending=True for an observed fragment")
+        if crossbar is not None:
+            _crossbar(mode, crossbar)
         if pending or any(self.drawing.parts[k].get("pending") for k, _ in ports):
+            if crossbar is not None:
+                raise ValueError("A pending signal cannot carry a crossbar")
             if not _identifier(group) or not _loop_tag(tag):
                 raise ValueError("Invalid pending group or tag")
             points = [_pair(p) for p in _ordered(via)]
@@ -636,7 +703,11 @@ class Sheet:
         (u, p, off), (v, q, last) = ends
         draft.connect(key, u, v, group, tag, via, mode, p, q, off, last)
         if mode == "signal":
-            staged["lines"][key]["route"]["style"] = "dashed"
+            route = staged["lines"][key]["route"]
+            if crossbar is None:
+                route["style"] = "dashed"
+            else:
+                route["crossbar"] = crossbar
         for index, field in enumerate(("sourceName", "targetName")):
             if draft.parts[ends[index][0]]["group"] == "junction":
                 staged["lines"][key]["route"][field] = ports[index][1]
@@ -664,8 +735,10 @@ class Sheet:
             )
         return doc
 
-    def export(self, dxf="sheet.dxf"):
-        self._document().saveas(dxf)
+    def export(self, dxf="sheet.dxf", *, strict=False):
+        doc = self._document()
+        self._review_export(strict)
+        doc.saveas(dxf)
 
     def save(self, model="model.json"):
         """Save editable JSON without rendering."""
@@ -675,9 +748,49 @@ class Sheet:
             json.dumps(self.drawing.plant, allow_nan=False), encoding="utf-8"
         )
 
-    def write(self, model="model.json", dxf="sheet.dxf"):
+    def review_connections(self):
+        """Report checks that need source evidence beyond structural validity."""
+        issues = []
+        for link in self.drawing.connections():
+            roles = {self.drawing.parts[link[k]]["group"] for k in ("start", "end")}
+            if "instrument" in roles and (
+                link["mode"] == "pipe" or roles.intersection({"nozzle", "fitting"})
+            ):
+                issues.append(
+                    {
+                        "code": "VERIFY_INSTRUMENT_MEDIUM",
+                        "line": link["id"],
+                        "mode": link["mode"],
+                        "start": link["start"],
+                        "end": link["end"],
+                    }
+                )
+            points = link["vertices"]
+            for i, (a, b, c) in enumerate(zip(points, points[1:], points[2:])):
+                dx, dy = b[0] - a[0], b[1] - a[1]
+                u, v = c[0] - b[0], c[1] - b[1]
+                if dx * v == dy * u and dx * u + dy * v < 0:
+                    issues.append(
+                        {
+                            "code": "RETRACED_SEGMENT",
+                            "line": link["id"],
+                            "vertex": i + 1,
+                        }
+                    )
+        return issues
+
+    def _review_export(self, strict):
+        issues = self.review_connections()
+        if issues:
+            detail = ", ".join(f"{row['code']} on {row['line']}" for row in issues)
+            if strict:
+                raise ValueError(detail)
+            warnings.warn(detail, UserWarning, stacklevel=3)
+
+    def write(self, model="model.json", dxf="sheet.dxf", *, strict=False):
         if Path(model).resolve() == Path(dxf).resolve():
             raise ValueError("Expected separate model and DXF paths")
         doc = self._document()
+        self._review_export(strict)
         self.save(model)
         doc.saveas(dxf)
