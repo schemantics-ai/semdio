@@ -98,12 +98,11 @@ def registers(sheet):
     return result
 
 
-def trace(sheet, start, mode, include_review):
+def trace(sheet, start, mode, include_review, *, ids=None):
     """Return reachable IDs and segments. No inferred internal paths through tanks."""
     if mode not in ("pipe", "signal"):
         raise ValueError("Expected pipe or signal")
-    d = sheet.drawing
-    if start not in d.parts:
+    if start not in (sheet.drawing.parts if ids is None else ids):
         raise KeyError(start)
     graph = defaultdict(list)
     flags = {}

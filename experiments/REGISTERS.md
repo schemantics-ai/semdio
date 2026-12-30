@@ -44,3 +44,5 @@ Only supply a nozzle tag when the source explicitly gives the full owner-qualifi
 When source evidence confirms an existing medium, use `s.verify_medium("wire", "signal", reviewer="engineer", evidence="approved instrument schedule, row 8")`. The caller supplies the evidence. Semdio validates the binding to the current line, mode and contacts. It cannot authenticate the source. This operation cannot change the medium, clear route warnings, or approve a pending proposal.
 
 Sheet JSON includes derived connectionReview records where needed. DXF carries SEMDIO_REVIEW XDATA on flagged lines. Use strict=True on write or export to stop when a connection is flagged. Inspect pending and the register review list separately. Low-level Drawing APIs expose the raw graph and do not enforce these experimental Sheet filters.
+
+[Optional signal checks against a registered source image](SOURCE_REVIEW.md) produce a separate candidate view for review.
