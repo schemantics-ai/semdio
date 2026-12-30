@@ -64,6 +64,7 @@ def package(scene, view_box, *, stroke=0.5):
         "groups": groups,
         "objects": objects,
         "lines": lines,
+        "pending": scene.get("pending", []),
     }
 
 

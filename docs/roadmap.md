@@ -48,6 +48,19 @@ checks a million randomized edits and rejects deliberately damaged models.
 The single-sheet engines share this contract. Cross-sheet review is currently
 a Python feature. Coverage of the core does not imply coverage of every adapter.
 
+Python now inventories disputed contacts in one pass. The experimental
+[review viewer](viewer.md#inspect-disputed-routes) keeps their graphics
+visible and excludes them from traversal. [Contact recovery](edit-safety.md#diagnose-and-recover-contacts)
+requires an approved prior revision.
+
+Keep tag interpretation in the calling application for now. A person or
+agent can interpret a legend and propose loop membership. Review tools
+should preserve the raw tag, evidence and approval status separately.
+The offline engine traces recorded signals and reads explicit `loopIds`.
+Neither a matching number nor a signal path authorizes a membership change.
+Consider a shared rule adapter only when independent callers need the same
+approved rules.
+
 ## 3. Rendering fidelity
 
 The [shared renderer and viewer plan](shared-renderer.md) covers the open

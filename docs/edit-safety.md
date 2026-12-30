@@ -41,6 +41,32 @@ it as a POINT. Review still flags it as `direct_joint`. Only set
 contact. This marker alone cannot establish a DEXPI direct connection.
 Registered direct blind-flange connections have their own validation.
 
+## Diagnose and recover contacts
+
+After other checks pass, Python raises `semdio.editable.RouteConflicts`
+(a `ValueError`) for all disputed contacts together. Its `shared` mapping
+lists line IDs by (object ID, port), using `None` for a nozzle. Its
+`collapsed` tuple lists unmarked point routes. The experimental
+[viewer](viewer.md#inspect-disputed-routes) can display both groups.
+
+If you have verified the provenance of an approved revision of the same
+drawing, the repository experiment accepts two decoded JSON dictionaries.
+
+```python
+from contact_repair import restore_contacts
+
+revision, changes = restore_contacts(source, trusted=approved)
+```
+
+The helper validates the prior revision and works on a copy. It can restore
+a missing joint flag or a disputed port ID. It checks the drawing name,
+affected stream records, endpoint objects and positions, and requires each
+restored line to match the approved record in full. It validates the result
+before returning a new drawing and a list of (line, field, before, after)
+changes. Any mismatch aborts the batch. Unrelated edits remain intact.
+The helper cannot authenticate the prior revision or infer a tee from
+overlapping lines.
+
 ## Building and editing
 
 Use Python booleans for nozzle direction (`inlet`), signal sensing

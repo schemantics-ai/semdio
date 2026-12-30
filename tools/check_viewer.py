@@ -7,7 +7,7 @@ from statistics import median
 
 from playwright.sync_api import sync_playwright
 from semdio import Drawing
-from semdio_render import scene_geometry
+from semdio_render import review_scene, scene_geometry
 from viewer_demo import demo
 from viewer_export import package, viewer_html
 
@@ -109,6 +109,29 @@ def check(page, folder):
     page.set_viewport_size({"width": 1260, "height": 750})
 
 
+def check_pending(page, folder):
+    d = Drawing.create("Check shared contact")
+    for uid, x in (("a", 40), ("b", 110), ("c", 180)):
+        d.add(uid, uid.upper(), "gate_valve", x, 50, "valve")
+    d.connect("first", "a", "b", "g", "Feed")
+    d.connect("second", "a", "c", "g", "Feed")
+    d.connect("trip", "b", "c", "ctrl", "Trip", mode="signal")
+    snapshot = package(review_scene(d), (0, 0, 220, 100))
+    source = folder / "pending.html"
+    source.write_text(viewer_html("Review", {"Review": snapshot}), encoding="utf-8")
+    page.goto(source.as_uri())
+    assert page.locator("[data-review]").count() == 2
+    assert page.evaluate('semdio.trace("a","pipe")') == [{"type": "object", "id": "a"}]
+    assert page.evaluate('semdio.ports("a").out') == []
+    for uid in ("first", "second", "first"):
+        page.locator("#reviews").click()
+        assert page.locator("[data-review].selected").get_attribute("data-id") == uid
+        assert page.evaluate('id=>semdio.trace(id,"pipe","connection")', uid) == []
+        assert page.locator("#modes button:disabled").count() == 3
+    assert len(page.evaluate('semdio.trace("b","signal")')) == 3
+    page.screenshot(path=folder / "pending.png")
+
+
 def benchmark(page, path):
     paint = []
     for _ in range(5):
@@ -184,6 +207,7 @@ def run(folder, channel):
         page.set_default_timeout(4000)
         page.on("pageerror", lambda e: errors.append(str(e)))
         check(page, folder)
+        check_pending(page, folder)
         report = {"browser": browser.version}
         for stem in ("index", "dense"):
             report[stem] = benchmark(page, folder / (stem + ".html"))

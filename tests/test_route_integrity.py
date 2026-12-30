@@ -182,3 +182,39 @@ class MalformedInput(unittest.TestCase):
             del node[rest[-1]]
             with self.subTest(path=path), self.assertRaises(ValueError):
                 Drawing(plant).validate()
+
+
+class ConflictInventory(unittest.TestCase):
+    def test_all_ports_and_collapsed_edges_before_review(self):
+        from semdio.editable import RouteConflicts
+
+        d = pair()
+        d.add("tank", "T1", "tank", 60, 120, "equipment", width=60, height=60)
+        d.nozzle("n", "tank", "N1", [30, 0])
+        d.connect("z", "n", "a", "g", "Main")
+        d.connect("x", "b", "n", "g", "Main")
+        d.connect("y", "n", "c", "g", "Main")
+        d.connect(
+            "short", "a", "b", "g", "Main", start_offset=[60, 0], end_offset=[-60, 0]
+        )
+        d.connect("other", "a", "c", "g", "Main")
+        d.connect("sig", "n", "b", "siggroup", "Trip", mode="signal")
+        original = deepcopy(d.plant)
+        for _ in range(2):
+            with self.assertRaises(RouteConflicts) as caught:
+                Drawing(original).validate()
+            self.assertEqual(caught.exception.collapsed, ("short",))
+            self.assertEqual(
+                caught.exception.shared,
+                {
+                    ("n", None): ("x", "y", "z"),
+                    ("a", "out"): ("other", "short"),
+                    ("c", "in"): ("other", "y"),
+                },
+            )
+            self.assertEqual(original, d.plant)
+            original["lines"] = dict(reversed(original["lines"].items()))
+        d.parts["a"]["width"] = -1
+        with self.assertRaises(ValueError) as invalid:
+            d.validate()
+        self.assertNotIsInstance(invalid.exception, RouteConflicts)

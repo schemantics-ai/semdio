@@ -7,6 +7,7 @@ from math import cos, hypot, isfinite, radians, sin
 from statistics import median
 
 from semdio import Drawing
+from semdio.editable import RouteConflicts
 
 
 @dataclass
@@ -214,7 +215,37 @@ def scene_geometry(plant, extras=None, *, shapes=None, require_artwork=False):
     return _scene(plant, shapes, {} if extras is None else extras, require_artwork)
 
 
-def _scene(source, shapes, extras, require_artwork):
+def review_scene(plant, extras=None, *, shapes=None):
+    """Display all disputed routes separately, without admitting them to the graph."""
+    return _scene(plant, shapes, {} if extras is None else extras, False, review=True)
+
+
+def _disputes(drawing, conflict):
+    reasons = {}
+    for (uid, port), ids in conflict.shared.items():
+        socket = f"{uid}.{port}" if port else f"nozzle {uid}"
+        for line in ids:
+            reasons.setdefault(line, []).append(
+                f"Shared contact at {socket}: {', '.join(ids)}"
+            )
+    for line in conflict.collapsed:
+        edge = drawing.plant["lines"][line]
+        a, b = edge["start"], edge["end"]
+        reason = "Zero-length route"
+        if (
+            edge["mode"] == "pipe"
+            and not edge["route"]["via"]
+            and (
+                drawing.parts[a].get("attachedTo") == b
+                or drawing.parts[b].get("attachedTo") == a
+            )
+        ):
+            reason += ". Attachment metadata suggests a possible joint. Verify before approval"
+        reasons.setdefault(line, []).append(reason)
+    return reasons
+
+
+def _scene(source, shapes, extras, require_artwork, *, review=False):
     modern = extras is not None
     extras = {} if extras is None else extras
     if not isinstance(extras, dict):
@@ -234,7 +265,13 @@ def _scene(source, shapes, extras, require_artwork):
             raise ValueError("Invalid arrow placement")
     # Never dispatch validation to a presentation adapter.
     drawing = Drawing(source.plant if isinstance(source, Drawing) else source)
-    drawing.validate()
+    reasons = {}
+    try:
+        drawing.validate()
+    except RouteConflicts as conflict:
+        if not review:
+            raise
+        reasons = _disputes(drawing, conflict)
     library = {} if modern else defaults()
     library.update(shapes or {})
     origins = dict(_sources(drawing, library))
@@ -275,8 +312,18 @@ def _scene(source, shapes, extras, require_artwork):
         "annotations": [],
     }
     if modern:
-        _contacts(scene, drawing)
         _layout(scene, drawing, extras)
+        if reasons:
+            scene["pending"] = []
+            accepted = []
+            for row in scene["connections"]:
+                if row["id"] in reasons:
+                    row["issues"] = reasons[row["id"]]
+                    scene["pending"].append(row)
+                else:
+                    accepted.append(row)
+            scene["connections"] = accepted
+        _contacts(scene, drawing)
     return scene
 
 

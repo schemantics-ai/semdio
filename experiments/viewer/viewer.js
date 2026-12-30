@@ -13,7 +13,7 @@ function build([tag, attrs, value, children]) {
         name,
       ) ||
       (["stroke", "fill"].includes(name) &&
-        !["none", "currentColor", "red"].includes(v))
+        !["none", "currentColor", "red", "#be4118"].includes(v))
     )
       throw Error("Invalid SVG property");
     node.setAttribute(name, v);
@@ -59,7 +59,8 @@ function trace(start, filter) {
     const k = queue.pop();
     if (result.has(k)) continue;
     const record = records.get(k);
-    if (!record || (record.mode && record.mode !== filter)) continue;
+    if (!record || record.issues || (record.mode && record.mode !== filter))
+      continue;
     result.add(k);
     for (const other of edges.get(k) || []) queue.push(other);
   }
@@ -74,6 +75,7 @@ function bounds(k) {
 function select(k, filter = "") {
   const record = records.get(k);
   if (!record) throw Error("Missing drawing ID");
+  if (record.issues) filter = "";
   const network = filter ? trace(k, filter) : [];
   for (const node of marked) node.classList.remove("selected", "traced");
   marked.clear();
@@ -96,6 +98,13 @@ function select(k, filter = "") {
     html("h2", record.tag),
     html("p", record.kind?.replaceAll("_", " ") || record.mode + " connection"),
   );
+  if (record.issues) {
+    for (const reason of record.issues) {
+      const warning = html("p", reason);
+      warning.className = "warning";
+      info.append(warning);
+    }
+  }
   field("Object ID", record.id);
   if (record.owner)
     field("Mounted on", records.get(obj(record.owner))?.tag || record.owner);
@@ -122,12 +131,16 @@ function select(k, filter = "") {
   }
   const box = bounds(k);
   field("Bounds", +box.width.toFixed(2) + " × " + +box.height.toFixed(2));
-  for (const b of get("modes").children)
+  for (const b of get("modes").children) {
+    b.disabled = !!record.issues;
     b.setAttribute("aria-pressed", b.dataset.mode === mode);
+  }
   const rows = network.filter((r) => r.mode);
-  get("summary").textContent = mode
-    ? rows.length + " " + mode + " connections · undirected"
-    : "Choose a network to follow its connections.";
+  get("summary").textContent = record.issues
+    ? "Excluded from all traces. Check the source before editing."
+    : mode
+      ? rows.length + " " + mode + " connections · undirected"
+      : "Choose a network to follow its connections.";
   const links = get("links");
   links.replaceChildren();
   if (record.owner)
@@ -141,6 +154,12 @@ function select(k, filter = "") {
       links.append(
         button("Mount · " + records.get(obj(id)).tag, () => select(obj(id))),
       );
+  for (const issue of current.pending || []) {
+    if (!record.mode && (record.id === issue.start || record.id === issue.end))
+      links.append(
+        button("Review · " + issue.id, () => select(line(issue.id))),
+      );
+  }
   const neighbours = mode
     ? network
     : [...(edges.get(k) || [])].map((id) => records.get(id));
@@ -190,6 +209,33 @@ function apply(snapshot, rebuild = false) {
       graph.get(dest).add(k);
     }
   }
+  const pending = snapshot.pending || [];
+  for (const entry of pending) {
+    const k = line(entry.id);
+    if (index.has(k) || !entry.issues?.length)
+      throw Error("Invalid pending route");
+    register(k, entry.id, entry);
+  }
+  const review = get("reviews");
+  review.hidden = !pending.length;
+  review.textContent = "Review routes (" + pending.length + ") →";
+  review.onclick = () => {
+    const i = pending.findIndex((r) => line(r.id) === selected);
+    const k = line(pending[(i + 1) % pending.length].id);
+    select(k);
+    const box = bounds(k);
+    const [, , w, h] = current.viewBox.split(" ").map(Number);
+    const scale = Math.max(0.08, (1.5 * box.width) / w, (1.5 * box.height) / h);
+    sheet.setAttribute(
+      "viewBox",
+      [
+        box.x + (box.width - w * scale) / 2,
+        box.y + (box.height - h * scale) / 2,
+        w * scale,
+        h * scale,
+      ].join(" "),
+    );
+  };
   for (const [k, old] of previous) {
     if (next.get(k) !== old) old.node.remove();
     if (!next.has(k)) changes++;
@@ -213,7 +259,7 @@ function apply(snapshot, rebuild = false) {
   let i = 0;
   for (const [k, r] of records) {
     const option = find.options[i++];
-    const label = r.tag + " · " + r.id;
+    const label = (r.issues ? "Review · " : "") + r.tag + " · " + r.id;
     if (!option) find.append(new Option(label, k));
     else if (option.value !== k || option.text !== label)
       option.replaceWith(new Option(label, k));
@@ -291,7 +337,9 @@ sheet.onpointerup = () => {
     select(line(event.target.dataset.anchorLine));
   else {
     const owner = event.target.dataset.owner;
-    const matches = current.lines.filter((r) => r.group === owner);
+    const matches = current.lines
+      .concat(current.pending || [])
+      .filter((r) => r.group === owner);
     if (matches.length === 1) select(line(matches[0].id));
   }
 };

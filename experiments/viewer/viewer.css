@@ -229,3 +229,23 @@ p {
 #sheet [data-type="connection"] > polyline {
   pointer-events: stroke;
 }
+#reviews,
+.warning {
+  color: #9c3719;
+  background: #fff3e8;
+  border: 1px solid #edbb99;
+  padding: 10px;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+#reviews {
+  width: 100%;
+  margin-bottom: 18px;
+}
+#sheet [data-review].selected > * {
+  stroke: #0064d3;
+}
+#modes button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

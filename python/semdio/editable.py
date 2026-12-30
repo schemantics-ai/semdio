@@ -112,6 +112,21 @@ def _check_contact(part, offset):
             raise ValueError("Detached valve contact")
 
 
+class RouteConflicts(ValueError):
+    """All shared physical contacts and unmarked point routes in one drawing."""
+
+    def __init__(self, shared, collapsed):
+        self.shared = {key: tuple(sorted(ids)) for key, ids in sorted(shared.items())}
+        self.collapsed = tuple(sorted(collapsed))
+        reasons = [
+            f"{uid}: pipe port {port or '(nozzle)'} already used by {', '.join(ids)}"
+            for (uid, port), ids in self.shared.items()
+        ]
+        if self.collapsed:
+            reasons.append(f"Zero-length route: {list(self.collapsed)}")
+        super().__init__("; ".join(reasons))
+
+
 class _MalformedTable(ValueError):
     """The drawing could not build its object and stream indexes."""
 
@@ -774,6 +789,7 @@ class Drawing:
             ):
                 raise ValueError(f"{k}: invalid nozzle slide axis or limit")
         pipe_ports = {}
+        shared = {}
         collapsed = set()
         for k, e in self.plant["lines"].items():
             if k in attachments:
@@ -808,10 +824,9 @@ class Drawing:
                     # A nozzle has one physical contact even when flow reverses.
                     socket = (e[side], None if part["group"] == "nozzle" else port)
                     if socket in pipe_ports:
-                        raise ValueError(
-                            f"{k}: pipe port {e[side]}.{port} already used by {pipe_ports[socket]}"
-                        )
-                    pipe_ports[socket] = k
+                        shared.setdefault(socket, [pipe_ports[socket]]).append(k)
+                    else:
+                        pipe_ports[socket] = k
                 if (e[side], port) in parked:
                     raise ValueError("Occupied socket marked vacant")
                 _check_contact(part, route[side])
@@ -842,12 +857,13 @@ class Drawing:
 
         _piping.index(self.plant)
         if collapsed:
-            invalid = collapsed - _piping.direct_ids(self.plant)
-            if invalid:
-                raise ValueError(f"Zero-length route: {sorted(invalid)}")
+            collapsed.difference_update(_piping.direct_ids(self.plant))
         _document.validate(self.plant)
         _engineering.validate(self.plant)
         _instrumentation.validate(self.plant)
+        # Only permit a diagnostic preview after every unrelated check has passed.
+        if shared or collapsed:
+            raise RouteConflicts(shared, collapsed)
 
     def _link(self, op, key, target, port, side, group, line):
         objects = self.plant["objects"]

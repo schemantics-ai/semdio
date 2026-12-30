@@ -42,6 +42,27 @@ inspector marks schematic substitutions as approximate. Set
 requires a field or an explicit visibility setting. The inspector still
 shows the model tag for hidden labels.
 
+## Inspect disputed routes
+
+For an unapproved revision, start with the raw JSON. Replace the drawing
+and scene construction above with the following lines.
+
+```python
+import json
+from semdio_render import review_scene
+
+scene = review_scene(json.loads(Path("sheet.json").read_text(encoding="utf-8")))
+```
+
+**Review routes** cycles through orange markers for shared pipe contacts
+and unmarked zero-length routes. Each pending record keeps its ID, geometry,
+endpoints and reasons. All claimants of a shared contact stay out of the
+connection count, port contacts and traces. A trace can therefore stop at
+a disputed branch. Attachment hints require human confirmation.
+
+Other validation failures still stop the preview. The original model stays
+unchanged. Use [strict validation](edit-safety.md) before exporting.
+
 ## Browser API
 
 The standalone page exposes `window.semdio`. Object IDs and connection

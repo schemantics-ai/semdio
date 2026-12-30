@@ -1,5 +1,6 @@
 """Detailed read-only SVG for a detached Semdio scene. No CAD runtime required."""
 
+from itertools import chain
 from math import cos, isfinite, radians, sin
 from xml.etree import ElementTree as ET
 
@@ -146,7 +147,7 @@ def render_scene(scene, view_box, *, stroke=0.25):
         if tag["visible"]:
             text(g, tag["position"], obj["tag"], tag["height"])
         annotations(g, obj["annotations"])
-    for row in scene["connections"]:
+    for row in chain(scene["connections"], scene.get("pending", [])):
         g = ET.SubElement(
             root,
             "g",
@@ -172,6 +173,13 @@ def render_scene(scene, view_box, *, stroke=0.25):
             node.set("stroke-width", number(row["strokeWidth"]))
         if "dash" in row:
             node.set("stroke-dasharray", pair(row["dash"]))
+        if row.get("issues"):
+            g.set("data-review", "pending")
+            node.set("stroke", "#be4118")
+            node.set("stroke-width", number(2 * stroke))
+            node.attrib.pop("stroke-dasharray", None)
+            if len(vertices) == 1:
+                node.set("r", number(4 * stroke))
         annotations(g, row["annotations"])
     annotations(root, scene["annotations"])
     svg = ET.tostring(root, encoding="unicode")
