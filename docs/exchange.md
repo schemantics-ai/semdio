@@ -78,6 +78,12 @@ Each output is assessed on its own. A loop definition missing from
 `objects.csv` is flagged even when the separate loop register is requested.
 The loop register intentionally covers loop records only.
 
+Standalone DEXPI 2.0.1 exports loop IDs, optional numbers and references
+to instrument functions. Empty loops remain present. Valve, actuator and
+other non-instrument memberships require the companion JSON. Inspect
+`losses` before sharing standalone files. The diagnostic subset from
+`review_dexpi` omits loops entirely. See the [external edit tests](loop-exchange.md).
+
 ## Reopening a pair
 
 Keep `drawing.dxf.json` beside `drawing.dxf` and

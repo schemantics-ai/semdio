@@ -21,7 +21,9 @@ class Pilot(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.edit("a", [dict(op="rename", id="tank", value="X")])
         self.assertEqual(original, p.dumps())
-        self.assertEqual(Project.loads(original).sheet("a").route("feed")[0], [163, 100])
+        self.assertEqual(
+            Project.loads(original).sheet("a").route("feed")[0], [163, 100]
+        )
         self.assertEqual(p.sheet("b").route("feed")[0], [140, 100])
 
     def test_session(self):
@@ -95,3 +97,78 @@ class Pilot(unittest.TestCase):
         bad["cursor"] = 9999
         with self.assertRaises(ValueError):
             Session.loads(json.dumps(bad))
+
+
+class CrossSheetLoops(unittest.TestCase):
+    def setUp(self):
+        base = sheet("OP-1")
+        base.parts["valve"]["loopIds"] = ["L", "pending"]
+        a, _ = base.edit("define_loop", "L", "FC-1")
+        b, _ = base.edit("define_loop", "R", "FC-1")
+        b, _ = b.edit("set_loops", "valve", ["R"])
+        self.project = Project({"a": a, "b": b, "c": a})
+        self.refs = [("a", "L"), ("b", "R")]
+
+    def test_register_roundtrip(self):
+        p = self.project
+        v1 = p.dumps()
+        self.assertEqual(json.loads(v1)["format"], Project.FORMAT)
+        self.assertTrue(all(r["project_id"] is None for r in p.loop_records()))
+        p.identify_loop("global", self.refs, evidence="index row 4")
+        self.assertEqual(json.loads(p.dumps())["format"], Project.LOOP_FORMAT)
+        q = Project.loads(p.dumps())
+        self.assertEqual(q.dumps(), p.dumps())
+        q.rename_loop("global", "FC-2")
+        q.edit("b", [{"op": "set_loops", "id": "valve", "value": []}])
+        linked = [r for r in q.loop_records() if r["project_id"]]
+        self.assertEqual(
+            [(r["sheet"], r["id"], r["tag"], r["members"]) for r in linked],
+            [("a", "L", "FC-2", ["valve"]), ("b", "R", "FC-2", [])],
+        )
+        self.assertEqual(linked[0]["evidence"], "index row 4")
+        linked[0]["members"].clear()
+        self.assertEqual(q.sheet("a").parts["valve"]["loopIds"], ["L", "pending"])
+        self.assertEqual(q.sheet("c").plant["controlLoops"]["L"], "FC-1")
+        self.assertEqual(Project.loads(q.dumps()).loop_records(), q.loop_records())
+        p.unlink_loop("global")
+        self.assertEqual(p.dumps(), v1)
+
+    def test_conflicts_are_atomic(self):
+        p = self.project
+        p.identify_loop("global", self.refs, evidence="index")
+        before = p.dumps()
+        for refs in (
+            [],
+            [["a"]],
+            [("a", "pending")],
+            [("bad", "id")],
+            [("a", "L")],
+            [("c", "L")] * 2,
+        ):
+            with self.assertRaises(ValueError):
+                p.identify_loop("other", refs, evidence="test")
+        for tag in ("", "\n"):
+            with self.assertRaises(ValueError):
+                p.rename_loop("global", tag)
+        for command in (
+            [{"op": "rename_loop", "id": "L", "value": "FC-99"}],
+            [
+                {"op": "set_loops", "id": "valve", "value": []},
+                {"op": "remove_loop", "id": "L"},
+            ],
+        ):
+            with self.assertRaises(ValueError):
+                p.edit("a", command)
+        self.assertEqual(p.dumps(), before)
+        data = json.loads(before)
+        data["sheets"]["b"]["controlLoops"]["R"] = "conflict"
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            Project.loads(json.dumps(data))
+        for key, value in [
+            ("format", Project.FORMAT),
+            ("loops", {}),
+            ("loops", None),
+            ("format", "unknown"),
+        ]:
+            with self.assertRaises(ValueError):
+                Project.loads(json.dumps({**data, key: value}))

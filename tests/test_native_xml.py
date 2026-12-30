@@ -109,3 +109,55 @@ class NativeXML(unittest.TestCase):
         ET.fromstring(new)
         self.assertEqual(self.inspect(new)["objects"][tank]["tag"], "T&2")
         self.assertEqual(self.inspect(new)["segments"], report["segments"])
+
+    def test_control_loop_references(self):
+        d = Drawing.create("Controls")
+        d.add(
+            "pi",
+            "PI-1",
+            "pressure_indicator",
+            100,
+            100,
+            "instrument",
+            loopIds=["A", "legacy"],
+        )
+        d.add(
+            "pt", "PT-1", "pressure_transmitter", 210, 100, "instrument", loopIds=["A"]
+        )
+        d.add("tank", "T-1", "tank", 410, 100, "equipment", width=40, height=60)
+        d = d.transaction(
+            [
+                {"op": "define_loop", "id": "A", "value": "FC-101"},
+                {"op": "define_loop", "id": "vacant", "value": "FC-999"},
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            for tag in ("FC-101", "FC-105"):
+                if tag != "FC-101":
+                    d = d.transaction([{"op": "rename_loop", "id": "A", "value": tag}])
+                export_drawing(d, tmp, formats="dexpi")
+                raw = (Path(tmp) / "drawing.dexpi.xml").read_bytes()
+                report = self.inspect(raw)
+                self.assertFalse(report["issues"])
+                self.assertEqual(report["objects"]["loop_id_41"]["tag"], tag)
+                self.assertEqual(
+                    report["objects"]["loop_id_766163616e74"]["tag"], "FC-999"
+                )
+                self.assertFalse(report["objects"]["loop_id_6c6567616379"]["tag"])
+                self.assertEqual(
+                    sorted(
+                        r["target"]
+                        for r in report["references"]
+                        if r["owner"] == "loop_id_41"
+                    ),
+                    ["id_7069", "id_7074"],
+                )
+        root = ET.fromstring(raw)
+        refs = root.find(
+            ".//Object[@id='loop_id_41']/References[@property='ProcessInstrumentationFunctions']"
+        )
+        refs.set("objects", refs.get("objects") + " #id_7069 #id_74616e6b #missing")
+        self.assertEqual(
+            {issue["reason"] for issue in self.inspect(ET.tostring(root))["issues"]},
+            {"wrong_loop_member_type", "duplicate_loop_member", "dangling_reference"},
+        )

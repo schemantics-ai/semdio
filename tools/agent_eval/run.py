@@ -89,7 +89,10 @@ def prepare(folder, semdio, offset):
 
 
 def run(folder, semdio, offset):
-    prompt = prepare(folder, semdio, offset)
+    launch(folder, prepare(folder, semdio, offset))
+
+
+def launch(folder, prompt):
     cmd = [
         "codex",
         "exec",

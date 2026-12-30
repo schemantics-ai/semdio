@@ -48,3 +48,44 @@ class Exercise(TestCase):
                     )
                     with self.assertRaises(AssertionError):
                         verify(stale.plant, dst, crest)
+
+    def test_assembly_faults_after_readback(self):
+        import ezdxf
+        from assembly import later, models
+        from assembly_check import check
+        from semdio_render import export
+
+        vane = (
+            Shape()
+            .polygon((-13, 0), (-4, 9), (11, 6), (11, -6), (-4, -9))
+            .circle((3, -1), 3)
+            .line((-5, -5), (-5, 5))
+        )
+        with TemporaryDirectory() as tmp:
+            dst = Path(tmp) / "candidate.dxf"
+            original = Path(tmp) / "sheet.dxf"
+            for pair in (1, 2, 3):
+                for model in [*models(pair).values(), later(pair)]:
+                    export(model, shapes={"vane": vane}).saveas(original)
+                    check(model, original)
+            for app, uid, index, bad in [
+                ("SEMDIO", "a0", 3, "v2"),
+                ("SEMDIO", "n2", 3, "t1"),
+                ("SEMDIO", "cmd1", 4, "a0"),
+                ("SEMDIO", "out1", 3, "in"),
+                ("SEMDIO_DISPLAY", "g0", 1, "field"),
+            ]:
+                with self.subTest(uid=uid):
+                    doc = ezdxf.readfile(original)
+                    for entity in doc.modelspace():
+                        if entity.has_xdata(app):
+                            values = list(entity.get_xdata(app))
+                            if values[0].value == uid:
+                                values[index] = (1000, bad)
+                                entity.set_xdata(app, values)
+                                break
+                    else:
+                        self.fail(uid)
+                    doc.saveas(dst)
+                    with self.assertRaises((AssertionError, KeyError)):
+                        check(model, dst)

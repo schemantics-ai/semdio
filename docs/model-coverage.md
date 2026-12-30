@@ -26,7 +26,7 @@ Verificator example targets DEXPI 1.3. It provides no evidence of 2.0.1 support.
 | Pipe and signal paths | Trace physical adjacency separately | No flow calculation or valve-state simulation | [Tracing](../tests/test_trace.py) |
 | Mounted valve actuators | Edit a mount, move the valve and retain the actuator tag, owner and signal endpoint | Sheet offsets only. No mechanical simulation. | [Assembly parity](../tests/test_parity.py) and [DXF](../experiments/test_cli.py) |
 | Positioners and loops | Retain the valve reference on rename and reject invalid targets and duplicate memberships | No mechanical constraints or control logic | [Control relationships](../tests/test_parity.py) |
-| Control loop register | Rename a loop, edit membership, extract members and reject deletion while in use | Sheet-local. Null tags require review. | [Command parity](../tests/test_parity.py) and [CSV](../tests/test_exchange_rc.py) |
+| Control loop register | Rename a loop, edit membership, extract members and reject deletion while in use | Cross-sheet associations require Python and explicit evidence. Null tags require review. | [Command parity](../tests/test_parity.py) and [CSV](../tests/test_exchange_rc.py) |
 | Owned annotations | Translate a bubble with its owner or attach a tag to a fraction of a pipe route | Fixed labels stay on the sheet. Splitting keeps the original segment ID. | [Annotation checks](../experiments/test_dense.py) |
 | Instrument fields | Bind field placement to an object and preserve it through a rename | Optional positions indexed by field order | [Python and Rust](../tests/test_parity.py) |
 | Equipment across sheets | Link occurrences and confirm off-page references | Python project API | [Project](../tests/test_project.py) |
@@ -160,3 +160,35 @@ retained but draw no text. The displayed strings come only from the fields.
 This fragment belongs inside an object's drawing record. A rename to
 `PT442` changes the strings while retaining both placements. See the
 [renderer example](../experiments/README.md) for importing existing labels.
+
+## Cross-sheet loops
+
+Use a project ID for reviewed associations. Equal tags alone never join
+records. Each sheet retains its local loop ID and its own members.
+
+```python
+from semdio import Drawing, Project
+
+def page(title, local):
+    drawing = Drawing.create(title)
+    drawing.add("ft", "FT-101", "flow_transmitter", 100, 100,
+                "instrument", loopIds=[local])
+    return drawing.transaction([
+        {"op": "define_loop", "id": local, "value": "FC-101"}
+    ])
+
+project = Project({"A": page("Feed", "F"), "B": page("Control", "L")})
+project.identify_loop("feed", [("A", "F"), ("B", "L")], evidence="Index row 7")
+project.rename_loop("feed", "FC-201")
+restored = Project.loads(project.dumps())
+assert [r["tag"] for r in restored.loop_records()] == ["FC-201", "FC-201"]
+```
+
+A project rename validates every affected sheet before committing any change.
+An individual sheet edit cannot remove or rename an associated loop.
+Use `unlink_loop("feed")` to withdraw the association while keeping both
+definitions. Unresolved and unassigned rows remain visible in the register.
+
+Python writes `semdio/project/2` when associations exist. Otherwise it keeps
+the original `semdio/project/1` archive. Older readers need an upgrade for
+version 2. Single-sheet JSON and the Rust edit contract are unchanged.

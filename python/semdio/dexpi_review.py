@@ -100,6 +100,7 @@ def _project(drawing):
     subset = {
         "parts": [p for p in records["parts"] if not blocked.get(p["id"])],
         "connections": kept,
+        "loops": [],
     }
     digest = _sha(_json(plant).encode())
     report = {
@@ -115,7 +116,7 @@ def _project(drawing):
         "limitations": [
             "Diagnostic subset only. Check all omissions before use.",
             "No graphics, routing, named ports, review history or signal connectivity.",
-            "Instrument functions retain their label only. No plant identity inferred.",
+            "Instrument functions retain their label only. Control loops omitted. No plant identity inferred.",
             "Conceptual profile only. Third-party interoperability unverified.",
         ],
     }

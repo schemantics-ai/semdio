@@ -1,6 +1,7 @@
 """Render embedded DEXPI and Proteus primitives without loading external resources."""
 
 import math
+import re
 from xml.etree import ElementTree as ET
 
 from .native_xml import _index, _number, _parse, _profile
@@ -69,6 +70,14 @@ def _arc(x, y, a, b, start, end):
     )
 
 
+def _scalable(primitive):
+    kind = primitive.get("type")
+    return kind == "Core/Diagram.PolyLine" or (
+        kind in ("Core/Diagram.Ellipse", "Core/Diagram.EllipseArc")
+        and _num(_value(primitive, "Rotation")) == 0
+    )
+
+
 def _render(root):
     legacy = _profile(root).startswith("Proteus")
     ids, _ = _index(root, legacy)
@@ -116,7 +125,7 @@ def _render(root):
     canvas = ET.SubElement(svg, "g", transform=f"scale(1 {direction})")
     count = 0
 
-    def visit(el, group, owner="", symbol=False):
+    def visit(el, group, owner="", symbol=False, stretch=(1, 1)):
         nonlocal count
         count += 1
         if count > 250000:
@@ -152,15 +161,27 @@ def _render(root):
                 angle = _num(_value(el, "Rotation"))
                 sx, sy = (_num(_value(el, k, "1")) for k in ("ScaleX", "ScaleY"))
                 if _value(el, "IsMirrored") == "true":
-                    sy = -sy
+                    sx = -sx
+            primitives = shape if legacy else shape.findall("Components/Object")
+            if not legacy:
+                attrs.update({"stroke-linejoin": "round", "stroke-linecap": "round"})
+                # Keep stroke widths in sheet units. Apply the positive scale
+                # to points and radii, leaving reflections in the SVG group.
+                if not sx or not sy:
+                    warnings.append("Zero symbol scale")
+                elif all(_scalable(p) for p in primitives):
+                    stretch = abs(sx), abs(sy)
+                    sx, sy = math.copysign(1, sx), math.copysign(1, sy)
+                elif abs(sx) != 1 or abs(sy) != 1:
+                    warnings.append("Scaled symbol may change stroke widths")
             target = ET.SubElement(
                 group,
                 "g",
                 transform=f"translate({x} {y}) rotate({angle}) scale({sx} {sy})",
                 **attrs,
             )
-            for prim in shape if legacy else shape.findall("Components/Object"):
-                visit(prim, target, owner, True)
+            for prim in primitives:
+                visit(prim, target, owner, True, stretch)
         elif kind == "ShapeUsage":
             warnings.append("Missing shape " + _ref(el, "Shape"))
         if kind in ("PolyLine", "CenterLine", "ConnectorLine", "Line"):
@@ -181,11 +202,26 @@ def _render(root):
                         warnings.append("Missing connector endpoint")
                         return
                     pts = [_position(a), *pts, _position(b)]
+            dash = _data(_data(el, "Stroke"), "DashStyle")
+            if dash is not None:
+                pattern = dash.get("data", "").split(".")[-1]
+                if pattern == "Dash":
+                    step = 6 * float(width)
+                    attrs.update(
+                        {
+                            "stroke-dasharray": f"{step:g} {step:g}",
+                            "stroke-dashoffset": str(float(width) / 2),
+                        }
+                    )
+                elif pattern != "Solid":
+                    warnings.append("Unsupported dash style " + pattern)
             if len(pts) > 1:
                 ET.SubElement(
                     group,
                     "polyline",
-                    points=" ".join(f"{x},{y}" for x, y in pts),
+                    points=" ".join(
+                        f"{x * stretch[0]},{y * stretch[1]}" for x, y in pts
+                    ),
                     stroke=color,
                     **{"stroke-width": width},
                     **attrs,
@@ -205,7 +241,12 @@ def _render(root):
                     _num(_value(el, n))
                     for n in ("HorizontalSemiAxis", "VerticalSemiAxis", "Rotation")
                 )
+            x, y = x * stretch[0], y * stretch[1]
+            a, b = a * stretch[0], b * stretch[1]
             color, width = _style(curve)
+            fill = _data(curve, "FillStyle")
+            if fill is not None and fill.get("data", "").endswith(".Solid"):
+                attrs["fill"] = color
             attrs.update(
                 {
                     "stroke-width": width,
@@ -240,18 +281,24 @@ def _render(root):
                 else align.get("data", "").split(".")[-1]
             )
             color, _ = _style(el)
+            font = _value(el, "Font", "Arial")
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9 -]{0,79}", font):
+                warnings.append("Unsupported font name")
+                font = "Arial"
+            centered = just.endswith("Center")
+            if centered and not legacy:
+                # Center the em box in the label's local frame, before rotation.
+                attrs["y"] = str(size / 2)
             attrs.update(
                 {
                     "font-size": str(size),
-                    "font-family": "Arial,sans-serif",
+                    "font-family": font + ",sans-serif",
                     "text-anchor": "middle"
                     if just.startswith("Center")
                     else "end"
                     if just.startswith("Right")
                     else "start",
-                    "dominant-baseline": "central"
-                    if just.endswith("Center")
-                    else "auto",
+                    "dominant-baseline": "central" if centered and legacy else "auto",
                 }
             )
             text = ET.SubElement(
@@ -285,7 +332,7 @@ def _render(root):
                 **attrs,
             ).text = el.get("TagName")
         for child in el if legacy else el.findall("Components/Object"):
-            visit(child, group, owner, symbol)
+            visit(child, group, owner, symbol, stretch)
 
     visit(sheet, canvas)
     if not len(canvas):

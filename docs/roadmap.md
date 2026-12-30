@@ -23,7 +23,8 @@ the model can express separately from how reliably it stores that data.
 The [mounted actuator example](model-coverage.md#mounted-actuator) covers a
 valve, its drive and a signal from a positioner. The [loop register](model-coverage.md#control-loop-register)
 tracks membership independently of tags. Callouts follow their owners and
-labels can follow pipe routes. Cross-sheet loop definitions remain open.
+labels can follow pipe routes. A [project loop](model-coverage.md#cross-sheet-loops)
+can link reviewed definitions and rename them across sheets in Python.
 
 ## 2. Model integrity
 
@@ -44,6 +45,11 @@ synthetic inputs. Score each page independently. Require F1 of at least
 99% at the declared tolerance, verify the negative controls and audit the
 DXF records after edits. Test labels separately from pixels.
 
+The [published DEXPI comparison](reference-visual.md) reached 99.9977% full-sheet
+F1 at one pixel and 99.9802% exact foreground F1 on one development sheet.
+The XML renderer preserved the two edited labels without changing other areas.
+Both images use the same font for scoring.
+
 A broader release needs independent reference drawings with dense text,
 leaders, styles and mixed symbol families. Freeze the input before scoring.
 Keep scan recovery, full-page agreement and process-area agreement separate.
@@ -57,7 +63,9 @@ Always report any fields that need the original source.
 
 The current external probes cover a synthetic QCAD exchange and selected
 DEXPI and Proteus files. The [independent reader](../tools/check_reader.py)
-checks the piping graph in both standalone XML projections after edits. An independent native edit in a plant design tool
+checks the piping graph in both standalone XML projections after edits. The [loop probe](loop-exchange.md) also
+checks standalone DEXPI instrument memberships after external edits.
+An independent native edit in a plant design tool
 and strict Proteus schema validation remain open.
 
 ## 5. Developer and agent experience
@@ -72,7 +80,11 @@ The [agent experiment](agent-evaluation.md) reports results separately for each 
 Target at least 30% less time and estimated model cost, at most three shell
 commands for the standard path, and equal or better output quality. Use
 matched model settings, report individual runs and include failures.
-Recheck on unfamiliar symbols and follow-up edits before generalizing.
+Three synthetic assembly pairs met this target with observed cache use
+(56.3% less time, 34.1% lower estimated cost, two commands). With caching
+removed from the estimate, savings fell to 13.1%. Text width and dash
+spacing varied. Recheck on unfamiliar symbols and follow-up edits with
+stricter style checks before generalizing.
 
 ## Reproduce the loop and annotation checkpoint
 
@@ -91,7 +103,7 @@ python tools/faults.py --models 3334
 
 | Check | Local observation | Scope |
 | --- | --- | --- |
-| Python core | 1,640 of 1,640 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
+| Python core | 1,700 of 1,700 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
 | Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. 2,520 sequences include a drive, loop edits and a route label. |
 | Invalid models | Both engines rejected 126,692 mutations and accepted 3,334 controls | 38 mutation types per control. |
 | Visual agreement | Nine synthetic revisions scored 1.000 outline F1. [Two QCAD revisions](visual-evidence.md) also passed glyph checks. | Four pixels per unit and one pixel of tolerance along each axis. No scan recognition score. |

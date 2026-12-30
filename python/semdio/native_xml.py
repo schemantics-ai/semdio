@@ -101,6 +101,7 @@ def _tag(obj, legacy):
         "SubTagName",
         "PipingComponentName",
         "ProcessInstrumentationFunctionNumber",
+        "InstrumentationLoopFunctionNumber",
         "LineNumber",
     )
     if legacy:
@@ -144,6 +145,7 @@ def _index(root, legacy):
 def _audit(root, objects, legacy):
     """Audit every local reference, even outside segment boundary records."""
     errors = []
+    loop_members = set()
     boundary_connections = (
         set(root.findall(".//PipingNetworkSegment/Connection")) if legacy else set()
     )
@@ -159,6 +161,22 @@ def _audit(root, objects, legacy):
             for ref in node.get("objects", "").split():
                 if ref.startswith("#") and ref[1:] not in objects:
                     error("dangling_reference", target=ref[1:])
+                elif (
+                    field == "ProcessInstrumentationFunctions"
+                    and ref.startswith("#")
+                    and owner in objects
+                    and objects[owner].get("type")
+                    == "Plant/Instrumentation.InstrumentationLoopFunction"
+                ):
+                    pair = (owner, ref[1:])
+                    if pair in loop_members:
+                        error("duplicate_loop_member", target=ref[1:])
+                    loop_members.add(pair)
+                    if (
+                        objects[ref[1:]].get("type")
+                        != "Plant/Instrumentation.ProcessInstrumentationFunction"
+                    ):
+                        error("wrong_loop_member_type", target=ref[1:])
         if legacy and node.tag == "Connection":
             for side in ("From", "To"):
                 item = objects.get(node.get(side + "ID"))

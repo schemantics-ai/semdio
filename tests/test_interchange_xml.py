@@ -236,6 +236,9 @@ class Graphics(unittest.TestCase):
         connector = """<Object type="Core/Diagram.ConnectorLine">
             <References property="Source" objects="#a"/>
             <References property="Target" objects="#b"/>
+            <Data property="Stroke"><AggregatedDataValue>
+            <Data property="DashStyle"><DataReference data="Core/Diagram.DashStyle.Dash"/></Data>
+            <Data property="Width"><Double>0.2</Double></Data></AggregatedDataValue></Data>
             <Data property="InnerPoints"><AggregatedDataValue X="6" Y="2"/></Data></Object>"""
         raw = diagram(
             shape
@@ -252,11 +255,68 @@ class Graphics(unittest.TestCase):
             root.find(".//{*}polyline").get("points"), "2.0,1.0 6.0,2.0 9.0,1.0"
         )
         self.assertEqual(root.find(".//{*}ellipse").get("ry"), "3.0")
-        self.assertIn("scale(1.0 -1.0)", root[0][0].get("transform"))
+        self.assertIn("scale(-1.0 1.0)", root[0][0].get("transform"))
         self.assertIn("scale(1.0 1.0)", root[0][1].get("transform"))
         self.assertEqual(
             warnings,
             ["Missing connector endpoint", "Missing shape lost", "Degenerate line"],
+        )
+
+        self.assertEqual(root.find(".//{*}polyline").get("stroke-dasharray"), "1.2 1.2")
+        self.assertIn(
+            "Unsupported dash style Other",
+            render_svg(raw.replace(b"Style.Dash", b"Style.Other"))[1],
+        )
+
+        scaled = (
+            raw.replace(
+                b'property="Center"',
+                b'property="FillStyle"><DataReference data="Core/Diagram.FillStyle.Solid"/></Data><Data property="Center"',
+            )
+            .replace(
+                b'property="IsMirrored"',
+                b'property="ScaleX"><Double>0.5</Double></Data><Data property="ScaleY"><Double>0.5</Double></Data><Data property="IsMirrored"',
+            )
+            .replace(b"Style.Dash", b"Style.Solid")
+        )
+        svg, warnings = render_svg(scaled)
+        ellipse = ET.fromstring(svg).find(".//{*}ellipse")
+        self.assertEqual(ellipse.get("fill"), "#000000")
+        self.assertEqual(ellipse.get("stroke-width"), "0.28")
+        self.assertEqual(ellipse.get("rx"), "1.0")
+        wide = ET.fromstring(render_svg(scaled.replace(b"ScaleY", b"ignored"))[0]).find(
+            ".//{*}ellipse"
+        )
+        self.assertEqual((wide.get("rx"), wide.get("ry")), ("1.0", "3.0"))
+        rotated = b'<Data property="Rotation"><Double>45</Double></Data>'
+        for raw_input in (scaled, raw):
+            _, warnings = render_svg(
+                raw_input.replace(
+                    b'<Data property="Center">', rotated + b'<Data property="Center">'
+                )
+            )
+            self.assertEqual(
+                "Scaled symbol may change stroke widths" in warnings,
+                raw_input == scaled,
+            )
+        self.assertIn(
+            "Zero symbol scale",
+            render_svg(scaled.replace(b">0.5<", b">0<"))[1],
+        )
+
+    def test_label_font_and_local_baseline(self):
+        raw = diagram("""<Object type="Core/Diagram.Text">
+        <Data property="Position"><Point X="1" Y="2"/></Data>
+        <Data property="Alignment"><DataReference data="Core/Diagram.TextAlignment.CenterCenter"/></Data>
+        <Data property="Font"><String>Calibri</String></Data>
+        <Data property="Size"><Double>4</Double></Data></Object>""")
+        svg, warnings = render_svg(raw)
+        self.assertFalse(warnings)
+        text = ET.fromstring(svg).find(".//{*}text")
+        self.assertEqual(text.get("font-family"), "Calibri,sans-serif")
+        self.assertEqual(text.get("y"), "2.0")
+        self.assertIn(
+            "Unsupported font name", render_svg(raw.replace(b"Calibri", b"url(x)"))[1]
         )
 
     def test_graphic_errors(self):

@@ -3,9 +3,9 @@
 import json
 from copy import deepcopy
 
-from .editable import Drawing
-from ._strict import _unique
 from ._integrity import inspect_drawing
+from ._strict import _unique
+from .editable import Drawing
 
 
 def _require(ok, message):
@@ -74,12 +74,12 @@ class Session:
 
     def dumps(self):
         return _encode(
-            dict(
-                format=self.FORMAT,
-                cursor=self._cursor,
-                limit=self._limit,
-                states=[json.loads(v) for v in self._states],
-            )
+            {
+                "format": self.FORMAT,
+                "cursor": self._cursor,
+                "limit": self._limit,
+                "states": [json.loads(v) for v in self._states],
+            }
         )
 
     @classmethod
@@ -111,6 +111,7 @@ class Project:
     """
 
     FORMAT = "semdio/project/1"
+    LOOP_FORMAT = "semdio/project/2"
 
     def __init__(self, sheets):
         _require(
@@ -121,6 +122,7 @@ class Project:
         for name, d in sheets.items():
             self._plants[name] = json.loads(_snapshot(d))
         self._assets = {}
+        self._loops = {}
         self._links = []
 
     @property
@@ -171,6 +173,76 @@ class Project:
             "evidence": evidence,
         }
 
+    def identify_loop(self, loop_id, occurrences, *, evidence):
+        """Associate explicitly reviewed sheet-local loop IDs without merging their objects."""
+        _require(
+            _text(loop_id) and loop_id not in self._loops and _text(evidence),
+            "New project loop ID and evidence required",
+        )
+        _require(
+            isinstance(occurrences, (list, tuple)) and occurrences,
+            "Missing loop references",
+        )
+        used = {
+            tuple(ref) for row in self._loops.values() for ref in row["occurrences"]
+        }
+        refs = []
+        tags = set()
+        for ref in occurrences:
+            _require(
+                isinstance(ref, (tuple, list))
+                and len(ref) == 2
+                and all(map(_text, ref)),
+                "Expected sheet and loop ID",
+            )
+            sheet, local = ref
+            tag = self._plants.get(sheet, {}).get("controlLoops", {}).get(local)
+            _require(_text(tag), "Unknown or unresolved sheet loop")
+            _require((sheet, local) not in used, "Loop occurrence already assigned")
+            used.add((sheet, local))
+            tags.add(tag)
+            refs.append([sheet, local])
+        _require(len(tags) == 1, "Conflicting loop tags")
+        self._loops[loop_id] = {"occurrences": refs, "evidence": evidence}
+
+    def loop_records(self):
+        """List each sheet occurrence, including unassigned and unresolved loops."""
+        assignments = {
+            tuple(ref): (uid, row["evidence"])
+            for uid, row in self._loops.items()
+            for ref in row["occurrences"]
+        }
+        rows = []
+        for name, plant in sorted(self._plants.items()):
+            for local in Drawing(plant).loop_records():
+                uid, evidence = assignments.get((name, local["id"]), (None, None))
+                rows.append(
+                    dict(sheet=name, project_id=uid, evidence=evidence, **local)
+                )
+        return rows
+
+    def rename_loop(self, loop_id, tag):
+        """Rename all occurrences together. Membership stays on each sheet."""
+        _require(
+            loop_id in self._loops and _text(tag), "Unknown project loop or invalid tag"
+        )
+        changes = {}
+        for name, local in self._loops[loop_id]["occurrences"]:
+            changes.setdefault(name, []).append(
+                {"op": "rename_loop", "id": local, "value": tag}
+            )
+        updates = {}
+        for name, commands in changes.items():
+            drawing = self.sheet(name).transaction(commands)
+            inspect_drawing(drawing.plant, self._plants[name])
+            updates[name] = drawing.plant
+        self._plants.update(updates)
+
+    def unlink_loop(self, loop_id):
+        """Withdraw one project association. Keep all sheet definitions and members."""
+        _require(loop_id in self._loops, "Unknown project loop")
+        del self._loops[loop_id]
+
     def rename(self, asset_id, tag):
         _require(
             asset_id in self._assets and _text(tag), "Unknown asset or invalid tag"
@@ -197,6 +269,14 @@ class Project:
                         and current["group"] == original["group"]
                         and current["tag"] == original["tag"],
                         "Keep identified occurrences and use Project.rename for tags",
+                    )
+        for row in self._loops.values():
+            for sheet, local in row["occurrences"]:
+                if sheet == name:
+                    _require(
+                        changed.plant.get("controlLoops", {}).get(local)
+                        == self._plants[name]["controlLoops"][local],
+                        "Keep identified loops and use Project.rename_loop for tags",
                     )
         payload = json.loads(self.dumps())
         payload["sheets"][name] = changed.plant
@@ -225,7 +305,9 @@ class Project:
         _require(a[0] != b[0], "Expected different sheets")
         used = {tuple(row[k]) for row in self._links for k in ("a", "b")}
         _require(not used.intersection([tuple(a), tuple(b)]), "Boundary already linked")
-        self._links.append(dict(a=list(a), b=list(b), status=status, evidence=evidence))
+        self._links.append(
+            {"a": list(a), "b": list(b), "status": status, "evidence": evidence}
+        )
 
     def confirm(self, a, b, *, evidence):
         _require(_text(evidence), "Confirmation evidence required")
@@ -269,23 +351,37 @@ class Project:
         return sorted(seen)
 
     def dumps(self):
-        return _encode(
-            dict(
-                format=self.FORMAT,
-                sheets=self._plants,
-                assets=self._assets,
-                links=self._links,
-            )
-        )
+        doc = {
+            "format": self.FORMAT,
+            "sheets": self._plants,
+            "assets": self._assets,
+            "links": self._links,
+        }
+        if self._loops:
+            doc.update(format=self.LOOP_FORMAT, loops=self._loops)
+        return _encode(doc)
 
     @classmethod
     def loads(cls, raw):
-        doc = _decode(raw, cls.FORMAT, ("sheets", "assets", "links"))
+        doc = json.loads(raw, object_pairs_hook=_unique)
+        _require(isinstance(doc, dict), "Invalid project archive")
+        keys = {"format", "sheets", "assets", "links"}
+        if doc.get("format") == cls.LOOP_FORMAT:
+            keys.add("loops")
+            _require(
+                isinstance(doc.get("loops"), dict) and doc["loops"],
+                "Missing project loops",
+            )
+        else:
+            _require(doc.get("format") == cls.FORMAT, "Invalid project format")
+        _require(set(doc) == keys, "Invalid project fields")
         try:
             _require(isinstance(doc["links"], list), "Invalid links")
             project = cls({name: Drawing(p) for name, p in doc["sheets"].items()})
             for key, row in doc["assets"].items():
                 project.identify(key, **row)
+            for key, row in doc.get("loops", {}).items():
+                project.identify_loop(key, **row)
             for row in doc["links"]:
                 if "confirmation" in row:
                     evidence = row.pop("confirmation")

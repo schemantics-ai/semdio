@@ -307,6 +307,27 @@ def _dexpi(plant, records, token):
                 uid(key),
             )
             data(row, "ProcessInstrumentationFunctionNumber", d["tag"])
+    for loop in records["loops"]:
+        row = obj(
+            model,
+            "InstrumentationLoopFunctions",
+            "Instrumentation.InstrumentationLoopFunction",
+            "loop_" + uid(loop["id"]),
+        )
+        if loop["tag"] is not None:
+            data(row, "InstrumentationLoopFunctionNumber", loop["tag"])
+        members = [
+            "#" + uid(key)
+            for key in loop["members"]
+            if parts[key]["drawing"]["group"] == "instrument"
+        ]
+        if members:
+            ET.SubElement(
+                row,
+                "References",
+                property="ProcessInstrumentationFunctions",
+                objects=" ".join(members),
+            )
     for key, p in parts.items():
         d = p["drawing"]
         if d["group"] == "nozzle":
@@ -435,9 +456,14 @@ def _losses(plant, formats, loops):
         if fmt == "loops":
             continue
         for row in loops:
-            fields["/controlLoops/" + row["id"]] = (
-                "loop definition requires loops.csv or JSON"
-            )
+            path = "/controlLoops/" + row["id"]
+            if fmt != "dexpi":
+                fields[path] = "loop definition requires loops.csv or JSON"
+            elif any(
+                plant["objects"][k]["drawing"]["group"] != "instrument"
+                for k in row["members"]
+            ):
+                fields[path] = "only instrument membership maps to DEXPI loop functions"
         for uid, stream in sorted(plant["streams"].items()):
             if stream.get("drawing", {}).get("labels"):
                 path = "/streams/" + uid.replace("~", "~0").replace("/", "~1")
@@ -468,7 +494,9 @@ def _losses(plant, formats, loops):
                 "underlines",
             }
             if fmt != "csv":
-                omitted.update(("loopIds", "positionsValve"))
+                omitted.add("positionsValve")
+                if fmt != "dexpi" or group != "instrument":
+                    omitted.add("loopIds")
             for key in sorted(omitted.intersection(obj["drawing"])):
                 fields[path + "/drawing/" + key] = "not mapped as editable data"
         if fields:
