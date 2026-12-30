@@ -1,0 +1,300 @@
+"""Experimental DXF writer. Local symbol coordinates use CAD axes and degrees."""
+
+import itertools
+from dataclasses import dataclass, field
+from math import cos, hypot, isfinite, radians, sin
+from statistics import median
+
+import ezdxf
+from ezdxf.enums import TextEntityAlignment as Align
+from semdio import Drawing
+
+
+@dataclass
+class Shape:
+    """An ordered set of outline primitives relative to the insertion point."""
+
+    parts: list = field(default_factory=list)
+
+    def line(self, a, b):
+        self.parts.append(("line", a, b))
+        return self
+
+    def circle(self, center, radius):
+        self.parts.append(("circle", center, radius))
+        return self
+
+    def arc(self, center, radius, start, end):
+        self.parts.append(("arc", center, radius, start, end))
+        return self
+
+    def polygon(self, *points):
+        self.parts.append(("polygon", *points))
+        return self
+
+    def text(self, at, value, height=3):
+        self.parts.append(("text", at, value, height))
+        return self
+
+    def draw(self, block):
+        for op, *args in self.parts:
+            if op == "polygon":
+                block.add_lwpolyline(args, close=True)
+            elif op == "text":
+                at, value, height = args
+                block.add_text(value, height=height).set_placement(at)
+            elif op in ("line", "circle", "arc", "lwpolyline"):
+                getattr(block, "add_" + op)(*args)
+            else:
+                raise ValueError(f"Unknown primitive {op}")
+
+
+def defaults():
+    """Construct new shapes for every caller, including composite valves."""
+    valve = Shape().polygon((-8, -5), (-8, 5), (8, -5), (8, 5))
+    return {
+        "gate_valve": valve,
+        "ball_valve": Shape(list(valve.parts)).circle((0, 0), 3),
+        "pressure_indicator": Shape().circle((0, 0), 8).line((-8, 0), (8, 0)),
+        "flange": Shape().line((-2, -6), (-2, 6)).line((2, -6), (2, 6)),
+        "nozzle": Shape().line((-4, 0), (4, 0)).line((0, -4), (0, 4)),
+        "tank": Shape().polygon((-18, -18), (18, -18), (18, 18), (-18, 18)),
+    }
+
+
+def _metadata(entity, *values):
+    for value in values:
+        if not isinstance(value, str) or len(value.encode("utf-8")) > 255:
+            raise ValueError("Expected short DXF metadata strings")
+    entity.set_xdata("SEMDIO", [(1000, value) for value in values])
+
+
+def render(drawing: Drawing, shapes=None):
+    """Return a fresh ezdxf document. Semdio JSON remains the editable source."""
+    return _write(drawing, shapes, None)
+
+
+def export(plant, extras=None, *, shapes=None):
+    """Build a dimensioned DXF from validated Semdio JSON or a Drawing."""
+    extras = {} if extras is None else extras
+    if not isinstance(extras, dict):
+        raise TypeError("Expected an annotation dictionary")
+    width = extras.get("textWidth", 1)
+    if not _finite(width) or width <= 0:
+        raise ValueError("Expected a positive text width factor")
+    for x, y, h, _, angle in extras.get("texts", []):
+        if not all(map(_finite, (x, y, h, angle))) or h <= 0:
+            raise ValueError("Invalid text placement")
+    for x, y, angle in extras.get("arrows", []):
+        if not all(map(_finite, (x, y, angle))):
+            raise ValueError("Invalid arrow placement")
+    return _write(plant, shapes, extras)
+
+
+def _finite(value):
+    return type(value) in (int, float) and isfinite(value)
+
+
+def _symbol(part, x, y, angle):
+    from families import family
+
+    outline = part.get("outline")
+    if not outline:
+        return family(part)
+    if isinstance(outline, str):
+        from svg_path import paths
+
+        strokes = paths(outline)
+    else:
+        # Absolute outlines retain their original coordinates across edits.
+        xs, ys = zip(*outline, strict=True)
+        x, y = part.get(
+            "outlineOrigin", ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2)
+        )
+        stroke = [(u - x, v - y) for u, v in outline]
+        strokes = [stroke if part.get("shape") == "open_basin" else stroke + stroke[:1]]
+        for side in part.get("outerSideWalls", []):
+            strokes.append([(u - x, v - y) for u, v in side])
+    c, s = cos(radians(angle)), sin(radians(angle))
+    result = Shape()
+    for points in strokes:
+        local = [(u * c + v * s, u * s - v * c) for u, v in points]
+        if len(local) > 1:
+            result.parts.append(("lwpolyline", local))
+    return result
+
+
+def _write(source, shapes, extras):
+    # Never dispatch validation to a presentation adapter.
+    drawing = Drawing(source.plant if isinstance(source, Drawing) else source)
+    drawing.validate()
+    modern = extras is not None
+    library = {} if modern else defaults()
+    library.update(shapes or {})
+    doc = ezdxf.new("R2013")
+    doc.appids.add("SEMDIO")
+    space = doc.modelspace()
+    blocks = {}
+    labels = (extras or {}).get("texts", [])
+    size = median([row[2] for row in labels] or [8])
+    width = (extras or {}).get("textWidth", None)
+    available = {}
+    for i, (x, y, h, value, a) in enumerate(labels):
+        available.setdefault(str(value), []).append((x, y, i))
+
+    def label(x, y, h, value, a=0):
+        space.add_text(
+            str(value),
+            height=h,
+            dxfattribs={
+                "width": width
+                if width is not None
+                else (0.83 if len(str(value)) <= 6 else 0.9),
+                "rotation": -a,
+            },
+        ).set_placement((x, -y), align=Align.MIDDLE_CENTER)
+
+    def path(points):
+        space.add_lwpolyline([(u, -v) for u, v in points])
+
+    if modern:
+        doc.linetypes.add("SIGNAL_DASH", pattern=[size * 1.5, size, -size * 0.5])
+    for uid, part in drawing.parts.items():
+        obj = drawing.plant["objects"][uid]
+        kind = obj["kind"]
+        name = part.get("shape", kind)
+        x, y = drawing.position(uid)
+        angle = part.get("angle", 0)
+        if not isfinite(angle):
+            raise ValueError("Non-finite rotation")
+        key = name
+        if modern and name not in library:
+            key = (
+                name,
+                kind,
+                part["group"],
+                part.get("width"),
+                part.get("height"),
+                part.get("wallThickness"),
+                part.get("dividerOffset"),
+                part.get("bodyHeight"),
+                part.get("diaphragmDiameter"),
+                uid if part.get("outline") else None,
+            )
+        if key not in blocks:
+            symbol = library.get(name)
+            if modern and symbol is None:
+                symbol = _symbol(dict(part, kind=kind), x, y, angle)
+            if not symbol or not symbol.parts:
+                raise ValueError(f"Define a nonempty shape for {name!r} ({uid})")
+            block = doc.blocks.new(f"SYM_{len(blocks)}")
+            symbol.draw(block)
+            blocks[key] = block.name
+        ref = space.add_blockref(blocks[key], (x, -y), dxfattribs={"rotation": -angle})
+        attr = ref.add_attrib(
+            "TAG", part["tag"], (x - 6, -y - 15), dxfattribs={"height": 3}
+        )
+        _metadata(ref, uid, kind, name, part.get("owner", ""), *obj["ports"])
+        if not modern:
+            continue
+        attr.is_invisible = not part.get("showTag", False)
+        for l, t, r, b in part.get("underlines", []):
+            path([(l, t), (r, b)])
+        callout = part.get("callout")
+        if callout:
+            u, v = callout["offset"]
+            space.add_circle((x + u, -y - v), callout["width"] / 2)
+            if callout.get("leader"):
+                path([(x + u, y + v) for u, v in callout["leader"]])
+        fields = [str(f) for f in part.get("displayFields", []) if f]
+        span = max(part.get("width", 16), part.get("height", 16))
+        for j, value in enumerate(fields):
+            matches = available.get(value, [])
+
+            def dist(q, x=x, y=y):
+                return hypot(x - q[0], y - q[1])
+
+            if matches and dist(nearest := min(matches, key=dist)) <= span * 0.75:
+                matches.remove(nearest)
+            else:
+                h = min(size, span / (len(fields) + 1))
+                label(x, y + (j - (len(fields) - 1) / 2) * 1.35 * h, h, value)
+    for row in drawing.connections():
+        edge = drawing.plant["lines"][row["id"]]
+        line = space.add_lwpolyline([(x, -y) for x, y in row["vertices"]])
+        _metadata(
+            line,
+            row["id"],
+            row["group"],
+            row["start"],
+            edge["sourcePort"],
+            row["end"],
+            edge["targetPort"],
+            row["mode"],
+        )
+        if modern:
+            route = edge.get("route", {})
+            if route.get("strokeWidth", 0) > 2:
+                line.dxf.const_width = route["strokeWidth"]
+            if route.get("color") == "red":
+                line.dxf.color = 1
+            if row["mode"] == "signal":
+                line.dxf.layer = "SIGNAL"
+                style = route.get("style")
+                if style in ("dashed", "pneumatic"):
+                    line.dxf.linetype = "SIGNAL_DASH"
+                if style == "data":
+                    points = row["vertices"]
+                    for (x, y), (u, v) in itertools.pairwise(points):
+                        if hypot(u - x, v - y) > size * 2.5:
+                            for f in (0.3, 0.7):
+                                space.add_circle(
+                                    (x + (u - x) * f, -y - (v - y) * f),
+                                    size * 0.28,
+                                    dxfattribs={"layer": "SIGNAL"},
+                                )
+    if modern:
+        doc.layers.add("SIGNAL")
+        for group in drawing.groups.values():
+            for info in group.get("labels", []):
+                if info.get("leader"):
+                    path(info["leader"])
+        levels = {
+            str(v) for p in drawing.parts.values() for v in p.get("levelMarks", [])
+        }
+        for args in labels:
+            label(*args)
+            x, y, h, text, angle = args
+            prefix, _, number = str(text).partition(" ")
+            if (
+                not angle
+                and number.strip() in levels
+                and prefix in {"HHLL", "HHL", "HLL", "HL", "NL", "LL", "LLL", "L", "H"}
+            ):
+                path([(x - 2.5 * h, y + 0.7 * h), (x + 2.5 * h, y + 0.7 * h)])
+        for x, y, a in extras.get("arrows", []):
+            c, s = cos(radians(a)), sin(radians(a))
+            space.add_solid(
+                [
+                    (x + size * (c * u - s * v), -y - size * (s * u + c * v))
+                    for u, v in [(1, 0), (-1, 0.45), (-1, -0.45)]
+                ]
+            )
+    return doc
+
+
+def restyle(plant, uid, shape):
+    """Return a new drawing with a new display shape and no stale outline."""
+    from copy import deepcopy
+
+    if not isinstance(shape, str) or not shape.strip():
+        raise ValueError("A display shape name is required")
+    source = plant.plant if isinstance(plant, Drawing) else plant
+    updated = Drawing(deepcopy(source))
+    updated.validate()
+    part = updated.parts[uid]
+    part["shape"] = shape
+    for key in ("outline", "outlineOrigin", "outerSideWalls"):
+        part.pop(key, None)
+    updated.validate()
+    return updated
