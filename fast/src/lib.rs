@@ -1,5 +1,6 @@
 //! Optional strict batch accelerator. None means replay through Semdio's
 //! reference implementation, including all diagnostics. No document cache.
+mod core;
 mod model;
 mod validate;
 
@@ -191,5 +192,12 @@ fn try_edit<'py>(
 
 #[pymodule]
 fn _semdio_fast(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<core::Tags>()?;
+    m.add_class::<core::Network>()?;
+    m.add_function(wrap_pyfunction!(core::transaction, m)?)?;
+    m.add_function(wrap_pyfunction!(core::assess_xml, m)?)?;
+    m.add_function(wrap_pyfunction!(core::review_revision, m)?)?;
+    m.add_function(wrap_pyfunction!(core::layout_slots, m)?)?;
+    m.add_function(wrap_pyfunction!(core::stencil_means, m)?)?;
     m.add_function(wrap_pyfunction!(try_edit, m)?)
 }

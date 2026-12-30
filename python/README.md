@@ -26,6 +26,18 @@ assert len(inspect_drawing(reopened.plant)["lines"]) == 1
 
 The Python package exports `Drawing`, `check` and `inspect_drawing`. The last function derives piping components, signals and asset candidates. A repeated label alone cannot identify a physical asset. Use `Drawing.validate()` to check the editing invariants.
 
+## Query the drawing
+
+```python
+valve = d.get("HV-101")
+assert d.find("HV-*").ids == (valve.id,)
+assert d.path("T-101", "HV-101").tags == ("T-101", "HV-101")
+assert d.diff(moved).moved
+assert not d.check().errors
+```
+
+Use `d.valves.to_csv("valves.csv")` for a new register. Install `.[tables]` for Excel and pandas or `.[graph]` for NetworkX. Queries return detached snapshots. A tag lookup with multiple matches raises LookupError. Paths are undirected and omit uncertain segments by default.
+
 ## Rust
 
 Use the matching Rust source from the same checkout. The crate includes a synthetic example that runs with `cargo run --example move_tank` from the crate source.

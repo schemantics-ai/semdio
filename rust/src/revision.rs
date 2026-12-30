@@ -102,3 +102,55 @@ pub fn diff(before: &Value, after: &Value) -> Result<Revision, Error> {
         routes: compare(table(&old, &[])?, table(&new, &[])?, true)?,
     })
 }
+
+/// One changed JSON field. Paths keep literal keys, including slashes and dots.
+/// An absent side is distinct from a present JSON null ("null"). Arrays are atomic.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldChange {
+    pub path: Vec<String>,
+    pub before_json: Option<String>,
+    pub after_json: Option<String>,
+}
+
+/// The table summary plus a full-document audit including references and history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    pub tables: Revision,
+    pub fields: Vec<FieldChange>,
+}
+
+fn visit(
+    before: Option<&Value>,
+    after: Option<&Value>,
+    path: &mut Vec<String>,
+    fields: &mut Vec<FieldChange>,
+) -> Result<(), Error> {
+    if let (Some(Value::Object(a)), Some(Value::Object(b))) = (before, after) {
+        let keys: std::collections::BTreeSet<_> = a.keys().chain(b.keys()).collect();
+        for key in keys {
+            path.push(key.clone());
+            visit(a.get(key), b.get(key), path, fields)?;
+            path.pop();
+        }
+    } else {
+        let before_json = before.map(dump).transpose()?;
+        let after_json = after.map(dump).transpose()?;
+        if before_json != after_json {
+            fields.push(FieldChange {
+                path: path.clone(),
+                before_json,
+                after_json,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validate both inputs and report every raw JSON difference, even a change
+/// in number representation that leaves the resolved geometry identical.
+pub fn review(before: &Value, after: &Value) -> Result<Review, Error> {
+    let tables = diff(before, after)?;
+    let mut fields = Vec::new();
+    visit(Some(before), Some(after), &mut Vec::new(), &mut fields)?;
+    Ok(Review { tables, fields })
+}

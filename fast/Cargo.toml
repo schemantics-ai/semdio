@@ -10,6 +10,7 @@ name = "_semdio_fast"
 crate-type = ["cdylib"]
 
 [dependencies]
+semdio = { path = "../rust" }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py312"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }

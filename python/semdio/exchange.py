@@ -3,7 +3,6 @@
 import csv
 import hashlib
 import json
-from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
@@ -11,6 +10,9 @@ from xml.etree import ElementTree as ET
 from ._atomic import publish_set
 from ._integrity import inspect_drawing
 from .editable import Drawing
+from .projection import _KINDS, Format, _report, assess, check_supported
+from .projection import review_exchange as review_exchange
+from .query import kind_status
 
 
 def _json(obj):
@@ -50,12 +52,7 @@ def _csv(folder, records):
                 d.get("owner", ""),
                 d.get("name", ""),
                 *part["position"][:2],
-                "unconfirmed"
-                if d.get("review")
-                or d.get("recoveryEvidence")
-                or d.get("sourceObservation")
-                or d["tag"].strip().upper().startswith(("TMP", "?"))
-                else "unspecified",
+                kind_status(d),
                 d.get("review", ""),
             ]
         )
@@ -102,7 +99,9 @@ def _svg(path, records):
 
     def label(x, y, text):
         ET.SubElement(
-            root, "text", x=str(x), y=str(y), fill="#173549", **{"font-size": "12"}
+            root,
+            "text",
+            {"x": str(x), "y": str(y), "fill": "#173549", "font-size": "12"},
         ).text = text
         bounds.extend([(x, y - 14), (x + 14 * len(text), y + 4)])
 
@@ -178,7 +177,7 @@ def _dxf(path, records, token):
     doc.saveas(path)
 
 
-def _dexpi(plant, records, token):
+def _dexpi(plant, records, token, *, open_boundaries=False):
     """Conceptual model only. Strictly reject unsupported native mappings."""
     root = ET.Element("Model", name="SemdioPlant", uri="urn:semdio:1:" + token)
     for key in ("Core", "Plant"):
@@ -218,55 +217,13 @@ def _dexpi(plant, records, token):
         return "id_" + key.encode().hex()
 
     objects = {}
-    valves = {
-        "gate_valve": "GateValve",
-        "ball_valve": "BallValve",
-        "check_valve": "CheckValve",
-        "globe_valve": "GlobeValve",
-        "control_valve": "OperatedValve",
-        "butterfly_valve": "ButterflyValve",
-    }
-    equipment = {
-        "tank": "Tank",
-        "centrifugal_pump": "CentrifugalPump",
-        "vertical_vessel": "Vessel",
-        "horizontal_vessel": "Vessel",
-        "heat_exchanger": "HeatExchanger",
-        "filter": "Filter",
-    }
-    inline = {
-        "valve": valves,
-        "fitting": {"coupling": "PipeCoupling", "reducer": "PipeReducer"},
-    }
+    equipment = _KINDS["equipment"]
     parts = {p["id"]: p for p in records["parts"]}
-    issues = Counter()
-    used = set()
-    for line in records["connections"]:
-        if line["mode"] != "pipe":
-            issues["mode:" + line["mode"]] += 1
-            continue
-        for key in (line["start"], line["end"]):
-            used.add(key)
-            group = parts[key]["drawing"]["group"]
-            if group in ("equipment", "instrument"):
-                issues["endpoint:" + group] += 1
-    for key, p in parts.items():
-        group = p["drawing"]["group"]
-        if group in inline and p["kind"] in inline[group]:
-            if key not in used:
-                issues["isolated:" + group] += 1
-        elif group == "nozzle":
-            if parts[p["drawing"]["owner"]]["drawing"]["group"] != "equipment":
-                issues["nozzle:owner"] += 1
-        elif group != "instrument" and not (
-            group == "equipment" and p["kind"] in equipment
-        ):
-            issues[group + ":" + p["kind"]] += 1
-    if issues:
-        raise ValueError(
-            "DEXPI_UNSUPPORTED: "
-            + ", ".join(f"{name}={n}" for name, n in sorted(issues.items()))
-        )
+    result = assess(records, "dexpi", open_boundaries)
+    check_supported(result, "dexpi")
+    opened = result[2]
+    if opened:
+        root.set("name", "SemdioOpenBoundaries")
     for key, p in parts.items():
         d = p["drawing"]
         if d["group"] == "equipment" and p["kind"] in equipment:
@@ -316,9 +273,11 @@ def _dexpi(plant, records, token):
         )
         for side, prefix in [("start", "Source"), ("end", "Target")]:
             key = line[side]
+            if key in opened:
+                continue
             part = parts[key]
             if key not in objects:
-                kind = inline[part["drawing"]["group"]][part["kind"]]
+                kind = _KINDS[part["drawing"]["group"]][part["kind"]]
                 row = obj(seg, "Items", "Piping." + kind, uid(key))
                 data(row, "PipingComponentName", part["drawing"]["tag"])
                 objects[key] = row
@@ -349,7 +308,15 @@ def open_drawing(path):
     if not side.is_file() or side.stat().st_size > 64 * 1024**2:
         raise ValueError("SIDECAR: missing or oversized")
     meta = json.loads(side.read_text(encoding="utf-8"), object_pairs_hook=_unique)
-    if not isinstance(meta, dict) or set(meta) != {"sha256", "plant"}:
+    partial = (
+        path.suffix == ".xml"
+        and isinstance(meta, dict)
+        and meta.get("open_boundaries") is True
+    )
+    expected_keys = (
+        {"sha256", "plant", "open_boundaries"} if partial else {"sha256", "plant"}
+    )
+    if not isinstance(meta, dict) or set(meta) != expected_keys:
         raise ValueError("SIDECAR: invalid")
     if path.stat().st_size > 128 * 1024**2:
         raise ValueError("OVERSIZED")
@@ -361,12 +328,15 @@ def open_drawing(path):
     d.validate()
     inspect_drawing(d.plant)
     if path.suffix == ".xml":
-        if raw != _dexpi(d.plant, d.records(), token):
+        if raw != _dexpi(d.plant, d.records(), token, open_boundaries=partial):
             raise ValueError("CONFLICT: XML")
     else:
         import io
+        from collections.abc import Iterable
+        from typing import cast
 
         import ezdxf
+        from ezdxf.entities import Insert, LWPolyline
 
         # Normalize CRLF for the parser only, after verifying the original bytes.
         doc = ezdxf.read(io.StringIO(raw.decode("utf-8"), newline=None))
@@ -376,7 +346,7 @@ def open_drawing(path):
         records = d.records()
         actual = [
             (e.get_attrib_text("ID"), e.get_attrib_text("TAG"), tuple(e.dxf.insert)[:2])
-            for e in m.query("INSERT")
+            for e in cast(Iterable[Insert], m.query("INSERT"))
         ]
         expected = [
             (p["id"], p["drawing"]["tag"], (p["position"][0], -p["position"][1]))
@@ -386,7 +356,7 @@ def open_drawing(path):
             raise ValueError("CONFLICT: blocks")
         paths = [
             ([t.value for t in e.get_xdata("SEMDIO")], list(e.get_points("xy")))
-            for e in m.query("LWPOLYLINE")
+            for e in cast(Iterable[LWPolyline], m.query("LWPOLYLINE"))
         ]
         paths.extend(
             ([t.value for t in e.get_xdata("SEMDIO")], [tuple(e.dxf.location)[:2]])
@@ -406,7 +376,9 @@ def open_drawing(path):
     return d
 
 
-def export_drawing(drawing, directory, formats=("dxf", "dexpi", "svg", "csv")):
+def export_drawing(
+    drawing, directory, formats=("dxf", "dexpi", "svg", "csv"), *, open_boundaries=False
+):
     """Publish validated projections. Existing output files are replaced as a set."""
     if isinstance(formats, str):
         formats = (formats,)
@@ -414,10 +386,19 @@ def export_drawing(drawing, directory, formats=("dxf", "dexpi", "svg", "csv")):
     if not formats or formats - {"dxf", "dexpi", "svg", "csv", "proteus"}:
         raise ValueError("UNSUPPORTED_FORMAT")
     drawing.validate()
-    inspect_drawing(drawing.plant)
+    graph = inspect_drawing(drawing.plant)
     plant = json.loads(_json(drawing.plant))
-    records = Drawing(plant).records()
+    canonical = Drawing(plant)
+    records = canonical.records()
     token = _sha(_json(plant).encode())
+    xml_formats: tuple[Format, ...] = ("dexpi", "proteus")
+    reports = {
+        key: _report(
+            canonical, graph, records, key, assess(records, key, open_boundaries)
+        )
+        for key in xml_formats
+        if key in formats
+    }
     target = Path(directory)
     target.mkdir(parents=True, exist_ok=True)
     limitations = []
@@ -429,7 +410,9 @@ def export_drawing(drawing, directory, formats=("dxf", "dexpi", "svg", "csv")):
         if "proteus" in formats:
             from .proteus import project
 
-            (stage / "drawing.proteus.xml").write_bytes(project(records))
+            (stage / "drawing.proteus.xml").write_bytes(
+                project(records, open_boundaries=open_boundaries)
+            )
             limitations.append(
                 "Proteus 4.1.1 subset: 1 sheet unit = 1 mm, Y up. No symbol artwork, rotation, signals, history or engineering properties."
             )
@@ -456,18 +439,35 @@ def export_drawing(drawing, directory, formats=("dxf", "dexpi", "svg", "csv")):
                     "DXF: axis-aligned proxy blocks. Ownership, rotations and full semantics require companion JSON."
                 )
             else:
-                path.write_bytes(_dexpi(plant, records, token))
+                path.write_bytes(
+                    _dexpi(plant, records, token, open_boundaries=open_boundaries)
+                )
                 limitations.append(
                     "DEXPI: experimental conceptual subset only. Geometry, port names and full semantics require companion JSON."
                 )
+            meta = {"sha256": _sha(path.read_bytes()), "plant": plant}
+            if key == "dexpi" and reports["dexpi"]["open_ends"]:
+                meta["open_boundaries"] = True
             (stage / (name + ".json")).write_text(
-                _json({"sha256": _sha(path.read_bytes()), "plant": plant}),
+                _json(meta),
                 encoding="utf-8",
             )
             if open_drawing(path).plant != plant:
                 raise ValueError("CONFLICT: round trip")
+        for key, report in reports.items():
+            xml = stage / f"drawing.{key}.xml"
+            report["xml_sha256"] = _sha(xml.read_bytes())
+            report["source_sha256"] = token
+            if report["open_ends"]:
+                limitations.append(
+                    f"{key}: {len(report['open_ends'])} open ends. Boundary objects omitted. See audit."
+                )
+            if report["open_ends"] or (target / f"drawing.{key}.audit.json").is_file():
+                (stage / f"drawing.{key}.audit.json").write_text(
+                    _json(report), encoding="utf-8"
+                )
         names = sorted(f.name for f in stage.iterdir())
         if any((target / n).is_dir() for n in names):
             raise ValueError("OUTPUT_DIRECTORY_COLLISION")
         publish_set(stage, target, names, backup)
-    return {"files": names, "limitations": limitations}
+    return {"files": names, "limitations": limitations, "projections": reports}

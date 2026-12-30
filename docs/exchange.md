@@ -70,7 +70,7 @@ release.
   centrifugal pump, horizontal and vertical vessel, filter and heat exchanger.
   Supported valve kinds are gate, ball, check, globe, butterfly and control.
   Explicit couplings and reducers in the fitting group map to piping items.
-  Unclassified boundaries and junctions remain unsupported. A junction
+  Strict export rejects boundaries and junctions. See the explicit open-end option below. A junction
   inferred from line geometry alone does not establish a physical tee.
   Unsupported kinds, isolated inline items, signals and endpoints other than
   valves, supported fittings and nozzles raise `DEXPI_UNSUPPORTED`. The error
@@ -92,3 +92,52 @@ release.
 ## Additional XML tools
 
 Use the opt-in [Proteus export and standalone XML review](interop.md) for a bounded 4.1.1 projection, or for inspection of a third-party sheet. The default export set and the integrity requirements for reopening a complete Semdio drawing are unchanged.
+
+## Check XML losses before writing
+
+```python
+from semdio.exchange import export_drawing, review_exchange
+
+report = review_exchange(drawing, "dexpi")
+print(report["blocked_parts"], report["blocked_connections"])
+print(report["part_losses"], report["connection_risks"])
+```
+
+The preflight runs locally. It uses the Rust topology checks when the matching
+extension is installed. The Python fallback accepts the same records.
+`can_project` covers the mapping rules. File integrity, schema and independent
+reader checks remain separate. Inspect `outside_profile`, `asset_risks` and
+`omitted_signals` even when mapping succeeds. Multiple reasons can apply to
+one object. The returned export report includes the preflight under
+`projections` for each requested XML format.
+
+Strict export rejects off-page boundaries by default. If the recipient
+accepts open segments, explicitly opt in for that revision.
+
+```python
+preview = review_exchange(drawing, "dexpi", open_boundaries=True)
+print(preview["open_ends"])
+if preview["can_project"]:
+    result = export_drawing(drawing, "handoff", "dexpi", open_boundaries=True)
+    print(result["projections"]["dexpi"]["xml_sha256"])
+```
+
+This option keeps the pipe segment and omits its boundary object and the
+corresponding endpoint references. It requires a single incident pipe with
+a nozzle, valve or fitting at the other end. Unsupported classes, signals
+and ambiguous junctions still block export. No flow direction or physical
+coupling is inferred. See the [DEXPI segment references](https://dexpi.org/specification/2.0.1/html/models/Plant/Piping/PipingNetworkSegment.html),
+[off-page connector classes](https://dexpi.org/specification/2.0.1/html/models/Plant/Piping/PipeOffPageConnector.html)
+and the [Proteus Connection attributes](https://github.com/ProteusXML/proteusxml/blob/master/ProteusPIDSchema%204.1.1%20release%20candidate%201.xsd#L911-L928).
+
+When an end is omitted, keep the generated `drawing.dexpi.audit.json` or
+`drawing.proteus.audit.json` with the XML. Each entry in `open_ends` names
+the original boundary ID, segment and side. The report records the source
+and XML digests. A subsequent export to the same folder refreshes an
+existing audit for that format. The standalone XML reader reports the
+open end as unresolved. Only the DEXPI companion restores the complete
+original model. Keep the original Semdio file for Proteus.
+
+For a conservative subset of a drawing with other blockers, use the
+[diagnostic DEXPI export](dexpi_review.md). The audit lists
+`included_part_losses` even for retained objects.

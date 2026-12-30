@@ -28,7 +28,9 @@ jobs:
           rust=$!
           python -m pip install --target "$RUNNER_TEMP/native" ./fast &
           native=$!
-          python -m pip install "./python[exchange,schema]" "coverage==7.18.1"
+          python -m pip install --upgrade "pip>=25.1"
+          python -m pip install --group ./python/pyproject.toml:dev "./python[exchange,schema,tables,graph,evidence,visual]" "coverage==7.18.1"
+          python tools/check_query.py
           wait "$rust"
           wait "$native"
           test -x rust/target/release/examples/replay
@@ -86,7 +88,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install "./python[exchange,schema]"
+      - run: python -m pip install "./python[exchange,schema,evidence,tables,graph]"
       - run: cargo test --release --locked --manifest-path rust/Cargo.toml
       - run: cargo build --release --locked --manifest-path rust/Cargo.toml --example replay
       - run: python -m unittest discover -s tests -v
@@ -100,3 +102,18 @@ jobs:
           for seed in 812 913 1014 1115; do
             python tools/stress.py --seed "$seed" --sequences 250
           done
+
+  autocad:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "./python[exchange]" ./fast
+      - name: Compile plugin and check the Python to .NET transaction boundary
+        run: python autocad/verify.py

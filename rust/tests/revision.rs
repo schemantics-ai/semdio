@@ -79,3 +79,32 @@ fn replacement_stream_preserves_geometry() {
     assert_eq!(report.lines.changed, ["feed"]);
     assert_eq!(report.routes, Default::default());
 }
+
+#[test]
+fn review_preserves_field_types_and_literal_keys() {
+    let a = parse(MODEL).unwrap();
+    let b = parse(
+        &MODEL
+            .replace(
+                r#""via": []"#,
+                r#""via": [],"review": "check","a/b.c": null"#,
+            )
+            .replace(r#""name": "Water supply""#, r#""name": "Edited""#)
+            .replace("[100, 100, 0]", "[100.0, 100, 0]"),
+    )
+    .unwrap();
+    let result = semdio::revision::review(&a, &b).unwrap();
+    assert_eq!(result.tables.coordinates, Default::default());
+    assert_eq!(result.tables.lines.changed, ["feed"]);
+    assert_eq!(result.fields.len(), 4);
+    let null = &result.fields[0];
+    assert_eq!(null.path, ["lines", "feed", "route", "a/b.c"]);
+    assert_eq!(null.before_json, None);
+    assert_eq!(null.after_json.as_deref(), Some("null"));
+    let reversed = semdio::revision::review(&b, &a).unwrap();
+    for (x, y) in result.fields.iter().zip(reversed.fields) {
+        assert_eq!(x.path, y.path);
+        assert_eq!(x.before_json, y.after_json);
+        assert_eq!(x.after_json, y.before_json);
+    }
+}

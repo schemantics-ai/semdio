@@ -11,7 +11,11 @@ classifiers = ["Development Status :: 4 - Beta", "Programming Language :: Python
 
 [project.optional-dependencies]
 exchange = ["ezdxf>=1.4,<2"]
+visual = ["ezdxf>=1.4,<2", "resvg-py==0.6.0", "Pillow>=11"]
+graph = ["networkx>=3.2"]
+tables = ["openpyxl>=3.1", "pandas>=2.2"]
 schema = ["lxml>=5"]
+evidence = ["pypdfium2>=5,<6", "Pillow>=11"]
 
 [project.urls]
 Repository = "https://github.com/schemantics-ai/semdio"
@@ -23,3 +27,22 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 module-root = ""
 source-include = ["example.py"]
+
+[dependency-groups]
+dev = ["ruff==0.17.8", "mypy==2.5.0", "pandas-stubs", "types-openpyxl", "types-networkx"]
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "RUF022"]
+
+[tool.mypy]
+python_version = "3.12"
+follow_imports = "silent"
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+module = "semdio.query"
+disallow_untyped_defs = true
+warn_return_any = true

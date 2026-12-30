@@ -3,13 +3,17 @@
 pub mod core;
 pub mod drawing;
 pub mod error;
+pub mod exchange;
 mod fx;
 #[rustfmt::skip]
 mod generated;
+pub mod layout;
 pub mod ops;
+pub mod query;
 pub mod registers;
 pub mod revision;
 pub mod rules;
+pub mod stencil;
 pub mod symbols;
 pub mod text;
 pub mod value;

@@ -4,27 +4,7 @@ from datetime import UTC, datetime
 from xml.etree import ElementTree as ET
 
 from .native_xml import _inspect, _parse
-
-_KINDS = {
-    "equipment": {
-        "tank": "Tank",
-        "centrifugal_pump": "CentrifugalPump",
-        "vertical_vessel": "Vessel",
-        "horizontal_vessel": "Vessel",
-        "heat_exchanger": "HeatExchanger",
-        "filter": "Filter",
-    },
-    "valve": {
-        "gate_valve": "GateValve",
-        "ball_valve": "BallValve",
-        "check_valve": "CheckValve",
-        "globe_valve": "GlobeValve",
-        "control_valve": "OperatedValve",
-        "butterfly_valve": "ButterflyValve",
-    },
-    "nozzle": {"nozzle": "Nozzle"},
-    "fitting": {"coupling": "PipeCoupling", "reducer": "PipeReducer"},
-}
+from .projection import _KINDS, assess, check_supported
 
 
 def _uid(kind, key):
@@ -51,7 +31,9 @@ def _attribute(element, name, value):
     )
 
 
-def project(records):
+def project(records, *, open_boundaries=False):
+    assessment = assess(records, "proteus", open_boundaries)
+    opened = assessment[2]
     now = datetime.now(UTC)
     root = ET.Element("PlantModel")
     header = ET.SubElement(
@@ -68,8 +50,9 @@ def project(records):
     )
     ET.SubElement(header, "UnitsOfMeasure")
     parts = {p["id"]: p for p in records["parts"]}
+    expected_issues = []
     placed = {}
-    ports = {}
+    ports: dict[str, dict[str, list[float]]] = {}
     systems = {}
 
     def place(parent, tag, key):
@@ -129,6 +112,11 @@ def project(records):
             ("end", "To", "target", -1),
         ):
             key = line[side]
+            if key in opened:
+                expected_issues.append(
+                    dict(segment=segment.get("ID"), side=side, reason="unresolved")
+                )
+                continue
             if parts[key]["drawing"]["group"] not in ("nozzle", "valve", "fitting"):
                 raise ValueError("PROTEUS_UNSUPPORTED: direct equipment endpoint")
             if key not in placed:
@@ -139,15 +127,15 @@ def project(records):
             if name in points and points[name] != point:
                 raise ValueError("Conflicting port positions")
             points[name] = point
-            attrs[role + "ID"] = placed[key].get("ID")
+            attrs[role + "ID"] = placed[key].attrib["ID"]
             attrs[role + "Node"] = str(list(points).index(name) + 1)
-        ET.SubElement(segment, "Connection", **attrs)
+        ET.SubElement(segment, "Connection", attrs)
         center = ET.SubElement(
             segment, "CenterLine", NumPoints=str(len(line["vertices"]))
         )
         for x, y in line["vertices"]:
             ET.SubElement(center, "Coordinate", X=str(x), Y=str(-y))
-    if missing := parts.keys() - placed.keys():
+    if missing := parts.keys() - placed.keys() - opened:
         raise ValueError("PROTEUS_UNSUPPORTED: " + ", ".join(sorted(missing)))
     for key, points in ports.items():
         el = ET.SubElement(
@@ -164,9 +152,12 @@ def project(records):
                 Type="process",
             )
             _position(node, point)
+    check_supported(assessment, "proteus")
     raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     audit = _inspect(_parse(raw)[0])
-    if audit["issues"] or len(audit["segments"]) != len(records["connections"]):
+    if audit["issues"] != expected_issues or len(audit["segments"]) != len(
+        records["connections"]
+    ):
         raise ValueError("Inconsistent Proteus projection")
     return raw
 
@@ -253,7 +244,7 @@ def retag(raw, root, offsets, key, expected, replacement):
             if len(refs) != 1 or name != "TagName":
                 raise ValueError("Compound tag label")
             patch(text, "String", expected, replacement)
-    parts = []
+    parts: list[bytes] = []
     cursor = 0
     for (a, b), value in sorted(changes.items()):
         parts.extend((raw[cursor:a], value))
