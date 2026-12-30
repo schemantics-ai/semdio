@@ -9,6 +9,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 import resvg_py
+from check_proteus_polygons import check_polygons
 from check_reference_visual import ink, near, pinned, score
 from PIL import Image
 from semdio.xml_graphics import render_svg
@@ -43,7 +44,13 @@ def error_locations(svg, font, ref, im):
     """Localize residuals without excluding any pixels from the score."""
     root = ET.fromstring(svg)
     for node in root.iter():
-        if node.tag.split("}")[-1] in {"ellipse", "polyline", "path", "circle"}:
+        if node.tag.split("}")[-1] in {
+            "ellipse",
+            "polyline",
+            "polygon",
+            "path",
+            "circle",
+        }:
             node.set("display", "none")
     text = ink(raster(ET.tostring(root, encoding="unicode"), font))
     zone = near(near(near(text)))
@@ -72,7 +79,10 @@ def measure(source, folder, fonts):
         labels = strings(svg)
         if labels != source_labels:
             raise ValueError(f"{stem} dropped or altered a label in {mode}")
-        result[mode] = {"labels": labels.total()}
+        result[mode] = {
+            "labels": labels.total(),
+            "polygons": check_polygons(ET.fromstring(xml), ET.fromstring(svg)),
+        }
         if "-AVV." in stem:
             if ref.size != (1348, 1050):
                 raise ValueError("Unexpected AVV screenshot")
@@ -131,7 +141,7 @@ def main():
         len(results) != (10 if args.holdout else 8)
         or any(
             "unscored" in r
-            or any(v["f1"] < 0.99 for k, v in r["plot"].items() if k != "labels")
+            or any(r["plot"][region]["f1"] < 0.99 for region in ("sheet", "process"))
             for r in results.values()
         )
     ):

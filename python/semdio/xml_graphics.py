@@ -145,7 +145,7 @@ def _render(root, *, proteus_text="declared"):
         if count > 250000:
             raise ValueError("Too many graphic elements")
         kind = el.tag if legacy else el.get("type", "").removeprefix("Core/Diagram.")
-        if kind in ("ShapeCatalogue", "Shape"):
+        if kind == "ShapeCatalogue" or (kind == "Shape" and not legacy):
             return
         if legacy:
             if not symbol and el.tag not in ("Label", "Text"):
@@ -198,6 +198,29 @@ def _render(root, *, proteus_text="declared"):
                 visit(prim, target, owner, True, stretch)
         elif kind == "ShapeUsage":
             warnings.append("Missing shape " + _ref(el, "Shape"))
+        if kind == "Shape":
+            # Proteus uses Shape for a closed polygon, including arrowheads.
+            # DEXPI diagram shapes are reusable definitions, handled above.
+            pts = [_xy(a) for a in el.findall("Coordinate")]
+            if el.get("NumPoints", str(len(pts))) != str(len(pts)):
+                warnings.append(f"Polygon point count mismatch on {owner}")
+            if len(set(pts)) < 3:
+                warnings.append(f"Degenerate polygon on {owner}")
+                return
+            color, width = _style(el, mm)
+            fill = el.get("Filled", "None")
+            if fill not in ("None", "Solid"):
+                warnings.append(f"Unsupported polygon fill {fill} on {owner}")
+            ET.SubElement(
+                group,
+                "polygon",
+                points=" ".join(f"{x},{y}" for x, y in pts),
+                stroke=color,
+                fill=color if fill == "Solid" else "none",
+                **{"stroke-width": width},
+                **attrs,
+            )
+            return
         if kind in ("PolyLine", "CenterLine", "ConnectorLine", "Line"):
             color, width = _style(el, mm)
             if legacy:

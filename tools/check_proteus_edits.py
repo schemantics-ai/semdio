@@ -8,6 +8,7 @@ from xml.etree import ElementTree as ET
 
 import numpy as np
 import resvg_py
+from check_proteus_polygons import check_polygons
 from check_reference_visual import NS, ink, pinned
 from PIL import Image
 from semdio.native_xml import retag_xml
@@ -63,6 +64,18 @@ def check(folder, font, out, case):
     if not 0 < fraction < 0.2:
         raise ValueError(f"{name} blank or obscured sheet")
     result = {"foreground_fraction": fraction}
+    count = check_polygons(source, before)
+    result["placed_polygons"] = count
+    if count:
+        stripped = ET.fromstring(ET.tostring(before))
+        for group in stripped.iter():
+            for polygon in group.findall(NS + "polygon"):
+                group.remove(polygon)
+        control = raster(stripped, scale, font)
+        delta = (np.asarray(image) != np.asarray(control)).any(axis=2)
+        result["polygon_pixels"] = int(delta.sum())
+        if not delta.any():
+            raise ValueError("Polygons made no visible contribution")
     if uid is None:
         return result
     changed = retag_xml(raw, uid, old, new)

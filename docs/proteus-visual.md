@@ -135,11 +135,41 @@ The [edit probe](../tools/check_proteus_edits.py) uses the public
 In the earlier build, `Units="m"` took the millimetre path and all 94
 strokes in C02 became 80 mm wide. Foreground covered 77.28% of the sheet.
 Changing the column tag altered zero pixels. With metre handling the
-foreground occupies 0.94%. The two C02 label windows now change by 270
+foreground occupied 0.94% before polygon support. The two C02 label windows now change by 270
 and 293 pixels. C01 changes by 1,104 and 453 pixels. Both edits preserve
 every pixel outside the two windows, change only the expected SVG text
-and reverse to the original XML bytes. C03 is a density check only.
+and reverse to the original XML bytes. C03 has no retag check.
 These are edit consistency checks without independent target images.
+
+## Polygon coverage independently of fonts
+
+The previous renderer skipped Proteus `Shape` elements as though they were
+DEXPI symbol definitions. This lost arrowheads, equipment annotations and
+outlines, even when nearby labels and all tag edits passed. The renderer
+now draws a closed polygon and uses the presentation color for solid fills.
+It reports point count mismatches, fewer than three distinct vertices and
+unsupported fill modes.
+
+The [polygon check](../tools/check_proteus_polygons.py) expands each
+catalogue use, applies its XML reference vector and scale, and compares
+the resulting vertices with the SVG transformed back into sheet coordinates.
+It compares multiplicity, owner and solid versus outline, rounding coordinates
+to nine decimals. Six negative controls alter the primitive, rotation, scale,
+fill, owner or a vertex. A second check removes the polygons together and
+counts changed RGB pixels at eight pixels per millimetre.
+
+| Proteus 4.1.1 file | Expected and drawn polygons | Pixels changed on removal |
+| --- | ---: | ---: |
+| C01 | 0 | 0 |
+| C02 | 10 | 3,223 |
+| C03 | 11 | 10,784 |
+
+C02 now has 0.98% foreground. Both retags still affect only their intended
+windows. The same inventory check covers four polygons on C02 AVV and one
+on C03 AVV in 4.0.1. Neither screenshot has a calibrated viewport. The 15
+scored HEX exports contain no polygons and both SVG profiles were unchanged.
+This is evidence of XML geometry preservation. The supplied PNGs have no
+separate text layer, so an independent shape-only Visual F1 remains unknown.
 
 ## Reproduce
 

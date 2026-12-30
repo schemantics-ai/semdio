@@ -204,6 +204,35 @@ class Graphics(unittest.TestCase):
         self.assertEqual(root.find(".//{*}text").text, "T1")
         self.assertIn("estimated", warnings[0])
 
+    def test_proteus_polygon_instances_and_label(self):
+        shape = """<Shape NumPoints="4" Filled="Solid">
+          <Presentation R="1" LineWeight="0.3"/>
+          <Coordinate X="0" Y="0"/><Coordinate X="0" Y="0"/>
+          <Coordinate X="4" Y="1"/><Coordinate X="4" Y="-1"/></Shape>"""
+        raw = proteus(f"""<ShapeCatalogue><Symbol ComponentName="arrow">
+          {shape}</Symbol></ShapeCatalogue>
+          <PipeFlowArrow ID="a" ComponentName="arrow"><Position>
+          <Location X="10" Y="2"/><Reference X="0" Y="1"/></Position>
+          <Scale X="2" Y="2"/></PipeFlowArrow>
+          <Equipment ID="b"><Label ID="label">{shape.replace(' Filled="Solid"', '')}
+          </Label></Equipment>""")
+        root = ET.fromstring(render_svg(raw)[0])
+        a, b = root.findall(".//{*}polygon")
+        self.assertEqual(a.get("data-object"), "a")
+        self.assertEqual(a.get("points"), "0.0,0.0 0.0,0.0 4.0,1.0 4.0,-1.0")
+        self.assertEqual(a.get("fill"), "#ff0000")
+        self.assertEqual(a.get("stroke-width"), "0.3")
+        self.assertIn("rotate(90.0) scale(2.0 2.0)", root[0][0].get("transform"))
+        self.assertEqual(b.get("data-object"), "b")
+        self.assertEqual(b.get("fill"), "none")
+        for old, bad, reason in [
+            (b'Filled="Solid"', b'Filled="Hatch"', "Unsupported polygon fill"),
+            (b'NumPoints="4"', b'NumPoints="6"', "Polygon point count"),
+            (b'Y="-1"', b'Y="1"', "Degenerate polygon"),
+        ]:
+            warnings = render_svg(raw.replace(old, bad))[1]
+            self.assertTrue(any(reason in w for w in warnings))
+
     def test_proteus_shape_and_arc(self):
         raw = proteus("""<ShapeCatalogue><Symbol ComponentName="pump">
           <TrimmedCurve StartAngle="0" EndAngle="270"><Circle Radius="4">
