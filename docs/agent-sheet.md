@@ -104,3 +104,17 @@ For instruments the JSON adapter accepts either `function` or
 `process_function` as a field name. Using both is an error.
 
 [Draw vessel heads, nozzles and instrument labels](../experiments/PROFILES.md)
+
+## Engineering handoff
+
+The [register and trace example](../experiments/REGISTERS.md) shows how
+to distinguish recorded links, unresolved proposals and held items after
+editing and reopening. Use the Sheet API for this filtering. Reading the
+raw graph directly bypasses these checks.
+
+A successful render cannot prove a correct connection. For example, a
+short stroke between an instrument and a nozzle might contain a flange.
+Modelling it as a single signal can omit both a component and a pipe.
+Check direct endpoints and medium against an independent reference.
+Report missing links, false links and correct links withheld for review
+separately. A trace with no returned edges has undefined precision.

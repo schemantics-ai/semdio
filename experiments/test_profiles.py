@@ -26,7 +26,7 @@ def plotted(profile, w, h, head=None):
 
 class ProfileTests(unittest.TestCase):
     def test_profiles_span_the_declared_dimensions(self):
-        for name in ("box", "flange", "bowtie", "capsule", "vessel"):
+        for name in ("box", "venturi", "flange", "bowtie", "capsule", "vessel"):
             with self.subTest(profile=name):
                 model = plotted(name, 50, 28)
                 ext = bbox.extents(model)
@@ -59,6 +59,20 @@ class ProfileTests(unittest.TestCase):
             else:
                 self.assertEqual(starts, {(x, -h / 2) for x in (-w / 2, w / 2)})
                 self.assertEqual(ends, {(x, h / 2) for x in (-w / 2, w / 2)})
+
+    def test_venturi_has_two_open_tapers_inside_closed_body(self):
+        for w, h in ((48, 16), (31, 15)):
+            model = plotted("venturi", w, h)
+            self.assertTrue(model.query("LWPOLYLINE").first.closed)
+            walls = {
+                (tuple(line.dxf.start)[:2], tuple(line.dxf.end)[:2])
+                for line in model.query("LINE")
+            }
+            self.assertEqual(len(walls), 4)
+            for y in (-h / 2, h / 2):
+                throat = (-w / 4, y / 2)
+                self.assertIn(((-w / 2, y), throat), walls)
+                self.assertIn((throat, (w / 2, y)), walls)
 
     def test_plain_circle_has_no_divider(self):
         model = plotted("circle", 24, 24)

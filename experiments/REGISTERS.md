@@ -1,0 +1,46 @@
+# Engineering lists from a Sheet
+
+Use the [experimental checkout](SHEET.md) in a fresh directory. This example has one labelled pipe, one recorded signal and one unresolved proposal.
+
+```python
+from semdio_easy import Sheet
+
+d = Sheet()
+tank = d.tank("T1", id="t", at=(60, 120), size=(40, 100))
+n = tank.nozzle("N1", offset=(20, 0), tag="T1-N1")
+v = d.valve("HV1", id="v", at=(160, 120))
+i = d.instrument("11", id="i", function="PI", at=(160, 30))
+d.pipe(n, v.left, id="feed", group="g", tag="W-100")
+d.signal(i, v, id="wire", group="h", tag="S-11")
+d.signal(i, n, id="maybe", pending=True)
+d.save()
+s = Sheet.load()
+s["v"].move(dx=10).rename("HV2")
+
+r = s.registers()
+assert r["valves"][0]["tag"] == "HV2"
+assert r["nozzles"][0]["owner"] == "t"
+assert r["lines"][0]["segments"][0]["end"] == "v"
+assert r["signals"][0]["tag"] == "S-11"
+assert r["pending"][0]["line"] == "maybe"
+assert s.trace(n.id)["segments"] == ["feed"]
+assert s.trace("i", mode="signal")["segments"] == ["wire"]
+```
+
+## What can be extracted
+
+- Equipment, valves, instruments and nozzles are grouped by the recorded engineering class. Fittings remain under other. Explicit function="FE" on a venturi or orifice also includes that same ID in the instrument index. The printed tag alone never adds a role.
+- Lines and signals contain groups with their member segments. A group goes to review if it has a disputed segment, a pending extension, a held endpoint or a tag indistinguishable from its group ID. An unnamed group can still have traceable segments.
+- Loops use declared membership only. Missing loop labels and unresolved members require review. A repeated tag number never creates membership.
+- Tracing follows recorded segments in either direction, one medium at a time. Start at a specific nozzle. It does not cross a tank internally or infer process flow, valve state or signal direction.
+- Pending proposals never participate in tracing. For disputed segments, request `s.trace("i", mode="signal", include_review=True)` and keep its review list alongside the result.
+
+## Review before handoff
+
+Use `s.connections(include_review=True)` to see declared, disputed and medium-checked rows. A row with no flags is a recorded assertion. These checks cannot establish completeness or correctness against an unseen source.
+
+Only supply a nozzle tag when the source explicitly gives the full owner-qualified tag. Otherwise the schedule holds its computed identifier as derivedTag. Unsupported naming conventions require separate review. An owner rename can invalidate the previous tag evidence.
+
+When source evidence confirms an existing medium, use `s.verify_medium("wire", "signal", reviewer="engineer", evidence="approved instrument schedule, row 8")`. The caller supplies the evidence. Semdio validates the binding to the current line, mode and contacts. It cannot authenticate the source. This operation cannot change the medium, clear route warnings, or approve a pending proposal.
+
+Sheet JSON includes derived connectionReview records where needed. DXF carries SEMDIO_REVIEW XDATA on flagged lines. Use strict=True on write or export to stop when a connection is flagged. Inspect pending and the register review list separately. Low-level Drawing APIs expose the raw graph and do not enforce these experimental Sheet filters.

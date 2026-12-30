@@ -33,3 +33,5 @@ Equivalent JSON for the observations CLI
 The nozzle link triggers a medium check. Verify against the source. Use pending=True for uncertainty. Strict export rejects review findings such as retraced segments or ambiguous instrument connections. Use strict=True on write or export, or --strict on the CLI. Check pending items separately. Passing these checks cannot establish engineering correctness.
 
 For attached notes use `valve.note("NC", offset=(15, -40))` or put `"notes":[{"text":"NC","offset":[15,-40]}]` inside the JSON object. Sheet-level notes stay fixed.
+
+[Engineering lists and trace](REGISTERS.md)

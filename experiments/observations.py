@@ -91,7 +91,7 @@ def _endpoint(ref, objects, junctions, *, signal):
 
 
 def _link(row, where, ids, objects, junctions, connect, signal):
-    _keys(row, where, "id from to", "via group tag pending observed crossbar")
+    _keys(row, where, "id from to", "via group tag pending observed crossbar solid")
     _record(row, where, ids)
     if "observed" in row:
         _rows(row, "observed")
@@ -179,7 +179,7 @@ def build(data):
             obj.note(**note)
     for index, row in enumerate(_rows(data, "nozzles")):
         where = f"nozzles[{index}]"
-        _keys(row, where, "id owner name", "inlet offset cap")
+        _keys(row, where, "id owner name", "inlet offset cap tag")
         _record(row, where, ids)
         owner = _text(row["owner"], where)
         if owner not in objects:
@@ -195,6 +195,7 @@ def build(data):
             id=row["id"],
             offset=row.get("offset"),
             cap=row.get("cap"),
+            tag=row.get("tag"),
             inlet=row.get("inlet", False),
         )
         junctions.add(row["id"])

@@ -32,6 +32,19 @@ Successful exports replace the requested filenames in the destination.
 Files from earlier exports of other formats remain there. Use a fresh
 directory for each revision.
 
+## What survives a position edit
+
+The DEXPI 2.0.1 writer projects the conceptual model. Moving a tank can
+change only the model URI in standalone XML. Keep the matching JSON for
+sheet positions, line vertices and subsequent edits. For example, after
+the move above the verified pair restores the new outlet position.
+Reading the XML alone cannot recover that position.
+
+Use the [XML profile guide](interop.md) for inspection and selected edits
+of external DEXPI 2.0.1 or Proteus 4.1 and 4.1.1 files. Those operations
+do not establish full Drawing reconstruction or strict schema conformance
+for every profile. A Proteus version number does not identify a DEXPI edition.
+
 ## Checking for loss before handoff
 
 `export_drawing(edited, folder, formats=("dxf", "dexpi"), require_reopen=True)`

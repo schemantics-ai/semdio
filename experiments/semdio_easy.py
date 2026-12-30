@@ -80,7 +80,9 @@ def _placement(values):
 
 def _observed(values, size, key):
     if not isinstance(values, (list, tuple)) or len(values) < 2:
-        raise ValueError("Expected at least two observed vertices")
+        raise ValueError(
+            "Expected at least two observed vertices. Omit observed if no stroke is visible."
+        )
     points = [_pair(point) for point in values]
     for point in points:
         _inside(size, point, key)
@@ -136,6 +138,9 @@ def _role(kind):
 
 
 def _function_matches(code, kind):
+    if code == "FE" and kind in ("orifice", "venturi"):
+        # A primary element retains its physical pipe ports.
+        return True
     # Only the small shorthand table implies a kind. Keep other project
     # codes verbatim when the caller explicitly identifies the instrument.
     return (
@@ -161,6 +166,21 @@ def _validate_profile(part):
     geometry(part["profile"], part["width"], part["height"], part.get("head"))
 
 
+def _medium_binding(uid, line):
+    return [
+        uid,
+        line["mode"],
+        line["start"],
+        line["sourcePort"],
+        line["end"],
+        line["targetPort"],
+        *[
+            deepcopy(line["route"].get(key))
+            for key in ("start", "end", "sourceName", "targetName")
+        ],
+    ]
+
+
 def _check_extensions(d):
     """Validate facade-specific review records outside the core schema."""
     check_contacts(d)
@@ -173,6 +193,12 @@ def _check_extensions(d):
     for uid, part in d.parts.items():
         _inside(size, d.position(uid), uid)
         _validate_profile(part)
+        if "sourceTag" in part and (
+            part["group"] != "nozzle"
+            or not part.get("observedContact")
+            or not _loop_tag(part["sourceTag"])
+        ):
+            raise ValueError(f"Invalid nozzle tag evidence on {uid}")
         notes = part.get("attachedNotes", [])
         if not isinstance(notes, list):
             raise TypeError("Invalid attached notes")
@@ -204,7 +230,19 @@ def _check_extensions(d):
             raise ValueError(f"Invalid generated nozzle on {uid}")
 
     seen = set()
-    for line in d.plant["lines"].values():
+    for uid, line in d.plant["lines"].items():
+        if "mediumReview" in line:
+            if "route" not in line:
+                raise ValueError("A mount cannot carry medium review")
+            record = line["mediumReview"]
+            if (
+                not isinstance(record, dict)
+                or set(record) != {"binding", "evidence", "reviewer"}
+                or not _loop_tag(record["reviewer"])
+                or not _loop_tag(record["evidence"])
+                or record["binding"] != _medium_binding(uid, line)
+            ):
+                raise ValueError(f"Invalid or stale medium review for {uid}")
         if "crossbar" in line.get("route", {}):
             _crossbar(line["mode"], line["route"]["crossbar"])
         for end, field in (("start", "sourceName"), ("end", "targetName")):
@@ -240,11 +278,14 @@ def _check_extensions(d):
             unresolved.remove(row["object"])
             continue
         if (
-            set(row) - {"observed"}
+            set(row) - {"observed", "solid"}
             != {"line", "mode", "start", "end", "group", "tag", "via"}
             or not _identifier(row["line"])
             or row["line"] in lines
             or row["mode"] not in ("pipe", "signal")
+            or (
+                "solid" in row and (row["mode"] != "signal" or row["solid"] is not True)
+            )
             or not _identifier(row["group"])
             or not _loop_tag(row["tag"])
             or not isinstance(row["via"], list)
@@ -319,7 +360,7 @@ class Part:
         ids = {self.id, *(part.id for part in self.nozzles + self.actuators)}
         return [
             edge
-            for edge in self.sheet.drawing.connections()
+            for edge in self.sheet.connections()
             if edge["start"] in ids or edge["end"] in ids
         ]
 
@@ -328,7 +369,7 @@ class Part:
             raise AttributeError(name)
         return Port(self, name)
 
-    def nozzle(self, name, *, offset=None, cap=None, inlet=False, id=None):
+    def nozzle(self, name, *, offset=None, cap=None, inlet=False, id=None, tag=None):
         """Declare an observed nozzle by local offset or (cap side, local x)."""
         if cap is not None:
             parent = self.sheet.drawing.parts[self.id]
@@ -348,6 +389,12 @@ class Part:
         if draft.parts[self.id].get("pending"):
             raise ValueError("Resolve equipment before attaching nozzles")
         draft.nozzle(uid, self.id, name, _pair(offset), inlet)
+        if tag is not None:
+            if tag != draft.parts[uid]["tag"]:
+                raise ValueError(
+                    "Explicit nozzle tag must match owner tag and nozzle name"
+                )
+            draft.parts[uid]["sourceTag"] = tag
         draft.parts[uid]["observedContact"] = True
         draft.validate()
         _check_extensions(draft)
@@ -452,18 +499,25 @@ class Sheet:
     def scene(self):
         """Return the same geometry, tags and notes used for DXF export."""
         _check_extensions(self.drawing)
-        return scene_geometry(self.drawing, **_artwork(self.drawing))
+        scene = scene_geometry(self.drawing, **_artwork(self.drawing))
+        issues = {}
+        for row in self.review_connections():
+            issues.setdefault(row["line"], []).append(row)
+        for item in scene["connections"]:
+            if item["id"] in issues:
+                item["issues"] = issues[item["id"]]
+        return scene
 
-    def tank(self, tag, **options):
+    def tank(self, tag=None, **options):
         return self.add("tank", tag, **options)
 
-    def pump(self, tag, **options):
+    def pump(self, tag=None, **options):
         return self.add("pump", tag, **options)
 
-    def valve(self, tag, **options):
+    def valve(self, tag=None, **options):
         return self.add("valve", tag, **options)
 
-    def instrument(self, tag, **options):
+    def instrument(self, tag=None, **options):
         return self.add("instrument", tag, **options)
 
     def tee(self, tag=None, **options):
@@ -600,7 +654,10 @@ class Sheet:
         pending=False,
         observed=None,
         crossbar=None,
+        solid=False,
     ):
+        if type(solid) is not bool or (solid and mode != "signal"):
+            raise ValueError("Expected a boolean solid flag on signals")
         if type(pending) is not bool:
             raise ValueError("Expected boolean pending")
         ports = []
@@ -654,6 +711,7 @@ class Sheet:
                     "line": key,
                     "mode": mode,
                     **evidence,
+                    **({"solid": True} if solid else {}),
                     "start": list(ports[0]),
                     "end": list(ports[1]),
                     "via": points,
@@ -705,7 +763,8 @@ class Sheet:
         if mode == "signal":
             route = staged["lines"][key]["route"]
             if crossbar is None:
-                route["style"] = "dashed"
+                if not solid:
+                    route["style"] = "dashed"
             else:
                 route["crossbar"] = crossbar
         for index, field in enumerate(("sourceName", "targetName")):
@@ -722,11 +781,40 @@ class Sheet:
         sheet.drawing = Drawing.from_json(Path(model).read_text(encoding="utf-8"))
         _check_extensions(sheet.drawing)
         _artwork(sheet.drawing)
+        plant = sheet.drawing.plant
+        version = plant.pop("connectionReviewVersion", None)
+        if version is not None and (
+            type(version) is not int or version != 1 or "connectionReview" not in plant
+        ):
+            raise ValueError("Invalid connectionReviewVersion")
+        if "connectionReview" in plant:
+            # Always derive flags from the graph. Legacy files recorded fewer checks.
+            saved = plant.pop("connectionReview")
+            current = sheet.review_connections()
+            older = [
+                row
+                for row in current
+                if row["code"] in ("RETRACED_SEGMENT", "VERIFY_INSTRUMENT_MEDIUM")
+            ]
+            if saved != current and not (version is None and older and saved == older):
+                raise ValueError("Stale connectionReview. Recompute from geometry.")
         return sheet
 
     def _document(self):
         _check_extensions(self.drawing)
         doc = export(self.drawing, **_artwork(self.drawing))
+        flags = {}
+        for issue in self.review_connections():
+            flags.setdefault(issue["line"], set()).add(issue["code"])
+        if flags:
+            doc.appids.add("SEMDIO_REVIEW")
+            for entity in doc.modelspace().query("LWPOLYLINE POINT"):
+                if entity.has_xdata("SEMDIO"):
+                    codes = flags.get(entity.get_xdata("SEMDIO")[0].value)
+                    if codes:
+                        entity.set_xdata(
+                            "SEMDIO_REVIEW", [(1000, code) for code in sorted(codes)]
+                        )
         if self.size:
             w, h = self.size
             doc.modelspace().reset_limits((0, -h), (w, 0))
@@ -744,21 +832,120 @@ class Sheet:
         """Save editable JSON without rendering."""
         self.drawing.validate()
         _check_extensions(self.drawing)
+        model_data = dict(self.drawing.plant)
+        if review := self.review_connections():
+            model_data["connectionReview"] = review
+            model_data["connectionReviewVersion"] = 1
         Path(model).write_text(
-            json.dumps(self.drawing.plant, allow_nan=False), encoding="utf-8"
+            json.dumps(model_data, allow_nan=False), encoding="utf-8"
         )
+
+    def connections(self, *, include_review=False):
+        """Extract routes, excluding pending and flagged links by default."""
+        if type(include_review) is not bool:
+            raise TypeError("Expected boolean include_review")
+        self.drawing.validate()
+        _check_extensions(self.drawing)
+        flags = {}
+        for issue in self.review_connections():
+            flags.setdefault(issue["line"], []).append(issue)
+        rows = []
+        for row in self.drawing.connections():
+            uid = row["id"]
+            if uid in flags and not include_review:
+                continue
+            row["review"] = flags.get(uid, [])
+            record = self.drawing.plant["lines"][uid].get("mediumReview")
+            if record:
+                row["mediumReview"] = deepcopy(record)
+            row["status"] = (
+                "review" if uid in flags else "medium_checked" if record else "declared"
+            )
+            rows.append(row)
+        return rows
+
+    def registers(self):
+        """Return engineering lists with separate pending and review sections."""
+        from sheet_registers import registers
+
+        return registers(self)
+
+    def trace(self, start, *, mode="pipe", include_review=False):
+        """Trace from an object or nozzle. Optional review paths include explicit warnings."""
+        from sheet_registers import trace
+
+        return trace(self, start, mode, include_review)
+
+    def verify_medium(self, line, mode, *, reviewer, evidence):
+        """Record an explicit check of the existing line type against source evidence."""
+        if not _loop_tag(reviewer) or not _loop_tag(evidence):
+            raise ValueError("Supply reviewer and evidence")
+        self.drawing.validate()
+        _check_extensions(self.drawing)
+        edge = self.drawing.plant["lines"].get(line)
+        if not edge or "route" not in edge or mode != edge["mode"]:
+            raise ValueError(
+                "Check the existing routed line and its mode before confirming"
+            )
+        if "mediumReview" in edge:
+            raise ValueError("Medium already reviewed")
+        edge["mediumReview"] = {
+            "binding": _medium_binding(line, edge),
+            "reviewer": reviewer,
+            "evidence": evidence,
+        }
 
     def review_connections(self):
         """Report checks that need source evidence beyond structural validity."""
         issues = []
         for link in self.drawing.connections():
             roles = {self.drawing.parts[link[k]]["group"] for k in ("start", "end")}
-            if "instrument" in roles and (
-                link["mode"] == "pipe" or roles.intersection({"nozzle", "fitting"})
+            edge = self.drawing.plant["lines"][link["id"]]
+            for source, entry in (
+                ("route", edge.get("route", {})),
+                ("group", self.drawing.groups[link["group"]]),
             ):
+                if entry.get("review"):
+                    issues.append(
+                        {
+                            "code": "EXPLICIT_REVIEW",
+                            "line": link["id"],
+                            "source": source,
+                            "reason": entry["review"],
+                        }
+                    )
+            for uid in (link["start"], link["end"]):
+                part = self.drawing.parts[uid]
+                for key in (uid, part.get("owner")):
+                    if key is None:
+                        continue
+                    meta = self.drawing.parts[key]
+                    if meta.get("resolution") == "unresolved" or meta[
+                        "tag"
+                    ].strip().upper().startswith("TMP"):
+                        issues.append(
+                            {
+                                "code": "UNRESOLVED_ENDPOINT",
+                                "line": link["id"],
+                                "object": key,
+                            }
+                        )
+            instrument = "instrument" in roles and (
+                link["mode"] == "pipe" or roles.intersection({"nozzle", "fitting"})
+            )
+            mechanical = link["mode"] == "signal" and roles <= {
+                "nozzle",
+                "fitting",
+                "boundary",
+                "junction",
+                "valve",
+            }
+            if (instrument or mechanical) and "mediumReview" not in edge:
                 issues.append(
                     {
-                        "code": "VERIFY_INSTRUMENT_MEDIUM",
+                        "code": "VERIFY_INSTRUMENT_MEDIUM"
+                        if instrument
+                        else "VERIFY_MECHANICAL_SIGNAL",
                         "line": link["id"],
                         "mode": link["mode"],
                         "start": link["start"],
@@ -777,7 +964,10 @@ class Sheet:
                             "vertex": i + 1,
                         }
                     )
-        return issues
+        return sorted(
+            issues,
+            key=lambda issue: (issue["line"], issue["code"], issue.get("vertex", 0)),
+        )
 
     def _review_export(self, strict):
         issues = self.review_connections()

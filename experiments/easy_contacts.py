@@ -1,5 +1,38 @@
 """Check the side and midpoint conventions used by Sheet after core validation."""
 
+from itertools import pairwise
+from math import hypot
+
+
+def _on_outline(primitives, offset):
+    """Check a single closed CAD contour in local Y-up coordinates."""
+    x, y = offset[0], -offset[1]
+    geometry = [p for p in primitives if p[0] != "text"]
+    if len(geometry) != 1:
+        raise ValueError("Specify a single closed equipment outline for nozzle checks")
+    op, *points = geometry[0]
+    if op == "circle":
+        (cx, cy), radius = points
+        return abs(hypot(x - cx, y - cy) - radius) <= 1e-9
+    if op == "polygon":
+        points.append(points[0])
+    elif op != "polyline" or points[-1] != points[0] or len(points) < 4:
+        raise ValueError(
+            "Expected a closed polygon, polyline, or circle for nozzle checks"
+        )
+    for (a, b), (c, d) in pairwise(points):
+        dx, dy = c - a, d - b
+        span = hypot(dx, dy)
+        if not span:
+            continue
+        along = (x - a) * (dx / span) + (y - b) * (dy / span)
+        if (
+            -1e-9 <= along <= span + 1e-9
+            and abs((x - a) * (dy / span) - (y - b) * (dx / span)) <= 1e-9
+        ):
+            return True
+    return False
+
 
 def _midpoints(part):
     w, h = part.get("width"), part.get("height")
@@ -48,9 +81,24 @@ def check_contacts(drawing):
         midpoints = _midpoints(owner)
         x, y = map(abs, part["offset"])
         w, h = owner["width"] / 2, owner["height"] / 2
-        if part.get("generated"):
-            if midpoints.get(part["name"]) != part["offset"]:
-                raise ValueError(f"Detached generated nozzle {uid}")
+        if part.get("generated") and midpoints.get(part["name"]) != part["offset"]:
+            raise ValueError(f"Detached generated nozzle {uid}")
+        if "shape" in owner:
+            from symbol_json import parse_shapes
+
+            name = owner["shape"]
+            primitives = drawing.plant.get("symbols", {}).get(name)
+            parse_shapes({name: primitives})
+            if owner.get("angle") or not _on_outline(primitives, part["offset"]):
+                raise ValueError(f"Off-outline observed nozzle {uid}")
+        elif owner.get("profile") == "capsule":
+            if abs(hypot(max(0, x - (w - h)), y) - h) > 1e-9:
+                raise ValueError(f"Off-capsule observed nozzle {uid}")
+        elif owner.get("profile") not in (None, "box", "vessel", "circle"):
+            raise ValueError(f"Unsupported equipment contour for nozzle {uid}")
+        elif owner.get("profile") == "circle":
+            if abs(hypot(x, y) - w) > 1e-9:
+                raise ValueError(f"Off-circle observed nozzle {uid}")
         elif owner.get("profile") == "vessel":
             from profiles import vessel_offset
 
@@ -58,8 +106,20 @@ def check_contacts(drawing):
             cap_y = abs(vessel_offset(2 * w, 2 * h, owner.get("head"), x, "top")[1])
             if not (x == w and y <= cap_y or abs(y - cap_y) <= 1e-9):
                 raise ValueError(f"Off-profile observed nozzle {uid}")
-        elif not ((x == w and y <= h) or (y == h and x <= w)):
-            raise ValueError(f"Off-edge observed nozzle {uid}")
+        else:
+            from families import family
+
+            kind = drawing.plant["objects"][part["owner"]]["kind"]
+            if owner.get("profile") == "box":
+                kind = "tank"
+            # Use the renderer's outer contour, not the inner glyph or bounds.
+            contour = family(dict(owner, kind=kind)).parts[0]
+            if (
+                owner.get("angle")
+                or owner.get("outline")
+                or not _on_outline([contour], part["offset"])
+            ):
+                raise ValueError(f"Off-edge observed nozzle {uid}")
         # Same side convention as Drawing.nozzle, including corner ties.
         if part["axis"] != int(x * h >= y * w):
             raise ValueError(f"Invalid nozzle slide axis {uid}")

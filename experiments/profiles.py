@@ -74,8 +74,16 @@ def geometry(profile, w, h, head=None):
             ["line", [-x, -b], [x, -b]],
             divider,
         ]
-    if profile == "box":
-        return [["polygon", [-a, -b], [a, -b], [a, b], [-a, b]]]
+    if profile in ("box", "venturi"):
+        body = ["polygon", [-a, -b], [a, -b], [a, b], [-a, b]]
+        if profile == "box":
+            return [body]
+        # Horizontal flow element with a short contraction and a longer diffuser.
+        return [
+            body,
+            ["polyline", [-a, b], [-a / 2, b / 2], [a, b]],
+            ["polyline", [-a, -b], [-a / 2, -b / 2], [a, -b]],
+        ]
     if profile == "bowtie":
         return [["polygon", [-a, -b], [-a, b], [a, -b], [a, b]]]
     if profile == "flange":
