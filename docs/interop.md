@@ -65,6 +65,10 @@ rejects that edit regardless of reference order. Existing unrelated
 duplicates remain untouched. Sequence-only restrictions and unbound label limits
 still apply. See the [batch checks and timings](agent-batch-tags.md).
 
+For a Proteus drawing returned as DEXPI 2.0.1, [review line changes](proteus-pairs.md#review-a-returned-line-register)
+against the original before applying them. External serialization can
+preserve line numbers while dropping labels or their bindings.
+
 ## Support boundaries
 
 - **DEXPI 2.0.1** requires Core and Plant imports with the corresponding prefixes and a PlantModel. Edit equipment TagName, OperatedValve PipingComponentName or PipingNetworkSystem LineNumber with an expected value. Structured numbers can change while preserving separators, prefix and suffix. The editor updates supported single-attribute labels and exact, unique literals in typed tag, equipment bar, valve and line labels. A single empty template fragment can occur after [external conversion](interop-preview.md#editing-after-external-conversion). For these literals Semdio infers the binding from the enclosing owner and current value. Review the inference before use. Unsupported bindings may reject an edit. Check unbound text and vendor-specific annotations separately. Changes are byte patches to the original XML. Use this workflow on independent documents. A document edit cannot refresh an existing Semdio exchange fingerprint.

@@ -135,3 +135,72 @@ PYTHONPATH=python uv run --no-project --python 3.12 --with pydexpi==2.3.0 \
   --with resvg-py==0.6.0 --with Pillow --with numpy \
   python tools/check_compound_lines.py out/pairs "$fonts/Arial.ttf"
 ```
+
+## Review a returned line register
+
+The [return probe](../tools/check_line_return.py) starts from the same
+three original Proteus files. It loads them into pyDEXPI 2.3.0, changes
+`lineNumber` directly on 15 system objects, writes DEXPI 2.0.1 and reads
+it back. It also converts each original without editing. All six exports
+passed the pinned DEXPI schema. All edited files reopened without reader
+diagnostics. The original imports still had the diagnostics listed above.
+
+| Sheet | Source texts | After import | After export | Stale labels after edits | Missing explicit line bindings on unedited export | Source replay texts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| C01 | 245 | 243 | 243 | 11 | 12 | 245 |
+| C02 | 63 | 50 | 50 | 1 | 1 | 63 |
+| C03 | 12 | 10 | 10 | 3 | 3 | 12 |
+
+The reader's in-memory diagram already lacked 17 texts before serialization.
+One was the second label for system 5 on C01. The other 15 line labels
+survived as visible strings. Changing the number on the external system
+object left those strings stale. Even without edits, the returned templates
+lacked the explicit line references required to verify all 16 bindings.
+This describes these inputs and this API path only.
+
+Use the retained Proteus source to apply **only reviewed number changes**.
+The [review function](../python/semdio/line_review.py) requires an explicit
+one-to-one mapping covering every piping system. This example maps the
+three known IDs in C03. Verify identity from the source and return before
+using a map. Punctuation replacement is unsafe as a general ID rule.
+
+```python
+from pathlib import Path
+from semdio.line_review import review_line_numbers
+from semdio.native_xml import retag_many_xml
+
+original = Path("out/pairs/C03V04-VER.EX02.xml").read_bytes()
+returned = Path("returned.xml").read_bytes()
+mapping = {
+    "PipingNetworkSystem-1": "PipingNetworkSystem_1",
+    "PipingNetworkSystem-2": "PipingNetworkSystem_2",
+    "PipingNetworkSystem-3": "PipingNetworkSystem_3",
+}
+report = review_line_numbers(original, returned, id_map=mapping)
+print(report)
+# Example approval for one specific change. Leave all other updates pending.
+approved = [("PipingNetworkSystem-1", "13L37014A", "93L37014A")]
+if all(edit in report["edits"] for edit in approved):
+    revision = retag_many_xml(original, approved)
+```
+
+The report lists proposed triples and compares nonempty text counts
+against a trial revision. A stale label may cause both a missing expected
+string and an extra old string. Identical strings can mask each other.
+The separate binding check counts expected pairs of owner and label with
+an explicit LineNumber attribute reference. It cannot certify the entire
+template, coordinates or topology. Invalid or incomplete ID maps and
+unsupported source edits raise an error. A complete but incorrect ID map
+can still propose an incorrect edit.
+
+The probe independently checked 289 graph records after ID remapping and
+again after replay on the source. Applying all 15 proposals to the original
+files produced byte-identical results to the direct edits verified above.
+This workflow retains original labels. It cannot reconstruct a lost source
+or merge other external changes.
+
+```sh
+PYTHONPATH=python uv run --no-project --python 3.12 --with pydexpi==2.3.0 \
+  --with lxml --with resvg-py==0.6.0 --with Pillow --with numpy \
+  python tools/check_line_return.py out/pairs out/DEXPI_XML_Schema.xsd
+```
