@@ -54,6 +54,9 @@ Reopen it in a separate process. Verify that nozzle N1 is at [180, 100]
 and print both pipe connections through HV-103. Report any failed checks.
 ```
 
+For editable DXF from a source checkout, include the [short DXF reference](experiments/AGENT.md)
+in the prompt. See the [measured time, cost and limits](docs/agent-json.md).
+
 **Hand off the saved file** to another agent with the skill.
 
 ```text

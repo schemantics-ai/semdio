@@ -95,8 +95,9 @@ Report execution time and one-time implementation effort separately.
 The [checked DXF command](../experiments/README.md) covers single-sheet JSON.
 [JSON symbol files](../experiments/QUICKSTART.md) allow the same command to
 render new shapes without writing a Python wrapper. The [cold-start rubric](../tools/agent_eval/test_declarative.py)
-accepted all three revisions of a new assembly. Timing and model cost for
-this entry point have not been measured.
+accepted all three revisions of a new assembly. With a [shared agent reference](agent-json.md), three new pairs cleared
+the time and cost targets even at uncached rates. The link-only batch missed
+the cost target and already-written renderers ran faster in the direct arm.
 The [agent experiment](agent-evaluation.md) reports results separately for each entry point.
 Target at least 30% less time and estimated model cost, at most three shell
 commands for the standard path, and equal or better output quality. Use
@@ -108,8 +109,8 @@ estimate fell 33.4% overall but only 10.1% for one pair. Reuse was 7.7%
 slower. See the [installation trials](agent-cold.md) for a new custom shape
 and two entry points. The checked CLI reduced median time by 45.1%
 and estimated cost by 32.0% with observed caching. At uncached rates
-median cost rose 9.6%. Broader checks on unfamiliar drawings and
-cache-independent cost savings remain open.
+median cost rose 9.6%. Repeat the shared-reference study on
+unfamiliar industrial drawings before generalizing its savings.
 
 ## Reproduce the loop and annotation checkpoint
 
