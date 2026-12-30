@@ -71,5 +71,34 @@ a function legend requires separate artwork or an annotation.
 JSON shape references always point to entries in the document's own
 `symbols` map. If a name collides with a built-in kind, the adapter prefixes
 it with `local.` until the stored key is unique. This leaves ordinary
-instances of the built-in kind unchanged. In Python, use a unique name
-when calling `sheet.symbol`.
+instances of the built-in kind unchanged. Python also keeps local artwork separate from implicit shapes.
+Calling `sheet.symbol("tank", ...)` affects objects that explicitly specify
+`shape="tank"`. Other tanks keep their default outline.
+
+## Incomplete wires and valve actuators
+
+Pass the visible points of a broken wire as evidence on a pending link.
+The stroke stays at its original coordinates as the drawing changes.
+It has a pending annotation in both DXF and SVG. It never counts as a
+confirmed connection. A pending link without evidence has no stroke.
+
+```python
+from semdio_easy import Sheet
+
+s = Sheet(size=(320, 240))
+meter = s.instrument("01", function="LIC", at=(60, 40))
+v = s.valve("LV 01", at=(240, 180))
+s.signal(meter, v, pending=True, observed=[(72, 40), (240, 40), (240, 100)])
+```
+
+When the drawing shows a separate actuator, use
+`motor = v.actuator("AY-1", offset=(0, -30))` and connect a confirmed
+signal with `s.signal(meter, motor)` if the evidence supports it. The
+actuator follows its valve. JSON accepts an `actuators` array of
+`{"id":"motor","owner":"v","offset":[0,-30],"tag":"AY-1"}` records
+when the valve has ID `v`. Supply `observed` on a pending pipe or signal.
+For pipe contact at an instrument, specify a side or explicitly select
+`.center`. Bare instrument endpoints are for signals.
+
+For instruments the JSON adapter accepts either `function` or
+`process_function` as a field name. Using both is an error.

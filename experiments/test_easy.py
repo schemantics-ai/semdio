@@ -335,11 +335,34 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(labels["ALT"], ((125, -45), 6, -90))
         self.assertEqual(labels["Fixed note"], ((70, -20), 5, -30))
 
+    def test_explicit_local_shape_does_not_override_implicit_tank(self):
+        self.s.symbol("tank", [["circle", [0, 0], 2]])
+        self.s.symbol("local:tank", [["circle", [0, 0], 3]])
+        with self.assertRaises(ValueError):
+            self.s.symbol("tank", [["circle", [0, 0], 4]])
+        self.s.tank("A", at=(90, 200), shape="tank")
+        self.s.tank("B", at=(180, 200), shape="local:tank")
+        self.s.tank("C", at=(270, 200))
+        self.s.save(self.model)
+        reopened = Sheet.load(self.model)
+        reopened.export(self.dxf)
+        doc = ezdxf.readfile(self.dxf)
+        blocks = {
+            e.get_attrib_text("TAG"): doc.blocks[e.dxf.name]
+            for e in doc.modelspace().query("INSERT")
+        }
+        self.assertEqual(blocks["A"].query("CIRCLE").first.dxf.radius, 2)
+        self.assertEqual(blocks["B"].query("CIRCLE").first.dxf.radius, 3)
+        self.assertFalse(blocks["C"].query("CIRCLE"))
+        self.assertEqual(reopened["A"].kind, "tank")
+        reopened.drawing.plant["symbols"]["tank"] = [["circle", [0, 0], 4]]
+        with self.assertRaisesRegex(ValueError, "override"):
+            reopened.export(self.dxf)
+
     def test_bad_artwork_and_notes_fail_before_rendering(self):
         self.s.symbol("ring", [["circle", [0, 0], 7]])
         for action in (
             lambda: self.s.symbol("ring", [["circle", [0, 0], 2]]),
-            lambda: self.s.symbol("tank", [["circle", [0, 0], 2]]),
             lambda: self.s.symbol("broken", [["line", [0, 0], [0, 0]]]),
             lambda: self.s.valve("X", at=(50, 50), shape="missing"),
             lambda: self.s.valve("X", at=(50, 50), label=[0, 0, 0, 0]),

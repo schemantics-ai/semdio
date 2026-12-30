@@ -79,14 +79,22 @@ def _endpoint(ref, objects, junctions, *, signal):
         and (signal or uid in junctions)
     ):
         return objects[uid]
+    if (
+        uid in objects
+        and side == "center"
+        and objects[uid].sheet.drawing.parts[uid]["group"] == "instrument"
+    ):
+        return objects[uid].center
     if uid not in objects or side not in ("left", "right", "top", "bottom"):
         raise ValueError(f"Unknown endpoint {ref!r}, use object.left/right/top/bottom")
     return getattr(objects[uid], side)
 
 
 def _link(row, where, ids, objects, junctions, connect, signal):
-    _keys(row, where, "id from to", "via group tag pending")
+    _keys(row, where, "id from to", "via group tag pending observed")
     _record(row, where, ids)
+    if "observed" in row:
+        _rows(row, "observed")
     params = {k: v for k, v in row.items() if k not in ("from", "to", "via")}
     points = [_pair(v, where) for v in _rows(row, "via")]
     connect(
@@ -103,7 +111,7 @@ def build(data):
         data,
         "input",
         "objects",
-        "pipes signals pending edit size symbols notes nozzles",
+        "pipes signals pending edit size symbols notes nozzles actuators",
     )
     notes = [_text(note, "pending") for note in _rows(data, "pending")]
     sheet = (
@@ -134,6 +142,13 @@ def build(data):
     junctions = set()
     for index, row in enumerate(_rows(data, "objects")):
         where = f"objects[{index}]"
+        if (
+            "process_function" in row
+            and row.get("kind") == "instrument"
+            and "function" not in row
+        ):
+            row = dict(row)
+            row["function"] = row.pop("process_function")
         _keys(row, where, "id kind at", "tag size function pending label shape")
         if row["kind"] in ("tee", "boundary", "pipe_tee", "pipe_boundary"):
             junctions.add(_text(row["id"], where))
@@ -171,6 +186,22 @@ def build(data):
             inlet=row.get("inlet", False),
         )
         junctions.add(row["id"])
+    for index, row in enumerate(_rows(data, "actuators")):
+        where = f"actuators[{index}]"
+        _keys(row, where, "id owner offset", "tag shape size label")
+        if "tag" in row and row["tag"] is None:
+            row = {k: v for k, v in row.items() if k != "tag"}
+        _record(row, where, ids)
+        owner = _text(row["owner"], where)
+        if owner not in objects:
+            raise ValueError(f"{where}: unknown valve {owner}")
+        params = {k: v for k, v in row.items() if k != "owner"}
+        if "shape" in row:
+            shape = _text(row["shape"], where)
+            if shape not in local:
+                raise ValueError(f"{where}: unknown shape {shape!r}")
+            params["shape"] = local[shape]
+        objects[row["id"]] = objects[owner].actuator(**params)
     errors = []
     for key, connect in (("pipes", sheet.pipe), ("signals", sheet.signal)):
         for index, row in enumerate(_rows(data, key)):

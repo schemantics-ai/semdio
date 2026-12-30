@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import ezdxf
 from semdio_easy import Sheet
 
 
@@ -116,3 +117,74 @@ class SheetContacts(unittest.TestCase):
             self.reopen(
                 lambda p: p["lines"]["bind_TK_right"].update(start="TK", end="TK_right")
             )
+
+    def test_actuator_and_signal_follow_valve(self):
+        v = self.s.valve("V", at=(220, 120))
+        sensor = self.s.instrument("PI", at=(100, 90))
+        a = v.actuator(
+            "AY", id="operator", offset=(0, -30), size=(20, 10), label=[3, -12, 5, 90]
+        )
+        self.s.signal(sensor, a, id="cmd")
+        self.assertEqual(self.s.drawing.route("cmd")[-1], [220, 90])
+        resumed = self.reopen()
+        resumed["V"].move(dx=12, dy=3)
+        self.assertEqual([a.id for a in resumed["V"].actuators], ["operator"])
+        self.assertEqual([edge["id"] for edge in resumed["V"].connections], ["cmd"])
+        self.assertEqual(resumed["operator"].position, (232, 93))
+        self.assertEqual(resumed.drawing.route("cmd")[-1], [232, 93])
+        obj = resumed.scene()["objects"]["operator"]
+        self.assertEqual(obj["owner"], "V")
+        self.assertEqual(obj["annotations"][0]["position"], [235, 81])
+        dxf = self.path.with_suffix(".dxf")
+        resumed.export(dxf)
+        m = ezdxf.readfile(dxf).modelspace()
+        entities = {
+            e.get_xdata("SEMDIO")[0].value: e for e in m if e.has_xdata("SEMDIO")
+        }
+        self.assertEqual(entities["operator"].get_xdata("SEMDIO")[3].value, "V")
+        self.assertEqual(tuple(entities["cmd"].get_points("xy")[-1]), (232, -93))
+        self.assertEqual(entities["cmd"].get_xdata("SEMDIO")[6].value, "signal")
+        with self.assertRaises(ValueError):
+            a.move(dx=5)
+        for change in (
+            lambda p: p["objects"]["operator"]["drawing"].update(owner="PI"),
+            lambda p: p["sheets"]["D01"]["operator"].__setitem__(0, 223),
+        ):
+            with self.assertRaises(ValueError):
+                self.reopen(change)
+
+    def test_actuator_ownership_pending_and_custom_shape(self):
+        tank = self.s.tank("T", at=(40, 80))
+        valve = self.s.valve("V", at=(200, 120))
+        pending = self.s.valve("P", at=(200, 180), pending=True)
+        sensor = self.s.instrument("PI", at=(100, 90))
+        self.s.symbol("motorBox", [["circle", [0, 0], 10]])
+        for attempt in (
+            lambda: tank.actuator(offset=(0, 30)),
+            lambda: pending.actuator(offset=(0, -30)),
+            lambda: valve.actuator(offset=(True, 0)),
+            lambda: valve.actuator(offset=(0, -30), size=[0, 8]),
+            lambda: valve.actuator(offset=(0, -30), shape="missing"),
+        ):
+            with self.assertRaises(ValueError):
+                attempt()
+        self.assertEqual(len(self.s.drawing.parts), 4)
+        a = valve.actuator(id="a", offset=(0, -30), shape="motorBox")
+        self.s.signal(sensor, a, id="candidate", pending=True)
+        self.assertIsNone(a.tag)
+        self.assertEqual(self.s.scene()["objects"]["a"]["origin"], "custom")
+        self.assertEqual(self.reopen().pending[-1]["line"], "candidate")
+        self.assertEqual(a.connections, [])
+        with self.assertRaises(ValueError):
+            self.s.pipe(valve.left, a)
+        with self.assertRaisesRegex(ValueError, "Resolve valve"):
+            self.reopen(lambda p: p["objects"]["V"]["drawing"].update(pending=True))
+
+    def test_instrument_pipe_needs_explicit_contact(self):
+        instrument = self.s.instrument("PI", at=(180, 40))
+        v = self.s.valve("V", at=(180, 120))
+        for end in (instrument, "PI"):
+            with self.assertRaisesRegex(ValueError, "explicit .center"):
+                self.s.pipe(v.top, end)
+        self.s.pipe(v.top, instrument.center, id="sense")
+        self.assertEqual(self.reopen().drawing.route("sense")[-1], [180, 40])

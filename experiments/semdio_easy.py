@@ -4,6 +4,7 @@ import json
 import math
 from copy import deepcopy
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 from easy_contacts import check_contacts
@@ -75,6 +76,24 @@ def _placement(values):
     return list(values)
 
 
+def _observed(values, size, key):
+    if not isinstance(values, (list, tuple)) or len(values) < 2:
+        raise ValueError("Expected at least two observed vertices")
+    points = [_pair(point) for point in values]
+    for point in points:
+        _inside(size, point, key)
+    if any(a == b for a, b in pairwise(points)):
+        raise ValueError("Repeated observed vertex")
+    return points
+
+
+def _local_key(name):
+    # Escape the prefix too so "tank" and "local:tank" stay distinct.
+    if isinstance(name, str) and (name in SYMBOLS or name.startswith("local:")):
+        return "local:" + name
+    return name
+
+
 def _artwork(d):
     shapes = parse_shapes(d.plant["symbols"]) if "symbols" in d.plant else {}
     if shapes.keys() & SYMBOLS.keys():
@@ -91,7 +110,12 @@ def _artwork(d):
         if not isinstance(row, list) or len(row) != 5 or not _loop_tag(row[3]):
             raise ValueError("Invalid sheet note")
         _placement([*row[:3], row[4]])
-    return {"shapes": shapes, "extras": {"texts": notes}}
+    observed = [
+        (row["line"], row["observed"])
+        for row in d.plant.get("pending", [])
+        if "observed" in row
+    ]
+    return {"shapes": shapes, "extras": {"texts": notes, "observed": observed}}
 
 
 def _role(kind):
@@ -145,6 +169,8 @@ def _check_extensions(d):
             raise ValueError(f"Invalid pending marker on {uid}")
         if part.get("pending"):
             unresolved.add(uid)
+        if part["group"] == "actuator" and d.parts[part["owner"]].get("pending"):
+            raise ValueError(f"Resolve valve before mounting actuator {uid}")
         if "generated" in part and (
             part["generated"] is not True
             or part.get("resolution") != "inferred"
@@ -187,7 +213,8 @@ def _check_extensions(d):
             unresolved.remove(row["object"])
             continue
         if (
-            set(row) != {"line", "mode", "start", "end", "group", "tag", "via"}
+            set(row) - {"observed"}
+            != {"line", "mode", "start", "end", "group", "tag", "via"}
             or not _identifier(row["line"])
             or row["line"] in lines
             or row["mode"] not in ("pipe", "signal")
@@ -197,6 +224,8 @@ def _check_extensions(d):
             or not all(map(_point, row["via"]))
         ):
             raise ValueError("Invalid pending route")
+        if "observed" in row:
+            _observed(row["observed"], size, row["line"])
         for point in row["via"]:
             _inside(size, point, row["line"])
         lines.add(row["line"])
@@ -232,18 +261,25 @@ class Part:
     def position(self):
         return tuple(self.sheet.drawing.position(self.id))
 
-    @property
-    def nozzles(self):
+    def _mounted(self, group):
         return tuple(
             self.sheet[k]
             for k, part in self.sheet.drawing.parts.items()
-            if part["group"] == "nozzle" and part.get("owner") == self.id
+            if part["group"] == group and part.get("owner") == self.id
         )
 
     @property
+    def nozzles(self):
+        return self._mounted("nozzle")
+
+    @property
+    def actuators(self):
+        return self._mounted("actuator")
+
+    @property
     def connections(self):
-        """Incident pipes and signals, including those on owned nozzles."""
-        ids = {self.id, *(part.id for part in self.nozzles)}
+        """Incident pipes and signals, including owned nozzles and actuators."""
+        ids = {self.id, *(part.id for part in self.nozzles + self.actuators)}
         return [
             edge
             for edge in self.sheet.drawing.connections()
@@ -263,6 +299,29 @@ class Part:
             raise ValueError("Resolve equipment before attaching nozzles")
         draft.nozzle(uid, self.id, name, _pair(offset), inlet)
         draft.parts[uid]["observedContact"] = True
+        draft.validate()
+        _check_extensions(draft)
+        self.sheet.drawing = draft
+        return self.sheet[uid]
+
+    def actuator(self, tag=None, *, offset, id=None, size=None, shape=None, label=None):
+        """Mount a separate actuator on this valve using a sheet-space offset."""
+        if self.sheet.drawing.parts[self.id].get("pending"):
+            raise ValueError("Resolve valve before mounting actuator")
+        w, h = (24, 12) if size is None else _pair(size)
+        if min(w, h) <= 0:
+            raise ValueError("Expected positive finite dimensions")
+        uid, fields = self.sheet._appearance(id, tag, h, label, shape)
+        draft = Drawing(deepcopy(self.sheet.drawing.plant))
+        draft.actuator(
+            uid,
+            self.id,
+            uid if tag is None else tag,
+            _pair(offset),
+            width=w,
+            height=h,
+            **fields,
+        )
         draft.validate()
         _check_extensions(draft)
         self.sheet.drawing = draft
@@ -334,11 +393,8 @@ class Sheet:
 
     def symbol(self, name, primitives):
         """Register local CAD primitives in drawing units, positive Y up."""
-        if (
-            not isinstance(name, str)
-            or name in SYMBOLS
-            or name in self.drawing.plant.get("symbols", {})
-        ):
+        name = _local_key(name)
+        if not isinstance(name, str) or name in self.drawing.plant.get("symbols", {}):
             raise ValueError("Expected a fresh custom symbol name")
         parse_shapes({name: primitives})
         self.drawing.plant.setdefault("symbols", {})[name] = deepcopy(primitives)
@@ -362,6 +418,37 @@ class Sheet:
 
     def tee(self, tag=None, **options):
         return self.add("tee", tag, **options)
+
+    def _appearance(self, id, tag, h, label, shape):
+        uid = id if id is not None else tag
+        if id is None and (
+            not _identifier(uid)
+            or uid in self.drawing.parts
+            or uid in self.drawing.groups
+        ):
+            i = len(self.drawing.parts) + 1
+            while (
+                f"part_{i}" in self.drawing.parts or f"part_{i}" in self.drawing.groups
+            ):
+                i += 1
+            uid = f"part_{i}"
+        fields = (
+            {"untagged": True}
+            if tag is None
+            else {"displayFields": [tag], "fieldLayout": [[0, h / 2 + 8, 4, 0]]}
+        )
+        if label is not None:
+            if tag is None:
+                raise ValueError("A label needs a visible tag")
+            fields["fieldLayout"] = [_placement(label)]
+        if shape is not None:
+            shape = _local_key(shape)
+            if not isinstance(shape, str) or shape not in self.drawing.plant.get(
+                "symbols", {}
+            ):
+                raise ValueError(f"Unknown custom symbol {shape!r}")
+            fields["shape"] = shape
+        return uid, fields
 
     def add(
         self,
@@ -410,33 +497,7 @@ class Sheet:
             raise ValueError("Expected positive finite dimensions")
         if tag == "" and kind in ("pipe_tee", "pipe_boundary"):
             tag = None
-        uid = id if id is not None else tag
-        if id is None and (
-            not _identifier(uid)
-            or uid in self.drawing.parts
-            or uid in self.drawing.groups
-        ):
-            i = len(self.drawing.parts) + 1
-            while (
-                f"part_{i}" in self.drawing.parts or f"part_{i}" in self.drawing.groups
-            ):
-                i += 1
-            uid = f"part_{i}"
-        fields = (
-            {"untagged": True}
-            if tag is None
-            else {"displayFields": [tag], "fieldLayout": [[0, h / 2 + 8, 4, 0]]}
-        )
-        if label is not None:
-            if tag is None:
-                raise ValueError("A label needs a visible tag")
-            fields["fieldLayout"] = [_placement(label)]
-        if shape is not None:
-            if not isinstance(shape, str) or shape not in self.drawing.plant.get(
-                "symbols", {}
-            ):
-                raise ValueError(f"Unknown custom symbol {shape!r}")
-            fields["shape"] = shape
+        uid, fields = self._appearance(id, tag, h, label, shape)
         if function is not None:
             fields["function"] = function
         if pending:
@@ -465,7 +526,17 @@ class Sheet:
         return self._link("signal", a, b, **options)
 
     def _link(
-        self, mode, a, b, *, id=None, group=None, tag=None, via=(), pending=False
+        self,
+        mode,
+        a,
+        b,
+        *,
+        id=None,
+        group=None,
+        tag=None,
+        via=(),
+        pending=False,
+        observed=None,
     ):
         if type(pending) is not bool:
             raise ValueError("Expected boolean pending")
@@ -474,6 +545,13 @@ class Sheet:
             if isinstance(value, str):
                 value = self[value]
             if isinstance(value, Part):
+                if (
+                    mode == "pipe"
+                    and value.sheet.drawing.parts[value.id]["group"] == "instrument"
+                ):
+                    raise ValueError(
+                        f"Pipe to instrument {value.id!r} needs .left, .right, .top, .bottom or explicit .center"
+                    )
                 value = value.center
             if not isinstance(value, Port) or value.part.sheet is not self:
                 raise ValueError("Use endpoints from this sheet")
@@ -491,16 +569,24 @@ class Sheet:
         group = group if group is not None else "group_" + key
         if tag is None:
             tag = self.drawing.groups.get(group, {}).get("tag", group)
+        if observed is not None and not pending:
+            raise ValueError("Use pending=True for an observed fragment")
         if pending or any(self.drawing.parts[k].get("pending") for k, _ in ports):
             if not _identifier(group) or not _loop_tag(tag):
                 raise ValueError("Invalid pending group or tag")
             points = [_pair(p) for p in _ordered(via)]
             for point in points:
                 _inside(self.size, point, key)
+            evidence = (
+                {}
+                if observed is None
+                else {"observed": _observed(observed, self.size, key)}
+            )
             plant.setdefault("pending", []).append(
                 {
                     "line": key,
                     "mode": mode,
+                    **evidence,
                     "start": list(ports[0]),
                     "end": list(ports[1]),
                     "via": points,

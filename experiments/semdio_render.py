@@ -488,6 +488,8 @@ def _layout(scene, drawing, extras):
             if "routeAnchor" in info:
                 for annotation in items[first:]:
                     annotation["anchorLine"] = info["routeAnchor"]["line"]
+    for uid, points in extras.get("observed", []):
+        owned(leader(points), uid, "pending")
     levels = {str(v) for p in drawing.parts.values() for v in p.get("levelMarks", [])}
     for i, args in enumerate(labels):
         owned(label(*args), None, "note", i)
