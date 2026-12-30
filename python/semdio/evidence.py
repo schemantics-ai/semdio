@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from PIL.Image import Image
 
+    from .scan import SymbolCandidate
+
 # PDFium requires serial access, including between independent documents.
 _lock = RLock()
 type Box = tuple[float, float, float, float]
@@ -176,6 +178,25 @@ class Source:
                     else:
                         raise ValueError("Label outside displayed page")
         return tuple(hits)
+
+    def find_pump(self, tag: str) -> SymbolCandidate:
+        """Return a single unresolved horizontal pump candidate for one OCR tag."""
+        from .scan import pump_candidates
+
+        hits = pump_candidates(self.find(tag))
+        if len(hits) != 1:
+            raise LookupError(
+                f"Expected one pump candidate for {tag!r}, got {len(hits)}"
+            )
+        return hits[0]
+
+    def resolve_symbol(self, record: dict) -> SymbolCandidate:
+        """Recheck the source revision, text and symbol geometry together."""
+        label = self.resolve(record["label"])
+        candidate = self.find_pump(label.text)
+        if candidate.record() != record:
+            raise ValueError("Symbol evidence no longer matches")
+        return candidate
 
     def resolve(self, record: dict) -> Evidence:
         """Recheck a stored observation against this snapshot and extraction method."""

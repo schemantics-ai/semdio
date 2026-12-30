@@ -13,6 +13,7 @@ pub mod query;
 pub mod registers;
 pub mod revision;
 pub mod rules;
+pub mod stencil;
 pub mod symbols;
 pub mod text;
 pub mod value;

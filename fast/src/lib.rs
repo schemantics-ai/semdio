@@ -198,5 +198,6 @@ fn _semdio_fast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(core::assess_xml, m)?)?;
     m.add_function(wrap_pyfunction!(core::review_revision, m)?)?;
     m.add_function(wrap_pyfunction!(core::layout_slots, m)?)?;
+    m.add_function(wrap_pyfunction!(core::stencil_means, m)?)?;
     m.add_function(wrap_pyfunction!(try_edit, m)?)
 }

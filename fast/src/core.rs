@@ -134,3 +134,20 @@ pub fn layout_slots(
 ) -> std::collections::BTreeMap<String, (usize, usize)> {
     semdio::layout::slots(&ids, &links)
 }
+
+#[pyfunction]
+pub fn stencil_means(
+    tile: &[u8],
+    origins: Vec<usize>,
+    groups: Vec<Vec<i32>>,
+) -> PyResult<Vec<Vec<u8>>> {
+    if origins
+        .len()
+        .saturating_mul(groups.iter().map(Vec::len).sum::<usize>())
+        > 4_000_000
+    {
+        return Err(PyValueError::new_err("Too many stencil samples"));
+    }
+    semdio::stencil::means(tile, &origins, &groups)
+        .ok_or_else(|| PyValueError::new_err("Invalid stencil samples"))
+}

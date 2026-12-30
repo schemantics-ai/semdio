@@ -195,3 +195,24 @@ unresolved and participates in review and revision comparisons. Keep the
 source file separately. Reopen it and call `resolve` to check both the hash
 and the extracted occurrence before reuse. XML preflight reports
 `source_observation` for projected parts. The Semdio sidecar retains the record.
+
+### Locate a pump candidate in a scan
+
+```python
+scan = open_source("sheet.jpg", ocr_scale=5)
+candidate = scan.find_pump("P-17")
+print(candidate.label.bbox, candidate.bbox)
+candidate.crop().save("candidate.png")
+assert scan.resolve_symbol(candidate.record()) == candidate
+```
+
+This probe looks directly above and below a unique OCR label for a circle
+with a chevron and horizontal pipe stubs on both sides. It requires a label
+at least four original pixels tall. Zero or multiple matches raise
+`LookupError`. Other conventions, clipped symbols and noisy scans may fail.
+
+The record keeps the OCR evidence under `label`. The outer box locates
+the candidate symbol. `direction` describes the chevron only. Verify flow,
+connectivity and tag association separately. `contrast` measures grayscale
+difference in pixel intensity units. The record stays unresolved even after
+`resolve_symbol` reproduces it.

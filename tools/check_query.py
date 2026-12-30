@@ -12,6 +12,7 @@ review_modules = [
     "python/semdio/diagram.py",
     "python/semdio/layout.py",
     "python/semdio/evidence.py",
+    "python/semdio/scan.py",
     "python/semdio/remap.py",
 ]
 files = [
@@ -20,6 +21,7 @@ files = [
     "python/semdio/query.py",
     "tests/test_query.py",
     "tests/test_evidence.py",
+    "tests/test_scan.py",
     "tests/test_remap.py",
     "examples/query.py",
     "tools/check_query.py",

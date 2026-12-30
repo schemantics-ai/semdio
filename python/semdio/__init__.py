@@ -22,6 +22,7 @@ from .recovery import recover
 from .review import Review
 from .revision import FieldChange, IdChanges, RevisionTables
 from .rules import check
+from .scan import SymbolCandidate
 from .trace import trace_adjacency
 
 __all__ = [
@@ -45,6 +46,7 @@ __all__ = [
     "Selection",
     "Session",
     "Source",
+    "SymbolCandidate",
     "TagIndex",
     "Trace",
     "check",
