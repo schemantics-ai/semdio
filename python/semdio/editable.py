@@ -5,9 +5,9 @@ import re
 from collections import Counter, defaultdict
 from copy import deepcopy
 
-from . import check
-from .core import add, connect, load_data, new
+from . import _piping, check
 from ._strict import parse_strict
+from .core import add, connect, load_data, new
 
 VALVES = (
     "control_valve",
@@ -342,6 +342,34 @@ class Drawing:
             )
         return deepcopy(rows)
 
+    def with_piping_identity(self, nodes, segments):
+        """Return a validated revision with an explicit node and segment registry."""
+        self.validate()
+        revision = Drawing(deepcopy(self.plant))
+        revision.plant["pipingIdentity"] = deepcopy(
+            {"nodes": nodes, "segments": segments}
+        )
+        revision.validate()
+        return revision
+
+    def piping_records(self):
+        """Return one resolved row per identified pipe. Unbound pipes are excluded."""
+        self.validate()
+        sockets, members = _piping.index(self.plant)
+        rows = []
+        for uid, segment in sorted(members.items()):
+            edge = self.plant["lines"][uid]
+            rows.append(
+                {
+                    "id": uid,
+                    "segment": segment,
+                    "stream": edge["streams"][0],
+                    "sourceNode": sockets[edge["start"], edge["sourcePort"]],
+                    "targetNode": sockets[edge["end"], edge["targetPort"]],
+                }
+            )
+        return rows
+
     def loop_records(self):
         """Collect declared and legacy loops. Membership lives only on the parts."""
         self.validate()
@@ -610,6 +638,8 @@ class Drawing:
                 math.isfinite(v) for pt in path for v in pt
             ):
                 raise ValueError(f"Invalid route {k}")
+
+        _piping.index(self.plant)
 
     def _link(self, op, key, target, port, side, group, line):
         objects = self.plant["objects"]

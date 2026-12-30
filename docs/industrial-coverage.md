@@ -2,7 +2,7 @@
 
 On the [DEXPI 2.0.1 reference P&ID](https://dexpi.org/specification/2.0.1/html/_static/reference_pid.xml),
 the [coverage probe](../tools/check_coverage_matrix.py) locates **204 source IDs**
-in the conceptual model. It constructs a bounded editable graph using **57**
+in the conceptual model. It constructs a bounded editable graph using **120**
 of them. The latter count includes partial mappings. It provides a starting
 point for expanding the model. Overall product support remains unmeasured.
 
@@ -14,11 +14,11 @@ graphics, catalogues and the surrounding engineering model are excluded.
 
 | Measure | Source inventory | Evidence in the editable subset |
 | --- | ---: | --- |
-| Object occurrences | 214 across 38 classes | 57 source IDs exercised in 12 classes |
-| Explicit IDs | 204 | All 204 IDs and types found by Semdio's native XML index. 147 remain outside this edit probe. |
+| Object occurrences | 214 across 38 classes | 120 source IDs exercised in 14 classes |
+| Explicit IDs | 204 | All 204 IDs and types found by Semdio's native XML index. 84 remain outside this edit probe. |
 | Anonymous objects | 10 | No source IDs assigned to them |
-| Direct data properties | 781 | 31 values compared after JSON reopen. 750 remain unverified. |
-| Local object references | 234 | 34 source and target item links checked on 17 pipes. 200 remain unverified. |
+| Direct data properties | 781 | 31 values compared before and after editing. 750 remain unverified. |
+| Local object references | 234 | 68 source and target item and node links checked on 17 pipes. 166 remain unverified. |
 
 The field count uses direct `Data` children. A nested value with units
 counts once. The two readers compare field occurrences and reference targets
@@ -41,9 +41,11 @@ checks the nozzle tag, the attached pipe endpoint and the unchanged far end.
 | Plate and tubular heat exchangers | 2 | Both become generic heat exchangers. Internals and subtype are lost in the subset. |
 | Process nozzles | 15 | Owner ID and nozzle name checked. Chamber references remain outside this mapping. |
 | Ball, butterfly and globe valves | 9 | Six component names compared. Repeated names remain separate IDs. |
-| Pipe tees and reducer | 6 | Socket assignments use source node order. Original node identity is not retained. |
+| Pipe tees and reducer | 6 | Socket assignments use source node order. Port names are local conventions. |
 | Pipes | 17 | Only pairs with both endpoints present enter the graph. No inferred links. |
 | Piping network systems | 6 | Line numbers retained for included pipes. Segment metadata remains outside the subset. |
+| Piping nodes | 49 | 34 attached to projected pipes, 15 on mapped parts without a projected pipe. |
+| Piping network segments | 14 | Nine retain every connection child and five retain some. Only pipe membership and stream IDs are recorded. |
 
 Nine inline components without a component name receive explicit `TMP-`
 labels. These labels are excluded from the verified field count. Two
@@ -52,12 +54,29 @@ though this probe exercises other occurrences of their types. Native XML
 inspection also identifies open segment ends on segments 20–23. The report
 retains these findings without assuming that the drawing is wrong.
 
+## What survives a piping edit
+
+The probe binds IDs with `with_piping_identity`. It compares the
+`piping_records()` output with XML parentage and explicit node references
+after both reopens. It repeats the field checks with only the pump tag
+expected to change. Node ownership and segment membership are composition
+checks, counted separately from XML `References`.
+
+Of 62 nodes, 61 have IDs. Nozzle sockets use the source pipe direction.
+The probe omits `PipingNode60` because it lacks that evidence. Retaining
+an unused socket does not establish a connection. The ledger distinguishes
+these cases with `pipe_endpoint`.
+
+Of 23 segments, nine have no projected pipe. Segments 4, 6 and 23 each
+lack one pipe in the projection. Segments 13 and 17 each lack an anonymous
+direct connection. The ledger compares `bound_pipes` with the number of
+original `Connections` children. Even complete pipe membership leaves
+segment boundary references, inline item containment and properties untested.
+
 ## Where the model needs work
 
-- **Topology.** The source has 62 piping nodes and 23 segment containers.
-  A mapped socket or pipe does not preserve those records as independently
-  addressable objects. Preserve node IDs, segment grouping, sizes, piping
-  classes and boundary direction before claiming network equivalence.
+- **Topology.** Extend the partial graph to direct joints, off-page links,
+  sizes, piping classes and boundary direction before claiming network equivalence.
 - **Equipment.** Eight chambers carry operating and material properties.
   Tube bundles, impellers, displacers, reciprocating pumps and spring-loaded
   safety valves need explicit treatment. A similar symbol cannot prove a match.
@@ -85,5 +104,7 @@ The command checks the pinned SHA-256 digest and requires a fresh report
 path. Each ledger entry records the source class, parent ID, field names,
 reference targets, mapping decision and unverified properties. Separate
 negative controls reject a duplicate ID, an unknown class, a dangling
-reference and a detached nozzle. The probe is specific to this revision
+reference and a detached nozzle. Two additional controls swap a pair of
+node IDs or segment IDs. These valid graphs must fail comparison with the
+original source. The probe is specific to this revision
 of the reference drawing. It is neither a general importer nor a visual test.

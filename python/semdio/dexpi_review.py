@@ -116,13 +116,15 @@ def _project(drawing):
         "limitations": [
             "Diagnostic subset only. Check all omissions before use.",
             "No graphics, routing, named ports, review history or signal connectivity.",
-            "Instrument functions retain their label only. Control loops omitted. No plant identity inferred.",
+            "Instrument functions retain their label only. Control loops and source piping identities omitted. No plant identity inferred.",
             "Conceptual profile only. Third-party interoperability unverified.",
         ],
     }
     raw = None
     if subset["parts"]:
-        raw = _dexpi(plant, subset, digest)
+        raw = _dexpi(
+            {k: v for k, v in plant.items() if k != "pipingIdentity"}, subset, digest
+        )
         root = ET.fromstring(raw)
         root.set("name", "SemdioPartialReview")
         raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)

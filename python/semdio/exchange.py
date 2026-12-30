@@ -4,10 +4,12 @@ import csv
 import hashlib
 import json
 from collections import Counter
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
+from . import _piping
 from ._atomic import publish_set
 from ._integrity import inspect_drawing
 from .editable import Drawing
@@ -213,12 +215,17 @@ def _dexpi(plant, records, token):
             source=f"https://data.dexpi.org/models/2.0.1/{key}.xml",
         )
 
+    ids = set()
+
     def obj(parent, prop, typ, uid=None):
         children = parent.find(f"Components[@property='{prop}']")
         if children is None:
             children = ET.SubElement(parent, "Components", property=prop)
         item = ET.SubElement(children, "Object", type="Plant/" + typ)
         if uid:
+            if uid in ids:
+                raise ValueError(f"DEXPI_UNSUPPORTED: ID collision {uid}")
+            ids.add(uid)
             item.set("id", uid)
         return item
 
@@ -343,6 +350,11 @@ def _dexpi(plant, records, token):
             data(row, "SubTagName", d["name"])
             objects[key] = row
     systems = {}
+    sockets, members = _piping.index(plant)
+    identity = plant.get("pipingIdentity", {})
+    groups = identity.get("segments", {})
+    pipes = {line["id"]: line for line in records["connections"]}
+    seen = set()
     for line in records["connections"]:
         group = line["group"]
         if group not in systems:
@@ -353,26 +365,63 @@ def _dexpi(plant, records, token):
                 "system_" + uid(group),
             )
             data(systems[group], "LineNumber", line["tag"])
+        lid = line["id"]
+        sid = members.get(lid)
+        if sid:
+            if sid in seen:
+                continue
+            seen.add(sid)
+            chain = [pipes[k] for k in groups[sid]["lines"]]
+            if groups[sid].get("sourceCount", len(chain)) != len(chain):
+                raise ValueError(f"DEXPI_UNSUPPORTED: partial segment {sid}")
+            if any(a["end"] != b["start"] for a, b in pairwise(chain)):
+                raise ValueError(f"DEXPI_UNSUPPORTED: noncontiguous segment {sid}")
+        else:
+            chain = [line]
         seg = obj(
             systems[group],
             "Segments",
             "Piping.PipingNetworkSegment",
-            "line_" + uid(line["id"]),
+            sid or "line_" + uid(lid),
         )
-        for side, prefix in [("start", "Source"), ("end", "Target")]:
-            key = line[side]
-            part = parts[key]
-            if key not in objects:
-                kind = inline[part["drawing"]["group"]][part["kind"]]
-                row = obj(seg, "Items", "Piping." + kind, uid(key))
-                data(row, "PipingComponentName", part["drawing"]["tag"])
-                objects[key] = row
-            node = "node_" + prefix + "_" + uid(line["id"])
-            obj(objects[key], "Nodes", "Piping.PipingNode", node)
-            for role, target in [("Item", uid(key)), ("Node", node)]:
-                ET.SubElement(
-                    seg, "References", property=prefix + role, objects="#" + target
-                )
+        for pipe in chain:
+            connection = (
+                obj(seg, "Connections", "Piping.Pipe", "line_" + uid(pipe["id"]))
+                if sid
+                else seg
+            )
+            edge = plant["lines"][pipe["id"]]
+            for side, prefix, port in [
+                ("start", "Source", "sourcePort"),
+                ("end", "Target", "targetPort"),
+            ]:
+                key = pipe[side]
+                part = parts[key]
+                if key not in objects:
+                    kind = inline[part["drawing"]["group"]][part["kind"]]
+                    row = obj(seg, "Items", "Piping." + kind, uid(key))
+                    data(row, "PipingComponentName", part["drawing"]["tag"])
+                    objects[key] = row
+                socket = (key, edge[port])
+                node = sockets.get(socket, "node_" + prefix + "_" + uid(pipe["id"]))
+                if socket not in sockets:
+                    obj(objects[key], "Nodes", "Piping.PipingNode", node)
+                targets = [connection]
+                if sid and pipe is (chain[0] if side == "start" else chain[-1]):
+                    targets.append(seg)
+                for target in targets:
+                    for role, ref in [("Item", uid(key)), ("Node", node)]:
+                        ET.SubElement(
+                            target,
+                            "References",
+                            property=prefix + role,
+                            objects="#" + ref,
+                        )
+    for socket in sorted(sockets):
+        key, _ = socket
+        if key not in objects:
+            raise ValueError(f"DEXPI_UNSUPPORTED: node owner {key}")
+        obj(objects[key], "Nodes", "Piping.PipingNode", sockets[socket])
     raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     ET.fromstring(raw)
     return raw
@@ -468,6 +517,18 @@ def _standalone(plant, fmt):
     top = {"version", "objects", "lines", "streams", "sheets", "controlLoops"}
     if fmt == "dexpi":
         top.add("name")
+    for sid, segment in plant.get("pipingIdentity", {}).get("segments", {}).items():
+        if segment.get("sourceCount", len(segment["lines"])) != len(segment["lines"]):
+            fields[f"/pipingIdentity/segments/{sid}/sourceCount"] = (
+                "incomplete source segment"
+            )
+    top.add("pipingIdentity")
+    if fmt != "dexpi":
+        for table, entries in plant.get("pipingIdentity", {}).items():
+            for key in entries:
+                fields[f"/pipingIdentity/{table}/{key}"] = (
+                    "source piping identity requires JSON"
+                )
     unmapped("", plant, top | {"history", "refs"})
     for key in ("history", "refs"):
         if plant.get(key):

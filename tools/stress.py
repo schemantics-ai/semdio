@@ -118,6 +118,30 @@ def run(proc, number, seed, *, vary_geometry=False):
                 positionsValve="valve",
             )
             d.connect("control", "pos", "drive", "signal", "Command", mode="signal")
+        identified = vary_geometry and n % 4 == 1
+        if identified:
+            d.add("isolation", f"ISO-{n}", "ball_valve", 810, 150, "valve")
+            d.connect(
+                "outlet",
+                "valve",
+                "isolation",
+                "stream_0",
+                "Supply",
+                start_offset=[25, 0],
+            )
+            d = d.with_piping_identity(
+                {
+                    "Source": {"object": "valve", "port": "out"},
+                    "Target": {"object": "isolation", "port": "in"},
+                },
+                {
+                    f"Segment{n}": {
+                        "stream": "stream_0",
+                        "lines": ["outlet"],
+                        "sourceCount": 1,
+                    }
+                },
+            )
         original = deepcopy(d.plant)
         commands = []
         for i in range(100):
@@ -179,7 +203,11 @@ def run(proc, number, seed, *, vary_geometry=False):
                 assert d.parts["drive"]["tag"] == f"A-{n}"
                 assert d.parts["drive"]["displayFields"] == ["A", f"-{n}"]
             graph = inspect_drawing(d.plant)
-            assert len(graph["lines"]) == 1 + (i >= 60)
+            assert len(graph["lines"]) == 1 + (i >= 60) + identified
+            if identified:
+                assert d.plant["pipingIdentity"] == original["pipingIdentity"]
+                assert d.plant["lines"]["outlet"]["start"] == "valve"
+                assert d.plant["lines"]["outlet"]["end"] == "isolation"
             assert len(graph["components"]) == 1
             assert d.route("line_0")[0] == d.position("port_tank_N1")
             assert (

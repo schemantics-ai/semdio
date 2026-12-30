@@ -193,3 +193,14 @@ fn try_edit<'py>(
 fn _semdio_fast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(try_edit, m)?)
 }
+
+#[test]
+fn piping_identity_requires_the_full_validator() {
+    let raw = r#"{"version":1,"name":"D","objects":{},"lines":{},"streams":{},"refs":{},"sheets":{"D01":{}},"history":[]}"#;
+    let extended = format!(
+        r#"{},"pipingIdentity":{{"nodes":{{}},"segments":{{}}}}}}"#,
+        raw.strip_suffix('}').unwrap()
+    );
+    assert!(serde_json::from_str::<Plant>(raw).is_ok());
+    assert!(serde_json::from_str::<Plant>(&extended).is_err());
+}

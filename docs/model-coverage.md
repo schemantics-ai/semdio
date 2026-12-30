@@ -197,3 +197,47 @@ definitions. Unresolved and unassigned rows remain visible in the register.
 Python writes `semdio/project/2` when associations exist. Otherwise it keeps
 the original `semdio/project/1` archive. Older readers need an upgrade for
 version 2. Single-sheet JSON and the Rust edit contract are unchanged.
+
+## Piping identity
+
+A node identifies a socket on a component. A segment groups physical pipes
+within one stream. Bind these IDs once and read the current endpoints after
+a move or a reconnect.
+
+```python
+from semdio import Drawing
+
+d = Drawing.create("Transfer")
+d.add("t", "T-1", "tank", 100, 100, "equipment", width=80, height=100)
+d.nozzle("n", "t", "N1", [40, 0])
+d.add("v", "HV-1", "gate_valve", 320, 100, "valve")
+d.connect("p", "n", "v", "feed", "Supply")
+d = d.with_piping_identity(
+    nodes={"Node1": {"object": "n", "port": "out"},
+           "Node2": {"object": "v", "port": "in"}},
+    segments={"Segment1": {"stream": "feed", "lines": ["p"], "sourceCount": 1}},
+)
+edited, _ = d.edit("move", "t", [120, 100])
+assert edited.piping_records() == d.piping_records()
+assert edited.piping_records()[0]["sourceNode"] == "Node1"
+```
+
+Each socket can have one node ID. Unused nodes are allowed. Each identified
+pipe belongs to one segment and requires a known socket at both ends.
+Python and Rust reject a reconnect to an unknown socket. A mount or a
+signal cannot be a segment member.
+
+Supply the original connection count in `sourceCount` when projecting a
+subset. Omitting it declares that the listed pipes are complete. Standalone
+DEXPI export rejects a partial segment or a chain whose consecutive pipes
+do not meet at the same component. Other projections report omitted IDs.
+Keep the Semdio companion and source XML for information outside the projection.
+
+The [reference inventory](industrial-coverage.md) describes the subset.
+To check a synthetic chain through a separate reader, run the following
+from the repository root. Add `--dexpi PATH_TO_XSD` for schema checks.
+
+```sh
+PYTHONPATH=python uv run --no-project --python 3.12 --with pydexpi==2.3.0 \
+  python tools/check_piping_exchange.py
+```

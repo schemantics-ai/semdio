@@ -116,6 +116,92 @@ fn loop_id(name: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
+/// The identity overlay references existing sockets and physical lines. Never
+/// infer replacement IDs after topology edits: a dangling binding rejects the edit.
+fn check_piping_identity(p: &Value, objects: &Value, identity: &Value) -> Result<()> {
+    let nodes = map(field(identity, "nodes")?)?;
+    let segments = map(field(identity, "segments")?)?;
+    if map(identity)?.len() != 2 {
+        return Err(invalid("pipingIdentity", "Unexpected identity field"));
+    }
+    for uid in nodes.keys().chain(segments.keys()) {
+        if uid.len() > 128
+            || !loop_id(uid)
+            || !(uid.as_bytes()[0].is_ascii_alphabetic() || uid.starts_with('_'))
+            || (nodes.contains_key(uid) && segments.contains_key(uid))
+        {
+            return Err(invalid(uid, "Invalid or repeated piping identity"));
+        }
+    }
+
+    let mut sockets = BTreeSet::new();
+    for (id, node) in nodes {
+        let object = text(node, "object")?;
+        let port = text(node, "port")?;
+        let obj = field(objects, object)?;
+        let ports = field(obj, "ports")?.as_array().ok_or(Error::Structure)?;
+        if map(node)?.len() != 2
+            || object.is_empty()
+            || port.is_empty()
+            || matches!(
+                text(field(obj, "drawing")?, "group")?,
+                "equipment" | "actuator"
+            )
+            || !ports.iter().any(|item| item.as_str() == Some(port))
+            || !sockets.insert((object, port))
+        {
+            return Err(invalid(id, "Invalid or repeated piping node socket"));
+        }
+    }
+
+    let lines = field(p, "lines")?;
+    let mut assigned = BTreeSet::new();
+    for (id, segment) in segments {
+        let stream = text(segment, "stream")?;
+        let members = field(segment, "lines")?
+            .as_array()
+            .ok_or(Error::Structure)?;
+        let expected = match map(segment)?.get("sourceCount") {
+            None => 2,
+            Some(Value::Int(count))
+                if *count >= members.len() as i64 && *count <= i32::MAX as i64 =>
+            {
+                3
+            }
+            _ => return Err(invalid(id, "Invalid source connection count")),
+        };
+        if map(segment)?.len() != expected
+            || stream.is_empty()
+            || stream == "mount"
+            || !map(field(p, "streams")?)?.contains_key(stream)
+            || members.is_empty()
+        {
+            return Err(invalid(id, "Invalid piping segment"));
+        }
+        for member in members {
+            let key = member.as_str().ok_or(Error::Structure)?;
+            let line = field(lines, key)?;
+            let [group] = field(line, "streams")?
+                .as_array()
+                .ok_or(Error::Structure)?
+                .as_slice()
+            else {
+                return Err(invalid(key, "Expected one stream"));
+            };
+            if key.is_empty()
+                || !assigned.insert(key)
+                || group.as_str() != Some(stream)
+                || text(line, "mode")? != "pipe"
+                || !sockets.contains(&(text(line, "start")?, text(line, "sourcePort")?))
+                || !sockets.contains(&(text(line, "end")?, text(line, "targetPort")?))
+            {
+                return Err(invalid(id, "Invalid or repeated piping segment member"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn leader(row: &Value) -> Result<Option<Point>> {
     let Some(points) = map(row)?.get("leader") else {
         return Ok(None);
@@ -238,6 +324,9 @@ impl<'a> Graph<'a> {
             return Err(invalid("sheets", "Expected single sheet D01"));
         }
         let sheet = field(sheets, "D01")?;
+        if let Some(identity) = map(p)?.get("pipingIdentity") {
+            check_piping_identity(p, objects, identity)?;
+        }
         let registry = map(p)?.get("controlLoops").map(map).transpose()?;
         if let Some(loops) = registry {
             for (uid, tag) in loops {

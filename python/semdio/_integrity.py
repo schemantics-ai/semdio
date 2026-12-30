@@ -67,7 +67,7 @@ def _fixed(p):
         for k, t in p.get("annotations", {}).items()
     }
     loops = {uid: tag is not None for uid, tag in p.get("controlLoops", {}).items()}
-    return parts, edges, notes, "controlLoops" in p, loops
+    return parts, edges, notes, "controlLoops" in p, loops, p.get("pipingIdentity")
 
 
 def _signals(d):

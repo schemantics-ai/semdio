@@ -163,6 +163,34 @@ def _audit(root, objects, legacy):
         def error(reason, **values):
             errors.append({"object": owner, "field": field, "reason": reason, **values})
 
+        if not legacy and node.get("type") in (
+            "Plant/Piping.PipingNetworkSegment",
+            "Plant/Piping.Pipe",
+            "Plant/Piping.DirectPipingConnection",
+        ):
+            for side in ("Source", "Target"):
+                items = node.findall(f"References[@property='{side}Item']")
+                pins = node.findall(f"References[@property='{side}Node']")
+                if not pins:
+                    continue
+                if len(items) != 1 or len(pins) != 1:
+                    error("ambiguous_node_owner", side=side)
+                    continue
+                item = items[0].get("objects", "").split()
+                pin = pins[0].get("objects", "").split()
+                if len(item) != 1 or len(pin) != 1:
+                    error("ambiguous_node_owner", side=side)
+                    continue
+                asset = objects.get(item[0].removeprefix("#"))
+                ref = pin[0]
+                if asset is not None and ref.startswith("#") and ref[1:] in objects:
+                    target = objects[ref[1:]]
+                    if (
+                        target
+                        not in asset.findall("Components[@property='Nodes']/Object")
+                        or target.get("type") != "Plant/Piping.PipingNode"
+                    ):
+                        error("wrong_node_owner", side=side, target=ref[1:])
         if not legacy and node.tag == "References":
             for ref in node.get("objects", "").split():
                 if ref.startswith("#") and ref[1:] not in objects:
