@@ -300,6 +300,7 @@ def _render(root, *, proteus_text="declared"):
                 warnings.append("Unsupported font name")
                 font = "Arial"
             width_factor = 1
+            baseline = ""
             if proteus_text == "plot":
                 # Older plotted sheets use the insertion point as a left baseline.
                 just = "LeftBottom"
@@ -308,6 +309,9 @@ def _render(root, *, proteus_text="declared"):
                 # The fallback face has wider advances than the legacy ISO face.
                 if el.get("Font") == "Intergraph ISO":
                     width_factor = 0.9
+                    # Raise the fallback baseline by 1/20 em in the label's
+                    # local frame so the adjustment follows rotated notes.
+                    baseline = f" translate(0 {size / 20})"
             centered = just.endswith("Center")
             if centered and not legacy:
                 # Center the em box in the label's local frame, before rotation.
@@ -327,7 +331,7 @@ def _render(root, *, proteus_text="declared"):
             text = ET.SubElement(
                 group,
                 "text",
-                transform=f"translate({x} {y}) rotate({angle}) scale({width_factor} {direction})",
+                transform=f"translate({x} {y}) rotate({angle}){baseline} scale({width_factor} {direction})",
                 fill=color,
                 **attrs,
             )

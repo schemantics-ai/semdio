@@ -14,7 +14,7 @@ full pages. The five HEX images are 6000 × 4237 page rasters. They were
 used to diagnose errors and select the fallback font. The separate
 component cases below measure performance on new inputs.
 
-## Measurements
+## Measurements before the baseline adjustment (c836ef3)
 
 Both columns use the same metre-aware stroke widths. Applying a 0.08 mm
 minimum as 0.08 metres would give an 80 mm stroke. The default respects
@@ -91,6 +91,42 @@ window contains just 1.4% to 3.1% of the reference ink. Across ten cases
 the process median was 95.25% with plot text and 87.10% with default text.
 Only I01 cleared 99% on both checks. All 301 source labels matched in
 both profiles. Further tuning on these examples requires fresh holdouts.
+
+## Baseline adjustment on the same 15 plots
+
+At 6000 pixels across, the lower edges of several C03 labels (N1, T4704,
+50) fell one pixel below their reference positions. In the plot profile
+only, the renderer now raises the Intergraph ISO fallback by 1/20 of the
+rendered font size along each label's local vertical axis. Rotation,
+line pitch and source coordinates stay intact. We compared six settings
+on the five development exports. Widening the glyphs by another 1.5%
+with a 0.06 em shift reduced C01 EX02 process F1 from 95.41% to 95.09%.
+The simpler 0.05 em shift improved all five pages on all three measures.
+
+The component examples below are replays of the earlier evaluation.
+Their process median rose from 95.25% to 95.49%. Whole-page median
+changed from 97.051% to 97.049%. I03 and I04 lost 0.035 and 0.043
+percentage points in the process window. Only I01 still passes both 99%
+gates. Declared-mode scores and label counts were unchanged throughout.
+The reproduction commands below now produce these adjusted scores.
+
+| Export | Plot F1 | Plot exact F1 | Process F1 |
+| --- | ---: | ---: | ---: |
+| C01V01-HEX.EX02 | 96.22% | 77.25% | 95.45% |
+| C01V01-HEX.EX03 | 96.59% | 83.37% | 94.56% |
+| C02V01-HEX.EX02 | 96.68% | 83.67% | 94.67% |
+| C03V01-HEX.EX02 | 93.53% | 72.93% | 93.53% |
+| C04V01-HEX.EX02 | 96.50% | 85.34% | 96.39% |
+| E01V01-HEX.EX02 | 94.82% | 75.51% | 94.82% |
+| E02V01-HEX.EX02 | 95.93% | 65.26% | 95.93% |
+| I01V02-HEX.EX03 | 99.96% | 84.03% | 99.96% |
+| I02V01-HEX.EX03 | 97.07% | 90.12% | 95.33% |
+| I03V01-HEX.EX03 | 97.06% | 89.84% | 95.16% |
+| I04V01-HEX.EX05 | 97.04% | 89.95% | 93.76% |
+| I09V02-HEX.EX03 | 97.19% | 90.01% | 99.76% |
+| I11V01-HEX.EX03 | 97.16% | 90.10% | 99.19% |
+| I12V01-HEX.EX03 | 97.00% | 89.96% | 89.69% |
+| P01V01-HEX.EX03 | 95.64% | 83.65% | 95.64% |
 
 ## Visible edits on a different XML version
 

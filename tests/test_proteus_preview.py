@@ -72,6 +72,10 @@ class Preview(unittest.TestCase):
             self.assertAlmostEqual(
                 baselines[-1] - baselines[0], 0.024 if mode == "declared" else 0.0128
             )
+            self.assertEqual(
+                "rotate(90.0) translate(0 0.0002)" in text.get("transform"),
+                mode == "plot",
+            )
             self.assertEqual("scale(0.9 -1)" in text.get("transform"), mode == "plot")
         self.assertNotIn(
             "scale(0.9",
