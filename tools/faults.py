@@ -21,6 +21,12 @@ DELETE = object()
 
 # Each case changes exactly one value relative to its own intact control.
 FAULTS = {
+    "numeric_handle": (VALVE + ".sourceHandle", 42),
+    "null_handle": (ROUTE + ".sourceHandle", None),
+    "blank_socket": (VALVE + ".vacantSockets.out.name", " "),
+    "list_contact": (ROUTE + ".targetName", ["left"]),
+    "missing_streams": (EDGE + ".streams", DELETE),
+    "missing_drawing": (VALVE, DELETE),
     "tank_width": ("objects.tank.drawing.width", -1),
     "tank_height": ("objects.tank.drawing.height", 0),
     "tank_angle": ("objects.tank.drawing.angle", "north"),
@@ -116,6 +122,54 @@ def damage(plant, path, replacement):
     return damaged
 
 
+def paths(value):
+    if isinstance(value, (dict, list)):
+        items = value.items() if isinstance(value, dict) else enumerate(value)
+        for key, child in items:
+            yield (key,)
+            for tail in paths(child):
+                yield (key, *tail)
+
+
+def sweep(plant):
+    # Optional fields and extensions may legitimately accept a replacement.
+    # Probe parity separately from the cases with a known correct answer.
+    values = (
+        None,
+        True,
+        False,
+        "",
+        " ",
+        0,
+        1,
+        -1,
+        0.5,
+        1e27,
+        [],
+        {},
+        [0, 0],
+        "bad",
+        " valve ",
+        "\x00",
+        DELETE,
+    )
+    for path in paths(plant):
+        for value in values:
+            candidate = deepcopy(plant)
+            node = candidate
+            for key in path[:-1]:
+                node = node[key]
+            if value is DELETE:
+                del node[path[-1]]
+                label = "delete"
+            else:
+                label = json.dumps(value)
+                if json.dumps(node[path[-1]]) == label:
+                    continue
+                node[path[-1]] = deepcopy(value)
+            yield ".".join(map(str, path)) + "=" + label, candidate
+
+
 def run(proc, models):
     counts = Counter()
     failures = Counter()
@@ -137,6 +191,8 @@ def run(proc, models):
             python = "changed_input"
         if ok and reply != before:
             rust = "changed_input"
+        if expected is None:
+            expected = "accepted" if ok else "rejected"
         for engine, result in (("python", python), ("rust", rust)):
             counts[f"{engine}_{result}"] += 1
             if result != expected:
@@ -149,9 +205,14 @@ def run(proc, models):
         check(deepcopy(clean), index, "control", "accepted")
         for case, (path, replacement) in FAULTS.items():
             check(damage(clean, path, replacement), index, case, "rejected")
+    parity = 0
+    for case, candidate in sweep(control(1)):
+        parity += 1
+        check(candidate, 1, case, None)
     print(
         json.dumps(
             {
+                "parity_probes": parity,
                 "controls": models,
                 "fault_types": len(FAULTS),
                 "damaged": models * len(FAULTS),

@@ -10,6 +10,25 @@ This describes the local development tree. A passing suite is evidence for the c
 4. Python and Rust must agree on accepted edits, rejected documents and serialized model meaning. A regression needs a minimal synthetic example or reproducible seed.
 5. Keep the core usable without a CAD engine, AI service or network access. Keep the test harness and test data outside the runtime.
 
+## Field mutations
+
+Build the release replay example and run `python tools/faults.py --models 1`
+for a short reproduction. The nightly job uses 3,334 controls. Each must
+pass unchanged, and both engines must reject all 56 known faults per control.
+Unexpected exceptions fail the check.
+
+The same command also walks every field and array element in one synthetic
+drawing, once per run. It tries deletion and 16 replacement values, skipping
+identical JSON. For these 3,281 probes the check requires both engines to
+agree and leave the input intact. Some changes are legitimate edits.
+Agreement alone cannot establish correctness.
+
+Running this harness against `805c5fd` produced 363 unexpected Python
+exceptions and 14 conflicting accept/reject decisions in the field sweep.
+After the fixes both engines accepted 158 probes and rejected 3,123.
+The fixed cases include separate examples with known answers for mistakes
+that the engines shared, such as accepting an array as a port name.
+
 ## Check external JSON before editing
 
 Use the opt-in strict reader at the input boundary. Previous APIs keep their existing behavior, including last-key-wins parsing. A repeated field cannot be recovered after decoding to a dictionary.

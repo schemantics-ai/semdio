@@ -11,6 +11,10 @@ Keep the original file and check the source drawing before repairing it.
   drawing dimensions within ±2⁵³ for exact conversion in both engines.
 - A nozzle follows its owner. Its slide axis must be the integer 0 or 1.
   Its offset along that axis must be within the declared slide limit.
+- Omit an unavailable `sourceHandle` on a component or route. When present
+  it must be a unique nonblank string without control characters. A number,
+  null or an empty string is invalid. Supplied route contact names and
+  vacant socket names must also be nonblank strings without controls.
 - Each physical pipe port can be occupied once. A nozzle has one physical
   contact even if a line reverses direction. Use an explicit tee for a
   branch. Mounts and signals do not consume pipe ports.

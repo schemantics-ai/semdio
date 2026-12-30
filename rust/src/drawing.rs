@@ -723,12 +723,8 @@ impl<'a> Graph<'a> {
                     }
                 }
             }
-            if let Some(h) = map(d)?
-                .get("sourceHandle")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                if !handles.insert(h) {
+            if let Some(h) = map(d)?.get("sourceHandle") {
+                if !handles.insert(valid_tag(h)?) {
                     return Err(invalid(k, "Duplicate source handle"));
                 }
             }
@@ -868,12 +864,8 @@ impl<'a> Graph<'a> {
             let route = map(line)?
                 .get("route")
                 .ok_or_else(|| invalid(k, "Missing route"))?;
-            if let Some(h) = map(route)?
-                .get("sourceHandle")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                if !handles.insert(h) {
+            if let Some(h) = map(route)?.get("sourceHandle") {
+                if !handles.insert(valid_tag(h)?) {
                     return Err(invalid(k, "Duplicate source handle"));
                 }
             }
@@ -928,6 +920,9 @@ impl<'a> Graph<'a> {
                 }
                 if group == "equipment" {
                     return Err(invalid(k, "Connect equipment through a nozzle"));
+                }
+                if let Some(name) = map(route)?.get(label) {
+                    valid_tag(name)?;
                 }
                 if let Some(n) = nozzles.get(&ObjectId(id)) {
                     if offset != Point(0., 0.)

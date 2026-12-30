@@ -176,7 +176,7 @@ python tools/faults.py --models 3334
 | --- | --- | --- |
 | Python core | 2,248 of 2,248 branches exercised | Combined pure and accelerated runs. Optional renderer excluded. |
 | Edit parity | 40 seeds with 25,000 edits each | Synthetic sequences. Half carry field placements and loop IDs. 2,520 sequences include a drive, loop edits and a route label. Another 2,520 carry node and segment IDs, DN and class data. Of these, 1,280 also move a valve with a blind flange. Another 2,480 sequences edit chamber pressures. A further 2,480 exercise sensing and actuation paths. Across these groups, 2,000 carry document properties and segmented equipment tags. |
-| Invalid models | Both engines rejected 166,700 mutations and accepted 3,334 controls | 50 mutation types per control. |
+| Invalid models | Both engines rejected 186,704 mutations and accepted 3,334 controls | 56 mutation types per control. |
 | Visual agreement | Nine synthetic revisions scored 1.000 outline F1. [Two QCAD revisions](visual-evidence.md) also passed glyph checks. | Four pixels per unit and one pixel of tolerance along each axis. No scan recognition score. |
 | File exchange | [QCAD, DEXPI schema and pyDEXPI checks](interop-preview.md) passed across a transfer example and 96 external XML edits | See the separate [Proteus 4.1 results](proteus-schema.md). |
 | Developer workflow | Three commands completed in a fresh virtual environment | Requires an existing checkout, uv and structured input. See [matched agent runs](agent-evaluation.md) for time, cost and quality. |

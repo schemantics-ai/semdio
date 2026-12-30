@@ -5,7 +5,7 @@ from copy import deepcopy
 
 from ._integrity import inspect_drawing
 from ._strict import _unique
-from .editable import Drawing
+from .editable import Drawing, _MalformedTable
 
 
 def _require(ok, message):
@@ -97,7 +97,13 @@ class Session:
         try:
             session = cls(Drawing(states[0]), limit)
             session._states.extend(_snapshot(Drawing(p)) for p in states[1:])
-        except (KeyError, TypeError, AttributeError, IndexError) as exc:
+        except (
+            _MalformedTable,
+            KeyError,
+            TypeError,
+            AttributeError,
+            IndexError,
+        ) as exc:
             raise ValueError("Malformed snapshot") from exc
         session._cursor = cursor
         return session
@@ -392,5 +398,11 @@ class Project:
                 else:
                     project.link(**row)
             return project
-        except (KeyError, TypeError, AttributeError, IndexError) as exc:
+        except (
+            _MalformedTable,
+            KeyError,
+            TypeError,
+            AttributeError,
+            IndexError,
+        ) as exc:
             raise ValueError("Malformed project") from exc

@@ -112,16 +112,23 @@ def _check_contact(part, offset):
             raise ValueError("Detached valve contact")
 
 
+class _MalformedTable(ValueError):
+    """The drawing could not build its object and stream indexes."""
+
+
 class Drawing:
     """Build in place. edit() returns a validated independent revision."""
 
     def __init__(self, plant: dict):
         self.plant = plant
-        self._tags = {obj["tag"] for obj in plant["objects"].values()}
-        self.parts = {k: r["drawing"] for k, r in plant["objects"].items()}
-        self.groups = {
-            k: r["drawing"] for k, r in plant["streams"].items() if k != "mount"
-        }
+        try:
+            self._tags = {obj["tag"] for obj in plant["objects"].values()}
+            self.parts = {k: r["drawing"] for k, r in plant["objects"].items()}
+            self.groups = {
+                k: r["drawing"] for k, r in plant["streams"].items() if k != "mount"
+            }
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise _MalformedTable("Invalid object or stream table in drawing") from exc
 
     @classmethod
     def create(cls, name: str):
@@ -572,6 +579,8 @@ class Drawing:
             if not _loop_id(uid) or (label is not None and not _loop_tag(label)):
                 raise ValueError("Invalid control loop ID or tag")
         for k, group in self.groups.items():
+            if not isinstance(group, dict):
+                raise ValueError(f"{k}: invalid stream drawing")
             _check_labels(k, group, self.plant["lines"])
             tag = group.get("tag")
             if (
@@ -588,8 +597,8 @@ class Drawing:
 
         def claim_handle(record):
             handle = record.get("sourceHandle")
-            if handle:
-                if not isinstance(handle, str) or handle in handles:
+            if "sourceHandle" in record:
+                if not _loop_tag(handle) or handle in handles:
                     raise ValueError("Invalid or duplicate source handle")
                 handles.add(handle)
 
@@ -597,6 +606,12 @@ class Drawing:
         parked = set()
         for k, t in self.parts.items():
             obj = self.plant["objects"][k]
+            if (
+                not isinstance(t, dict)
+                or not isinstance(t.get("group"), str)
+                or not isinstance(t.get("tag"), str)
+            ):
+                raise ValueError(f"{k}: expected drawing group and tag")
             claim_handle(t)
             if any(
                 field in t and (not _finite(t[field]) or t[field] <= 0)
@@ -686,8 +701,7 @@ class Drawing:
                 if (
                     port not in obj["ports"]
                     or not isinstance(contact, dict)
-                    or not isinstance(contact.get("name"), str)
-                    or not contact["name"]
+                    or not _loop_tag(contact.get("name"))
                     or t["group"] in ("equipment", "nozzle")
                 ):
                     raise ValueError("Invalid vacant socket")
@@ -713,7 +727,7 @@ class Drawing:
             ):
                 raise ValueError(f"{k}.state invalid")
         attachments = {
-            k for k, e in self.plant["lines"].items() if e["streams"] == ["mount"]
+            k for k, e in self.plant["lines"].items() if e.get("streams") == ["mount"]
         }
         if attachments != {
             "bind_" + k for k, t in self.parts.items() if t["group"] == "nozzle"
@@ -725,7 +739,8 @@ class Drawing:
                 continue
             owner = t.get("owner")
             if (
-                owner not in self.parts
+                not isinstance(owner, str)
+                or owner not in self.parts
                 or not isinstance(t.get("name"), str)
                 or not t["name"].strip()
             ):
@@ -785,6 +800,8 @@ class Drawing:
                 ):
                     raise ValueError(f"{k}.route requires finite coordinate pairs")
             for side, label in (("start", "sourceName"), ("end", "targetName")):
+                if label in route and not _loop_tag(route[label]):
+                    raise ValueError(f"{k}.{label} requires a printable contact name")
                 part = self.parts[e[side]]
                 port = e["sourcePort" if side == "start" else "targetPort"]
                 if e["mode"] == "pipe":
@@ -818,7 +835,7 @@ class Drawing:
                     raise ValueError(f"{k}: invalid point joint")
             elif len(path) < 2:
                 collapsed.add(k)
-            if self.groups[e["streams"][0]]["mode"] != e["mode"] or not all(
+            if self.groups[e["streams"][0]].get("mode") != e["mode"] or not all(
                 math.isfinite(v) for pt in path for v in pt
             ):
                 raise ValueError(f"Invalid route {k}")
@@ -978,7 +995,13 @@ class Drawing:
                 drawing.validate()
             else:
                 drawing._run_commands(commands)
-        except (KeyError, TypeError, IndexError, AttributeError) as exc:
+        except (
+            _MalformedTable,
+            KeyError,
+            TypeError,
+            IndexError,
+            AttributeError,
+        ) as exc:
             raise ValueError("Malformed drawing") from exc
         return drawing
 

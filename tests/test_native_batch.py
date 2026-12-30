@@ -147,6 +147,8 @@ class EditJsonTests(unittest.TestCase):
             ("lines.bind_east.start", "supply"),
             ("lines.bind_west.route", {"via": [], "start": [0, 0], "end": [0, 0]}),
             ("lines.up.route.targetName", "E"),
+            ("lines.up.route.sourceName", " "),
+            ("lines.down.route.targetName", "left\n"),
             ("lines.up.route.end", [1, 0]),
             ("lines.down.route.end", [-150, 0]),
             ("lines.down.route.via", [[42, False]]),

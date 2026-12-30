@@ -119,7 +119,7 @@ sequence also checks a batch replay in both languages. The million counts
 accepted commands, including repeated assignments. When a generated valve move
 would collapse the pipe to the inserted valve, both engines must reject it.
 The run counts only the subsequent valid move. Batch replays and the separate
-166,700 damaged inputs do not contribute to that count.
+186,704 damaged inputs and [field mutations](reliability.md#field-mutations) do not contribute to that count.
 
 Use the first seed from the run log for a manual dispatch or local run.
 To reproduce one failing worker, use its individual seed with stress.py.

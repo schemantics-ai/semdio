@@ -131,3 +131,54 @@ class RouteIntegrity(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.nozzle("n", "e", "N", [40, 5])
         self.assertNotIn("n", d.parts)
+
+
+class MalformedInput(unittest.TestCase):
+    def test_invalid_records_and_handles(self):
+        d = pair()
+        d.connect("p", "a", "b", "g", "Feed")
+        d.parts["a"]["vacantSockets"] = {"in": {"name": "left", "offset": [-24, 0]}}
+        d.validate()
+        for path, values in {
+            "objects": [None],
+            "objects.a.tag": [[]],
+            "objects.a.drawing": [None, {}],
+            "objects.a.drawing.tag": [False],
+            "objects.a.drawing.sourceHandle": [None, False, 0, [], " ", "a\x7f"],
+            "objects.a.drawing.vacantSockets.in.name": [" ", "\x00"],
+            "lines.p.route.targetName": [False, [], "", " ", "a\n"],
+            "lines.p.route.sourceName": [None, 0],
+            "lines.p.route.sourceHandle": [True, 1, [0, 0], "", "a\n"],
+            "streams.g.drawing": [None],
+        }.items():
+            for value in values:
+                plant = deepcopy(d.plant)
+                *parents, key = path.split(".")
+                node = plant
+                for parent in parents:
+                    node = node[parent]
+                node[key] = value
+                before = deepcopy(plant)
+                with (
+                    self.subTest(path=path, value=value),
+                    self.assertRaises(ValueError),
+                ):
+                    Drawing(plant).validate()
+                self.assertEqual(plant, before)
+
+    def test_required_fields(self):
+        d = pair()
+        d.connect("p", "a", "b", "g", "Feed")
+        for path in (
+            "lines.p.streams",
+            "streams.g.drawing.mode",
+            "objects.b.drawing.group",
+        ):
+            plant = deepcopy(d.plant)
+            a, b, *rest = path.split(".")
+            node = plant[a][b]
+            for parent in rest[:-1]:
+                node = node[parent]
+            del node[rest[-1]]
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                Drawing(plant).validate()

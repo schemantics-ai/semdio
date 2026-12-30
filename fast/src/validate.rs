@@ -41,7 +41,9 @@ fn point(p: &Point) -> bool {
 }
 
 fn contact(obj: &Object, offset: &Point, label: Option<&str>) -> bool {
-    if !point(offset) {
+    if !point(offset)
+        || label.is_some_and(|s| s.trim().is_empty() || s.chars().any(char::is_control))
+    {
         return false;
     }
     let [x, y] = offset.each_ref().map(|v| v.as_f64().unwrap().abs());
